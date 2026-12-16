@@ -199,6 +199,35 @@ def _discover_count_globs(glob: str):
         return None, 0
 
 
+def files_for_dataset(files: pd.DataFrame, ds_id: str) -> list:
+    """Every s3:// path in Cirro's file table that belongs to dataset `ds_id`.
+
+    Pure. The file table is Cirro's own record of where a dataset's files are;
+    for a dataset shared in from another project that can be a different bucket
+    from the one the run's paths are built on.
+    """
+    if files is None or len(files) == 0:
+        return []
+    out = []
+    for c in files.columns:
+        for v in files[c].astype(str):
+            if v.startswith("s3://") and f"/datasets/{ds_id}/" in v:
+                out.append(v)
+    return sorted(set(out))
+
+
+def count_globs_from_paths(paths) -> list:
+    """count_globs_from_keys for full s3:// paths, which may span buckets."""
+    by_bucket = {}
+    for p in paths:
+        bucket, _, key = p[len("s3://"):].partition("/")
+        by_bucket.setdefault(bucket, []).append(key)
+    out = []
+    for b, keys in sorted(by_bucket.items()):
+        out += count_globs_from_keys(b, keys)
+    return out
+
+
 def samples_by_dataset(files: pd.DataFrame, ids: list) -> dict:
     """Map input dataset id -> sorted sample names, from Cirro's file table.
 
@@ -280,6 +309,21 @@ def expand_to_all_inputs(ds: PreprocessDataset, start: str) -> None:
                 ds.logger.info(f"  {ds_id}: nothing at the expected folder; found {n} "
                                f"sample(s) with outs/ at: {', '.join(found)}")
                 resolved += found
+                continue
+            # Last resort: where Cirro's own file table says this dataset's files
+            # are. A dataset shared in from another project lives in THAT
+            # project's bucket, not under the run's datasets/<id>/.
+            try:
+                listed = files_for_dataset(ds.files, ds_id)
+            except Exception:
+                listed = []
+            ds.logger.info(f"  {ds_id}: no files under {g.split('**', 1)[0]}; Cirro's file table "
+                           f"lists {len(listed)} file(s) for it"
+                           + (f", e.g. {listed[0]}" if listed else ""))
+            found = count_globs_from_paths(listed)
+            if found:
+                ds.logger.info(f"  {ds_id}: using the file table's location: {', '.join(found)}")
+                resolved += found
             else:
                 empty.append(ds_id)
         gex = resolved
@@ -323,6 +367,21 @@ def expand_to_all_inputs(ds: PreprocessDataset, start: str) -> None:
         for ds_id, path in zip(ids, tbls):
             try:
                 tables[ds_id] = _read_s3_csv(path)
+                continue
+            except Exception as exc:
+                first_exc = exc
+            # Same fallback as the counts: Cirro's file table may place this
+            # dataset in another project's bucket.
+            try:
+                alt = [f for f in files_for_dataset(ds.files, ds_id)
+                       if f.endswith("/" + path.rsplit("/", 1)[-1])]
+            except Exception:
+                alt = []
+            try:
+                if not alt:
+                    raise first_exc
+                tables[ds_id] = _read_s3_csv(alt[0])
+                ds.logger.info(f"  {ds_id}: metadata table read from the file table's location: {alt[0]}")
             except Exception as exc:
                 raise ValueError(
                     f"Input dataset {ds_id} has no readable metadata table at {path} ({exc}). "
