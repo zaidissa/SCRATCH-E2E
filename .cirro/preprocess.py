@@ -28,6 +28,7 @@ Three jobs, in order of how badly their absence bites:
 """
 
 import os
+import re
 
 import pandas as pd
 from cirro.helpers.preprocess_dataset import PreprocessDataset
@@ -159,6 +160,45 @@ def _s3_glob_has_objects(glob: str):
         return None
 
 
+def count_globs_from_keys(bucket: str, keys) -> list:
+    """Globs for every folder that holds `<sample>/outs/` in a list of S3 keys.
+
+    Pure, so it can be tested off-platform. A key such as
+    `datasets/X/data/SOMEWHERE/S1/outs/filtered_feature_bc_matrix.h5` gives
+    `s3://bucket/datasets/X/data/SOMEWHERE/**/outs/*`.
+    """
+    parents = set()
+    for k in keys:
+        if "/outs/" not in k:
+            continue
+        sample_dir = k.split("/outs/", 1)[0]
+        if "/" in sample_dir:
+            parents.add(sample_dir.rsplit("/", 1)[0])
+    return [f"s3://{bucket}/{p}/**/outs/*" for p in sorted(parents)]
+
+
+def _discover_count_globs(glob: str):
+    """Where a dataset's cellranger outputs actually are, when the expected
+    folder is empty: every `*/outs/` under the dataset's own root.
+
+    Returns (globs, sample_keys_seen); globs is None when S3 cannot be listed.
+    """
+    try:
+        import boto3
+        bucket, _, key = glob[len("s3://"):].partition("/")
+        m = re.match(r"(.*?/datasets/[^/]+/|datasets/[^/]+/)", key)
+        root = m.group(1) if m else key.split("*", 1)[0]
+        keys = []
+        pages = boto3.client("s3").get_paginator("list_objects_v2").paginate(
+            Bucket=bucket, Prefix=root)
+        for page in pages:
+            keys += [o["Key"] for o in page.get("Contents", [])
+                     if o["Key"].endswith("/outs/filtered_feature_bc_matrix.h5")]
+        return count_globs_from_keys(bucket, keys), len(keys)
+    except Exception:
+        return None, 0
+
+
 def merge_exp_tables(tables: dict) -> pd.DataFrame:
     """Stack the per-dataset metadata tables. Pure, so it can be tested off-platform.
 
@@ -206,18 +246,34 @@ def expand_to_all_inputs(ds: PreprocessDataset, start: str) -> None:
 
     gex = _per_input(ds.params.get("input_gex_matrices_path"), ids)
     if gex:
+        # The expected folder is data/data/SCRATCH_ALIGN:CELLRANGER_COUNT/. A
+        # dataset whose outputs sit anywhere else under its own root (another
+        # pipeline's layout, one data/ level fewer) is searched for its
+        # `<sample>/outs/` folders rather than rejected.
+        resolved, empty = [], []
+        for ds_id, g in zip(ids, gex):
+            if _s3_glob_has_objects(g) is not False:
+                resolved.append(g)
+                continue
+            found, n = _discover_count_globs(g)
+            if found:
+                ds.logger.info(f"  {ds_id}: nothing at the expected folder; found {n} "
+                               f"sample(s) with outs/ at: {', '.join(found)}")
+                resolved += found
+            else:
+                empty.append(ds_id)
+        gex = resolved
         # A LIST: Channel.fromPath() takes a list of patterns, and checkIfExists
         # still fails the run if any one of them matches nothing.
         ds.add_param("input_gex_matrices_path", gex, overwrite=True)
         for g in gex:
             ds.logger.info(f"  count matrices: {g}")
-        # A dataset with no cellranger outputs (e.g. a QC-output dataset selected
-        # instead of its alignment dataset) used to surface as "no readable
-        # metadata table", which points at the wrong thing.
-        empty = [ds_id for ds_id, g in zip(ids, gex) if _s3_glob_has_objects(g) is False]
+        # A dataset with no cellranger outputs anywhere (e.g. a QC-output dataset
+        # selected instead of its alignment dataset) used to surface as "no
+        # readable metadata table", which points at the wrong thing.
         if empty:
             raise ValueError(
-                "No cellranger count outputs (data/data/SCRATCH_ALIGN:CELLRANGER_COUNT/) in input "
+                "No cellranger count outputs (no <sample>/outs/filtered_feature_bc_matrix.h5 anywhere) in input "
                 f"dataset(s): {', '.join(empty)}. Starting at '{start}' needs ALIGNMENT datasets "
                 "(the SCRATCH align / aligndemultiplex output); a QC or other pipeline's output "
                 "dataset has no count matrices. Select the alignment dataset instead.")
