@@ -199,6 +199,26 @@ def _discover_count_globs(glob: str):
         return None, 0
 
 
+def samples_by_dataset(files: pd.DataFrame, ids: list) -> dict:
+    """Map input dataset id -> sorted sample names, from Cirro's file table.
+
+    Pure, so it can be tested off-platform. A file belongs to the dataset whose
+    id appears in its path (`.../datasets/<id>/...`); a table without a usable
+    `sample` column or path column gives an empty map.
+    """
+    out = {}
+    if files is None or len(files) == 0 or "sample" not in files.columns:
+        return out
+    path_cols = [c for c in files.columns if c != "sample"
+                 and files[c].astype(str).str.contains("/datasets/").any()]
+    for _, row in files.iterrows():
+        text = " ".join(str(row[c]) for c in path_cols)
+        for i in ids:
+            if f"/datasets/{i}/" in text:
+                out.setdefault(i, set()).add(str(row["sample"]))
+    return {k: sorted(v) for k, v in out.items()}
+
+
 def merge_exp_tables(tables: dict) -> pd.DataFrame:
     """Stack the per-dataset metadata tables. Pure, so it can be tested off-platform.
 
@@ -272,11 +292,28 @@ def expand_to_all_inputs(ds: PreprocessDataset, start: str) -> None:
         # selected instead of its alignment dataset) used to surface as "no
         # readable metadata table", which points at the wrong thing.
         if empty:
+            # Name the SAMPLES, not only dataset ids: an id says nothing about
+            # which patient was picked wrongly in the launch form.
+            try:
+                by_ds = samples_by_dataset(ds.files, empty)
+            except Exception:
+                by_ds = {}
+            lines = []
+            for ds_id in empty:
+                smp = by_ds.get(ds_id, [])
+                lines.append(f"  {ds_id}: " + (f"{len(smp)} sample(s): {', '.join(smp)}"
+                                               if smp else "sample names not listed in Cirro's file table"))
+            ds.logger.info("MISSING COUNT FILES -- samples whose dataset has no "
+                           "<sample>/outs/filtered_feature_bc_matrix.h5:")
+            for ln in lines:
+                ds.logger.info(ln)
             raise ValueError(
-                "No cellranger count outputs (no <sample>/outs/filtered_feature_bc_matrix.h5 anywhere) in input "
-                f"dataset(s): {', '.join(empty)}. Starting at '{start}' needs ALIGNMENT datasets "
-                "(the SCRATCH align / aligndemultiplex output); a QC or other pipeline's output "
-                "dataset has no count matrices. Select the alignment dataset instead.")
+                f"{len(empty)} of {len(ids)} input dataset(s) have no Cell Ranger count files "
+                "(no <sample>/outs/filtered_feature_bc_matrix.h5 anywhere in the dataset). "
+                "Samples affected:\n" + "\n".join(lines) + "\n"
+                f"Starting at '{start}' needs ALIGNMENT datasets (the SCRATCH align / aligndemultiplex "
+                "output). Re-select these in the launch form: a QC or other pipeline's output dataset, "
+                "or an older/failed align run with the same name, has no count matrices.")
     else:
         ds.logger.info("  input_gex_matrices_path does not name the first input; left as is.")
 
