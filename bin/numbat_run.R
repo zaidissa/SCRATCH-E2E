@@ -304,6 +304,29 @@ if (has_fastcluster) {
   utils::assignInNamespace("upgma", .upgma, ns = "numbat")
 }
 
+# numbat:::smooth_expression smooths the genes x cells matrix with caTools::runmean(),
+# which calls .C() and so fails ("long vectors not supported in .C") once the matrix
+# has 2^31 - 1 or more entries (DFCI4: 12,388 genes x 176,747 cells = 2.19e9).
+# runmean smooths every column independently, so running it on blocks of columns gives
+# exactly the same result. Below the limit the original function is called unchanged.
+local({
+  orig <- caTools::runmean
+  max_len <- as.numeric(Sys.getenv("NUMBAT_RUNMEAN_MAX_LEN", "2147483647"))
+  runmean_blocked <- function(x, ...) {
+    if (!is.matrix(x) || length(x) < max_len) return(orig(x, ...))
+    step <- max(1L, as.integer(floor((max_len - 1) / nrow(x))))
+    out <- matrix(NA_real_, nrow(x), ncol(x))   # like runmean: no dimnames (Numbat sets them afterwards)
+    for (s in seq(1L, ncol(x), by = step)) {
+      cols <- s:min(s + step - 1L, ncol(x))
+      out[, cols] <- orig(x[, cols, drop = FALSE], ...)
+    }
+    out
+  }
+  utils::assignInNamespace("runmean", runmean_blocked, ns = "caTools")
+  message(sprintf("[%s] caTools::runmean patched: matrices >= %.0f entries are smoothed in column blocks.",
+                  group_id, max_len))
+})
+
 init_dist <- tolower(Sys.getenv("NUMBAT_INIT_DIST", "numbat"))
 init_pcs  <- suppressWarnings(as.integer(Sys.getenv("NUMBAT_INIT_PCS", "50")))
 # Numbat's own exp_hclust calls stats::hclust, so above the limit it cannot be
@@ -370,6 +393,12 @@ message(sprintf("[%s] initial clustering distances: %s (%d cells)", group_id,
                        pca = sprintf("top %d principal components", init_pcs),
                        "Numbat's own parallelDist"), ncol(count_mat)))
 
+# init_k: number of starting groups cut from the initial Ward tree (Numbat's
+# own default is 3). Set by --numbat_init_k via NUMBAT_INIT_K.
+init_k <- suppressWarnings(as.integer(Sys.getenv("NUMBAT_INIT_K", "3")))
+if (is.na(init_k) || init_k < 1L) init_k <- 3L
+message(sprintf("[%s] init_k = %d starting cell groups", group_id, init_k))
+
 skip_nj_mode <- tolower(Sys.getenv("NUMBAT_SKIP_NJ", "false"))
 nj_max_cells <- suppressWarnings(as.integer(Sys.getenv("NUMBAT_NJ_MAX_CELLS", "10000")))
 skip_nj <- switch(skip_nj_mode,
@@ -422,6 +451,7 @@ res <- try(
     max_iter = max_iter,
     min_LLR = min_llr,
     max_entropy = max_entropy,
+    init_k = init_k,
     skip_nj = skip_nj,
     plot = FALSE,
     out_dir = out_sub
