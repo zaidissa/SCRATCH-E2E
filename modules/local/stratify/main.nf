@@ -30,6 +30,9 @@ process STRATIFY_COMPARTMENTS {
 
     input:
         path seurat_object
+        // On-disk counts (BPCells), staged where scratch_read_object() looks first.
+        // The NO_FILE_bpcells placeholder when the object holds its counts in memory.
+        path(bpcells_store, stageAs: 'data/bpcells_counts')
         path notebook
         path config
         path cnv_evidence, stageAs: 'cnv_evidence/*'
@@ -56,6 +59,7 @@ process STRATIFY_COMPARTMENTS {
         """
         set -euo pipefail
         mkdir -p report data figures
+        cp "\$(command -v scratch_bpcells.R)" ./scratch_bpcells.R
 
         export OMP_NUM_THREADS=${task.cpus}
         export OPENBLAS_NUM_THREADS=${task.cpus}

@@ -500,7 +500,7 @@ workflow {
         // them and dropping the rest. Falls back to the annotated object when the
         // stage is entered directly.
         def ch_strat_in = run['cnv'] ? ch_cnv_object : ch_annotated
-        STRATIFY(ch_strat_in, ch_cnv_evidence.collect().ifEmpty([]), ch_page_config)
+        STRATIFY(ch_strat_in, ch_cnv_evidence.collect().ifEmpty([]), ch_page_config, ch_bpcells_store)
         ch_tumor        = STRATIFY.out.tumor_rds
         ch_nonmalignant = STRATIFY.out.nonmalignant_rds
         ch_assignment   = STRATIFY.out.assignment

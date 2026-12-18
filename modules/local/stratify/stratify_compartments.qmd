@@ -156,10 +156,13 @@ that matches nothing silently shrinks it.
 
 ```{r load}
 stopifnot(!is.null(params$seurat_object))
-# Plain readRDS, not scratch_read_object(): this step reads metadata and
-# reductions and subsets cells, none of which opens on-disk (BPCells) counts,
-# so the counts folder is not staged here. The next stage re-points it.
-obj <- readRDS(params$seurat_object)
+# scratch_read_object(): a large cohort keeps its counts on disk (BPCells).
+# The split itself only reads metadata, but each compartment is brought into
+# memory before it is saved (below), which needs the staged counts folder.
+.scratch_helper <- if (file.exists("scratch_bpcells.R")) "scratch_bpcells.R" else Sys.which("scratch_bpcells.R")
+if (!nzchar(.scratch_helper)) stop("bin/scratch_bpcells.R is not on PATH; it opens objects whose counts are on disk (BPCells).")
+source(.scratch_helper)
+obj <- scratch_read_object(params$seurat_object)
 cat("Input object:", ncol(obj), "cells x", nrow(obj), "features\n")
 
 meta <- as.data.table(obj@meta.data, keep.rownames = "cell_id")
@@ -1663,17 +1666,29 @@ cat(sprintf("malignant:     %d cells\nnon-malignant: %d cells\nambiguous:     %d
 
 min_cells <- as.integer(params$min_cells_per_compartment)
 
+# Each compartment is a subset of the cohort, and normally fits in memory even
+# when the whole cohort does not. Bringing it in makes the compartment objects
+# ordinary self-contained RDS files: every later stage (metaprograms, batch
+# correction, trajectory, cell communication, TME) runs in its own image without
+# BPCells, and a researcher can open them with plain readRDS(). One at a time,
+# freed after saving, so the peak is one compartment.
+compartment_storage <- list()
+save_compartment <- function(cells, name) {
+  o <- scratch_bring_into_memory(subset(obj, cells = cells))
+  compartment_storage[[name]] <<- if (scratch_has_bpcells(o)) "on disk (too large for memory)" else "in memory"
+  saveRDS(o, file.path("data", paste0(params$project_name, "_", name, "_object.RDS")))
+  rm(o); invisible(gc())
+}
+
 if (length(tumor_cells) >= min_cells) {
-  saveRDS(subset(obj, cells = tumor_cells),
-          file.path("data", paste0(params$project_name, "_malignant_object.RDS")))
+  save_compartment(tumor_cells, "malignant")
 } else {
   warning(sprintf("Only %d malignant cells (< min_cells_per_compartment=%d); no tumour object written. The metaprogram stage will be skipped.",
                   length(tumor_cells), min_cells))
 }
 
 if (length(normal_cells) >= min_cells) {
-  saveRDS(subset(obj, cells = normal_cells),
-          file.path("data", paste0(params$project_name, "_nonmalignant_object.RDS")))
+  save_compartment(normal_cells, "nonmalignant")
 } else {
   warning(sprintf("Only %d non-malignant cells (< min_cells_per_compartment=%d); no non-malignant object written. Batch correction and its downstream stages will be skipped.",
                   length(normal_cells), min_cells))
@@ -1686,6 +1701,28 @@ fwrite(data.table(compartment = c("malignant", "non_malignant", "ambiguous"),
                   cells = c(length(tumor_cells), length(normal_cells), length(amb_cells)),
                   ambiguous_rule = ambiguous_rule),
        "data/compartment_sizes.csv")
+```
+
+```{r compartment-storage-finding, results = 'asis'}
+.on_disk <- names(compartment_storage)[compartment_storage != "in memory"]
+if (scratch_has_bpcells(obj)) {
+  if (length(.on_disk)) {
+    scratch_finding(sprintf(paste(
+      "The **%s** compartment is itself past the 2.1 billion non-zero limit, so it was",
+      "saved with its counts on disk. The stages that consume it run in images",
+      "without BPCells and will not be able to open it. Split it (for example by",
+      "patient) before running those stages."),
+      paste(.on_disk, collapse = " and ")),
+      type = "caution", title = "Compartment too large for memory")
+  } else if (length(compartment_storage)) {
+    scratch_finding(sprintf(paste(
+      "The cohort keeps its counts on disk, but each compartment fits in memory:",
+      "the %s object(s) were saved as ordinary self-contained RDS files, so the",
+      "stages after stratification run unchanged and open them with readRDS()."),
+      paste(names(compartment_storage), collapse = " and ")),
+      type = "note", title = "Compartments saved in memory")
+  }
+}
 ```
 
 ## Parameters

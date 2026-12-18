@@ -415,7 +415,9 @@ if (length(.bp_layers)) {
       "`bpcells_counts` folder published at `<project>/qc/data/`. Later stages stage",
       "that folder automatically. To open the object yourself, keep the two together",
       "and load it with `source(\"scratch_bpcells.R\"); obj <- scratch_read_object(\"<file>.RDS\")`",
-      "(BPCells must be installed)."),
+      "(BPCells must be installed). `scratch_bpcells.R` is published next to this object, in",
+      "`<project>/cluster/data/`. The malignant and non-malignant compartments written by",
+      "stratification are normally small enough to be saved in memory and open with plain `readRDS()`."),
       format(.nnz, big.mark = ",", scientific = FALSE),
       format(.nnz_ceiling, big.mark = ",", scientific = FALSE), paste(.kept_ondisk, collapse = ', ')),
       type = "note", title = "Counts kept on disk (large cohort)")

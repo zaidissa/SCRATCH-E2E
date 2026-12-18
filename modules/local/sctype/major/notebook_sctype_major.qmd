@@ -1033,14 +1033,23 @@ The @fig-violin displays the overall distribution associated with a specific cat
 ```{r differential}
 #| warning: false
 
+# A cohort whose counts are on disk (BPCells, past the in-memory limit) has
+# millions of cells; testing every one per cluster, read from disk, takes many
+# hours. Compare a seeded random sample of up to 5,000 cells per cluster instead
+# -- the usual practice at this scale. Smaller cohorts keep every cell, exactly
+# as before.
+.markers_max_cells <- if (scratch_has_bpcells(seurat_object)) 5000 else Inf
 all_markers <- FindAllMarkers(
   object = seurat_object,
   only.pos = FALSE, 
   test.use = input_deg_method,
   logfc.threshold = thr_fold_change,
   random.seed = random_seed,
-  min.pct = thr_min_percentage
+  min.pct = thr_min_percentage,
+  max.cells.per.ident = .markers_max_cells
   )
+if (is.finite(.markers_max_cells))
+  message(sprintf("FindAllMarkers: up to %d cells per cluster (counts on disk)", .markers_max_cells))
 
 ```
 

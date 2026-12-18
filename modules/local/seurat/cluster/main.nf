@@ -21,6 +21,9 @@ process SEURAT_CLUSTER {
 
         path("figures/**"), emit: figure_files, optional: true
         path("data/${params.project_name}_cluster_object.RDS"), emit: seurat_rds
+        // The loader for objects whose counts are on disk, published beside the
+        // object so a researcher working from downloaded results has it.
+        path("data/scratch_bpcells.R"), emit: loader, optional: true
         path("report/${notebook_clustering.baseName}.html")
         // optional: the knit_print hook renders ggplots as plotly WIDGETS, so
         // quarto no longer writes figure-html PNGs for those chunks. A stage
@@ -35,6 +38,7 @@ process SEURAT_CLUSTER {
         def param_file = task.ext.args ? "-P seurat_object:${seurat_object} -P ${task.ext.args}" : ""
         """
         quarto render ${notebook_clustering} ${param_file}
+        cp "\$(command -v scratch_bpcells.R)" data/scratch_bpcells.R || true
         """
     stub:
         """

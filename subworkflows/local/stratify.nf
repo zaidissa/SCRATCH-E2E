@@ -15,6 +15,7 @@ workflow STRATIFY {
         ch_annotated_object
         ch_cnv_evidence     // collected CNV meta objects; may be empty
         ch_page_config
+        ch_bpcells_store    // on-disk counts folder, or the NO_FILE_bpcells placeholder
 
     main:
         ch_notebook = Channel.fromPath(
@@ -22,6 +23,7 @@ workflow STRATIFY {
 
         STRATIFY_COMPARTMENTS(
             ch_annotated_object.first(),
+            ch_bpcells_store,
             ch_notebook,
             ch_page_config,
             ch_cnv_evidence
