@@ -88,7 +88,9 @@ COL <- c(malignant = "#eb6834", non_malignant = "#2a78d6", ambiguous = "#8a9095"
 INK <- "#0f1417"; INK2 <- "#4e5a60"; MUTED <- "#898781"
 GRID <- "#e1e0d9"; SURFACE <- "#fcfcfb"
 
-theme_scratch <- function(base = 12) {
+# The shared house theme (assets/viz/scratch_viz.R) wins when it is staged; this
+# local copy is only the fallback for a render without the viz library.
+if (!exists("theme_scratch", mode = "function")) theme_scratch <- function(base = 12) {
   theme_minimal(base_size = base) +
     theme(plot.background  = element_rect(fill = SURFACE, colour = NA),
           panel.background = element_rect(fill = SURFACE, colour = NA),
@@ -105,6 +107,26 @@ theme_scratch <- function(base = 12) {
 split_list <- function(x) {
   if (is.null(x)) return(character(0))
   trimws(unlist(strsplit(as.character(x), "[;,|]")))
+}
+```
+
+```{r save-tables, include = FALSE}
+# Save every table shown in this report as a CSV, published under <stage>/figures/tables/.
+if (exists("scratch_table", mode = "function") && !exists(".scratch_table_shown")) {
+  .scratch_table_shown <- scratch_table
+  scratch_table <- function(df, caption = NULL, ...) {
+    try({
+      if (!is.null(df) && NROW(df)) {
+        dir.create("figures/tables", recursive = TRUE, showWarnings = FALSE)
+        stem <- if (!is.null(caption) && nzchar(caption)) caption else
+          paste0("table_", length(list.files("figures/tables")) + 1L)
+        stem <- substr(gsub("^_|_$", "", gsub("[^A-Za-z0-9]+", "_", stem)), 1, 80)
+        utils::write.csv(as.data.frame(df), file.path("figures/tables", paste0(stem, ".csv")),
+                         row.names = FALSE)
+      }
+    }, silent = TRUE)
+    .scratch_table_shown(df, caption = caption, ...)
+  }
 }
 ```
 
@@ -388,8 +410,11 @@ if (length(f)) {
     fwrite(cuts, "data/infercnv_thresholds.csv")
 
     .degen <- cuts[basis == "quantile_degenerate_null"]
-    if (nrow(.degen)) {
-      scratch_finding(sprintf(paste(
+    # Emitted from the `degenerate-finding` chunk below: scratch_finding() needs
+    # results='asis', and this chunk prints ordinary output, so calling it here
+    # put the raw callout fence into the report as text.
+    .degen_msg <- if (nrow(.degen)) {
+      sprintf(paste(
         "Sample(s) **%s** had reference cells with **zero spread** in their",
         "inferCNV score, so `mean + %g SD` degenerated to the mean itself and",
         "every cell above it would have been called malignant. The threshold was",
@@ -397,9 +422,8 @@ if (length(f)) {
         "signal rather than on the floor. Treat the malignant fraction in those",
         "samples as provisional and check which lineages the reference labels",
         "actually matched."),
-        paste(.degen$smp, collapse = ", "), k),
-        type = "caution", title = "Degenerate CNV threshold")
-    }
+        paste(.degen$smp, collapse = ", "), k)
+    } else NULL
 
     ev <- merge(ev, cuts[, .(smp, cutoff)], by = "smp", all.x = TRUE, sort = FALSE)
     ev[, call := fifelse(is.na(infercnv_score), NA_character_,
@@ -445,10 +469,23 @@ if (length(f)) {
 # needed here.
 f <- ev_files[grepl("_numbat_calls\\.tsv$", ev_files)]
 if (length(f)) {
-  nb <- rbindlist(lapply(f, function(x) tryCatch(fread(x), error = function(e) NULL)),
-                  use.names = TRUE, fill = TRUE)
+  .nb_list <- lapply(f, function(x) tryCatch(fread(x), error = function(e) NULL))
+  # Numbat runs per library and is allowed to fail or call nothing on some of
+  # them (too few heterozygous SNPs, no tumour signal). A header-only file is a
+  # library Numbat looked at and could not call -- recorded here so the report
+  # can say which samples are decided by expression alone.
+  .numbat_files <- data.table(
+    file = sub("_numbat_calls\\.tsv$", "", basename(f)),
+    cells_called = vapply(.nb_list, function(d) if (is.null(d)) NA_integer_ else
+                            as.integer(sum(!is.na(d[["numbat_call"]]))), integer(1)))
+  nb <- rbindlist(.nb_list, use.names = TRUE, fill = TRUE)
   if (!is.null(nb) && nrow(nb) && all(c("cell_id", "numbat_call") %in% names(nb))) {
     nb[, cell_id := as.character(cell_id)]
+    # Posterior probability of a CNV, kept for the score figures only; it never
+    # enters the vote.
+    if ("p_cnv" %in% names(nb))
+      .numbat_p <- unique(nb[!is.na(p_cnv), .(cell_id, numbat_p_cnv = as.numeric(p_cnv))],
+                          by = "cell_id")
     nb <- unique(nb[, .(cell_id, numbat_call)], by = "cell_id")
     .take_from_file(evidence, setdiff(names(nb), "cell_id"))
     evidence <- merge(evidence, nb, by = "cell_id", all.x = TRUE, sort = FALSE)
@@ -459,6 +496,11 @@ if (length(f)) {
 
 callers <- unique(callers)   # a caller carried on the object AND staged as a file is ONE caller
 cat("\nCNV callers contributing:", if (length(callers)) paste(callers, collapse = ", ") else "none", "\n")
+```
+
+```{r degenerate-finding, results = 'asis'}
+if (exists(".degen_msg") && !is.null(.degen_msg))
+  scratch_finding(.degen_msg, type = "caution", title = "Degenerate CNV threshold")
 ```
 
 ```{r caller-availability-finding, results = 'asis'}
@@ -674,7 +716,7 @@ if (length(call_cols) >= 2) {
   }
   pair <- evidence[, .N, by = call_cols]
   fwrite(pair, "data/cnv_caller_agreement.csv")
-  knitr::kable(pair)
+  scratch_table(pair[order(-N)], caption = "Raw CNV caller call combinations (cells per combination)")
 } else {
   cat("\nFewer than two CNV callers ran; no concordance to report.\n")
 }
@@ -720,6 +762,176 @@ knitr::kable(tab)
 fwrite(assign_dt, file.path("data", paste0(params$project_name, "_malignancy_assignment.csv")))
 ```
 
+```{r strat-prep, include = FALSE}
+# One per-cell table that every figure and table below reads, so they cannot
+# disagree about which sample, patient or cell type a cell belongs to.
+.na_unknown <- function(x) {
+  x <- trimws(as.character(x))
+  x[is.na(x) | !nzchar(x) | tolower(x) %in% c("na", "nan", "null", "none")] <- "unknown"
+  x
+}
+# Long lists in a finding are truncated: a cohort of 106 libraries can trip a
+# flag on dozens of them, and the full list belongs in the table, not the prose.
+.cap_list <- function(x, n = 8) {
+  x <- unique(as.character(x))
+  if (length(x) <= n) return(paste(x, collapse = ", "))
+  sprintf("%s and %d more", paste(head(x, n), collapse = ", "), length(x) - n)
+}
+.fmt <- function(x) format(x, big.mark = ",", scientific = FALSE, trim = TRUE)
+
+# patient_id is blank for many public-data samples; blank means "unknown", not a
+# patient called "".
+col_pat <- intersect(c("patient_id", "patient", "donor_id", "donor"), names(meta))[1]
+
+.cells <- merge(
+  assign_dt,
+  meta[, .(cell_id,
+           sample   = if (!is.na(col_smp)) .na_unknown(get(col_smp)) else "all cells",
+           patient  = if (!is.na(col_pat)) .na_unknown(get(col_pat)) else "unknown",
+           celltype = if (col_ct != ".__ct") .na_unknown(get(col_ct)) else "unlabelled")],
+  by = "cell_id", all.x = TRUE, sort = FALSE)
+
+.cc_all <- intersect(c("numbat_call", "infercnv_call", "copykat_call"), names(evidence))
+.extra  <- intersect(c(.cc_all, "infercnv_score"), names(evidence))
+if (length(.extra))
+  .cells <- merge(.cells, evidence[, c("cell_id", .extra), with = FALSE],
+                  by = "cell_id", all.x = TRUE, sort = FALSE)
+if (exists(".numbat_p") && is.data.table(.numbat_p) && nrow(.numbat_p)) {
+  .cells <- merge(.cells, .numbat_p, by = "cell_id", all.x = TRUE, sort = FALSE)
+} else if ("p_cnv" %in% names(meta)) {
+  .cells <- merge(.cells, meta[, .(cell_id, numbat_p_cnv = as.numeric(p_cnv))],
+                  by = "cell_id", all.x = TRUE, sort = FALSE)
+}
+
+STATUS_LV <- c("malignant", "non_malignant", "ambiguous")
+.cells[, malignant_status := factor(malignant_status, levels = STATUS_LV)]
+
+BASIS_LAB <- c(numbat = "Numbat", infercnv = "inferCNV", copykat = "CopyKAT",
+               cnv = "CNV vote", annotation = "annotation fallback",
+               lineage_gate = "lineage gate", none = "no evidence")
+.cells[, basis := ifelse(evidence_basis %in% names(BASIS_LAB),
+                         BASIS_LAB[evidence_basis], as.character(evidence_basis))]
+.cells[is.na(basis), basis := "no evidence"]
+.cells[, basis := factor(basis, levels = unique(c(BASIS_LAB, sort(unique(basis)))))]
+COL_BASIS <- c(Numbat = "#7b3fa0", inferCNV = "#1f9e89", CopyKAT = "#d4a017",
+               `CNV vote` = "#3f7fbf", `annotation fallback` = "#c8a2c8",
+               `lineage gate` = "#8a9095", `no evidence` = "#d9d9d9")
+
+CALLER_LAB <- c(numbat_call = "Numbat", infercnv_call = "inferCNV",
+                copykat_call = "CopyKAT", annotation_call = "Annotation")
+.has_numbat <- "numbat_call" %in% names(.cells)
+
+# ---- per-sample summary -----------------------------------------------------
+.cnt <- function(v) sum(v, na.rm = TRUE)
+.smp_tab <- .cells[, .(
+  patient       = names(sort(table(patient), decreasing = TRUE))[1],
+  cells         = .N,
+  malignant     = .cnt(malignant_status == "malignant"),
+  non_malignant = .cnt(malignant_status == "non_malignant"),
+  ambiguous     = .cnt(malignant_status == "ambiguous"),
+  numbat_called   = if ("numbat_call"   %in% names(.cells)) .cnt(!is.na(numbat_call))   else 0L,
+  infercnv_called = if ("infercnv_call" %in% names(.cells)) .cnt(!is.na(infercnv_call)) else 0L,
+  by_numbat     = .cnt(evidence_basis == "numbat"),
+  by_expression = .cnt(evidence_basis %in% c("infercnv", "copykat", "cnv")),
+  by_annotation = .cnt(evidence_basis == "annotation"),
+  by_gate       = .cnt(evidence_basis == "lineage_gate"),
+  by_none       = .cnt(evidence_basis == "none")), by = sample]
+.smp_tab[, pct_malignant := round(100 * malignant / cells, 2)]
+.smp_tab[, pct_ambiguous := round(100 * ambiguous / cells, 2)]
+.smp_tab[, pct_by_numbat := round(100 * by_numbat / cells, 1)]
+.smp_tab[, flag := trimws(gsub(";\\s*$", "", paste0(
+  fifelse(malignant == 0L, "no malignant cells; ", ""),
+  fifelse(malignant == cells, "100% malignant; ", ""),
+  fifelse(malignant > 0L & pct_malignant < 1, "<1% malignant; ", ""),
+  fifelse(.has_numbat & numbat_called == 0L, "no Numbat calls; ", ""))))]
+setorder(.smp_tab, -pct_malignant, -cells)
+.n_smp <- nrow(.smp_tab)
+.n_pat <- uniqueN(.smp_tab$patient)
+.smp_order <- rev(.smp_tab$sample)            # top of the y axis = most malignant
+# Facet by patient only when there are a readable number of them.
+.facet_patient <- .n_pat >= 2 && .n_pat <= 25 && .n_smp > .n_pat
+
+# The finding in `assign-finding` reads this; resolved from the SAME sample
+# column as the rest of the stage (it used to pick its own, orig.ident first).
+.st_smp <- .smp_tab[, .(.s = sample, cells, malignant, pct_malignant)]
+
+# Figure height for one-row-per-sample charts. Capped so a 106-library cohort
+# still produces a figure that fits a page.
+.h_smp <- min(22, max(4, 0.16 * .n_smp + 2.2))
+
+# ---- pairwise caller agreement ---------------------------------------------
+.callers_cmp <- c(.cc_all, "annotation_call")
+.callers_cmp <- .callers_cmp[vapply(.callers_cmp, function(cc)
+  cc %in% names(.cells) && any(!is.na(.cells[[cc]])), logical(1))]
+.pairs <- if (length(.callers_cmp) >= 2) combn(.callers_cmp, 2, simplify = FALSE) else list()
+
+.kappa <- function(a, b) {
+  ok <- !is.na(a) & !is.na(b); a <- a[ok]; b <- b[ok]
+  if (length(a) < 2) return(NA_real_)
+  lv <- union(a, b); po <- mean(a == b)
+  pe <- sum(vapply(lv, function(l) mean(a == l) * mean(b == l), numeric(1)))
+  if (pe >= 1) return(NA_real_)
+  (po - pe) / (1 - pe)
+}
+.agree_tab <- rbindlist(lapply(.pairs, function(p) {
+  a <- .cells[[p[1]]]; b <- .cells[[p[2]]]; ok <- !is.na(a) & !is.na(b)
+  data.table(caller_a = CALLER_LAB[[p[1]]], caller_b = CALLER_LAB[[p[2]]],
+             both_called = sum(ok), agree = sum(a[ok] == b[ok]),
+             pct_agree = if (sum(ok)) round(100 * mean(a[ok] == b[ok]), 1) else NA_real_,
+             a_malignant_b_not = sum(ok & a == "malignant" & b == "non_malignant"),
+             b_malignant_a_not = sum(ok & a == "non_malignant" & b == "malignant"),
+             kappa = round(.kappa(a, b), 3))
+}))
+.conf_mat <- rbindlist(lapply(.pairs, function(p) {
+  a <- .cells[[p[1]]]; b <- .cells[[p[2]]]
+  a[is.na(a)] <- "no call"; b[is.na(b)] <- "no call"
+  d <- data.table(a = a, b = b)[, .N, by = .(a, b)]
+  d[, pair := sprintf("%s (rows) x %s", CALLER_LAB[[p[1]]], CALLER_LAB[[p[2]]])]
+  d[, pct := 100 * N / sum(N)]
+  d
+}))
+
+# The primary CNV pair, per sample: where the two measurement channels disagree
+# is where the split deserves the least trust.
+.prim <- intersect(c("numbat_call", "infercnv_call", "copykat_call"), .cc_all)
+.smp_agree <- NULL
+if (length(.prim) >= 2) {
+  .pa <- .prim[1]; .pb <- .prim[2]
+  .smp_agree <- .cells[!is.na(get(.pa)) & !is.na(get(.pb)),
+                       .(patient = patient[1], both_called = .N,
+                         agree = sum(get(.pa) == get(.pb)),
+                         pct_agree = round(100 * mean(get(.pa) == get(.pb)), 1),
+                         kappa = round(.kappa(get(.pa), get(.pb)), 3)), by = sample]
+  setnames(.smp_agree, "both_called", sprintf("called by %s and %s",
+                                              CALLER_LAB[[.pa]], CALLER_LAB[[.pb]]))
+  setorder(.smp_agree, pct_agree)
+}
+
+# ---- composition by cell type ---------------------------------------------
+.ct_tab <- .cells[, .N, by = .(celltype, malignant_status)]
+.ct_tab[, pct_of_celltype := round(100 * N / sum(N), 1), by = celltype]
+.ct_tab[, pct_of_compartment := round(100 * N / sum(N), 1), by = malignant_status]
+.ct_wide <- dcast(.ct_tab, celltype ~ malignant_status, value.var = "N", fill = 0)
+for (.s in STATUS_LV) if (!.s %in% names(.ct_wide)) .ct_wide[, (.s) := 0L]
+.ct_wide[, cells := malignant + non_malignant + ambiguous]
+.ct_wide[, pct_malignant := round(100 * malignant / cells, 1)]
+.ct_wide[, tumour_lineage := match_labels(celltype, tumor_labels)]
+.ct_wide[, reference_lineage := match_labels(celltype, ref_labels)]
+setorder(.ct_wide, -pct_malignant, -cells)
+.n_ct <- nrow(.ct_wide)
+.h_ct <- min(16, max(3.5, 0.32 * .n_ct + 1.8))
+
+# Shared plot helper: a figure that fails to BUILD becomes a printed message,
+# never a failed task -- the compartment objects are written further down.
+.safe_plot <- function(f, what) {
+  tryCatch({ p <- f(); if (!is.null(p)) invisible(ggplot2::ggplot_build(p)); p },
+           error = function(e) {
+             message(sprintf("[stratify] %s figure skipped: %s", what, conditionMessage(e)))
+             NULL
+           })
+}
+```
+
 ```{r assign-finding, results = 'asis'}
 if (exists(".st_tab")) {
   tab <- .st_tab
@@ -747,10 +959,10 @@ if (exists(".st_tab")) {
                   head(.st_ev$malignant_status, 4),
                   head(.st_ev$evidence_basis, 4)), collapse = "; "),
     if (!is.null(poor) && nrow(poor))
-      sprintf(paste(" **%s is below 1%% malignant** - treat it as tumour-poor: it",
+      sprintf(paste(" **Below 1%% malignant: %s** - treat these as tumour-poor: each",
                     "contributes almost nothing to the malignant compartment, and any",
                     "between-sample contrast on that side is effectively single-sample."),
-              paste(poor$.s, collapse = ", "))
+              if (exists(".cap_list")) .cap_list(poor$.s) else paste(poor$.s, collapse = ", "))
     else ""),
     type = if (!is.null(poor) && nrow(poor)) "caution" else "note",
     title = "Compartment split")
@@ -761,52 +973,670 @@ if (exists(".st_tab")) {
 if (exists(".st_tab")) scratch_table(.st_tab, caption = "Cells per compartment")
 ```
 
-```{r assign-tables-sample}
-if (exists(".st_smp") && !is.null(.st_smp))
-  scratch_table(.st_smp, caption = "Malignant fraction per sample")
-```
+## Malignant fraction per sample
 
-```{r composition-plot, fig.width = 9, fig.height = 5}
-if (!is.na(col_ct) && col_ct != ".__ct") {
-  comp <- merge(assign_dt[, .(cell_id, malignant_status)],
-                meta[, .(cell_id, lab = as.character(get(col_ct)))],
-                by = "cell_id")
-  comp <- comp[!is.na(lab)][, .N, by = .(lab, malignant_status)][, frac := N / sum(N), by = lab]
+Every sample's split, with the evidence behind it. A sample at **0%** or
+**100%** malignant is not automatically wrong, but it is the first place to
+look: 100% usually means the sample has no normal cells to build a CNV
+reference from, and 0% in a tumour biopsy usually means the callers had no
+signal there.
 
-  p <- ggplot(comp, aes(x = reorder(lab, -N), y = frac, fill = malignant_status)) +
-    geom_col(width = .72, colour = SURFACE, linewidth = 1) +
-    geom_text(data = comp[frac > .12],
-              aes(label = percent(frac, accuracy = 1)),
-              position = position_stack(vjust = .5), size = 3, colour = "#ffffff") +
-    scale_fill_manual(values = COL, name = "compartment") +
-    scale_y_continuous(labels = percent_format(accuracy = 1), expand = expansion(mult = c(0, .02))) +
-    labs(title = "Malignancy assignment within each annotated lineage",
-         subtitle = "A tumour-lineage label that is largely diploid indicates normal epithelium",
-         x = NULL, y = "share of cells") +
-    theme_scratch() + theme(axis.text.x = element_text(angle = 35, hjust = 1))
-  print(p)
-  ggsave("figures/malignancy_by_lineage.png", p, width = 9, height = 5.5, dpi = 400)
-}
-```
-
-```{r score-plot, fig.width = 9, fig.height = 4}
-if ("infercnv_score" %in% names(evidence)) {
-  d <- merge(evidence[, .(cell_id, infercnv_score)],
-             assign_dt[, .(cell_id, malignant_status)], by = "cell_id")
-  d <- d[is.finite(infercnv_score)]
-  if (nrow(d) > 20) {
-    p <- ggplot(d, aes(x = infercnv_score, fill = malignant_status)) +
-      geom_density(alpha = .55, colour = NA) +
-      scale_fill_manual(values = COL, name = "compartment") +
-      labs(title = "inferCNV genome-wide CNV load by assigned compartment",
-           subtitle = "Separation here is the visual check on the cutoff",
-           x = "CNV load", y = "density") +
-      theme_scratch()
-    print(p)
-    ggsave("figures/infercnv_score_distribution.png", p, width = 9, height = 4, dpi = 400)
+```{r sample-finding, results = 'asis'}
+if (exists(".smp_tab") && nrow(.smp_tab)) {
+  big   <- .smp_tab[cells >= as.integer(params$min_cells_per_compartment)]
+  zero  <- big[malignant == 0L]
+  full  <- big[malignant == cells]
+  poor  <- big[malignant > 0L & pct_malignant < 1]
+  msg <- sprintf(paste(
+    "Across **%d sample(s)** (%d patient(s)%s), the median sample is **%.1f%%** malignant",
+    "(range %.1f-%.1f%%; IQR %.1f-%.1f%%)."),
+    nrow(.smp_tab), .n_pat,
+    if ("unknown" %in% .smp_tab$patient)
+      sprintf(", %d sample(s) with no patient_id recorded", sum(.smp_tab$patient == "unknown")) else "",
+    as.numeric(median(.smp_tab$pct_malignant)), min(.smp_tab$pct_malignant),
+    max(.smp_tab$pct_malignant),
+    as.numeric(quantile(.smp_tab$pct_malignant, .25)),
+    as.numeric(quantile(.smp_tab$pct_malignant, .75)))
+  sev <- "note"
+  if (nrow(full)) {
+    msg <- paste(msg, sprintf(paste(
+      "**%d sample(s) are 100%% malignant: %s.** No cell in them was called normal, so",
+      "they contribute no cells to the CNV reference and their split rests entirely on",
+      "cohort-level evidence. Check that these samples genuinely lack immune and stromal",
+      "cells, rather than that the reference labels failed to match them."),
+      nrow(full), .cap_list(full$sample)))
+    sev <- "important"
   }
+  if (nrow(zero)) {
+    msg <- paste(msg, sprintf(paste(
+      "**%d sample(s) with at least %d cells have no malignant cells at all: %s.** In a",
+      "tumour cohort this means either a genuinely tumour-free specimen or a sample the",
+      "CNV callers could not read; it contributes nothing to the malignant compartment."),
+      nrow(zero), as.integer(params$min_cells_per_compartment), .cap_list(zero$sample)))
+    if (sev == "note") sev <- "caution"
+  }
+  if (nrow(poor)) {
+    msg <- paste(msg, sprintf("%d sample(s) are below 1%% malignant (%s).",
+                              nrow(poor), .cap_list(poor$sample)))
+    if (sev == "note") sev <- "caution"
+  }
+  scratch_finding(msg, type = sev, title = "Per-sample malignant fraction")
 }
 ```
+
+```{r sample-fraction}
+#| fig-width: 9
+#| fig-height: !expr if (exists(".h_smp")) .h_smp else 6
+#| fig-cap: "Share of malignant, non-malignant and ambiguous cells in each sample, ordered by malignant share (facets = patient when there are 2-25 patients)."
+#| error: true
+p_smp <- if (exists(".smp_tab")) .safe_plot(function() {
+  d <- melt(.smp_tab[, .(sample, patient, cells, malignant, non_malignant, ambiguous)],
+            id.vars = c("sample", "patient", "cells"),
+            variable.name = "status", value.name = "n")
+  d[, share := n / cells]
+  # Malignant is the LAST level so position_stack draws it against the axis.
+  d[, status := factor(as.character(status), levels = rev(STATUS_LV))]
+  d[, sample := factor(sample, levels = .smp_order)]
+  d[, tip := sprintf("%s (patient %s)\n%s: %s of %s cells (%.1f%%)",
+                     sample, patient, status, .fmt(n), .fmt(cells), 100 * share)]
+  p <- ggplot(d, aes(share, sample, fill = status, text = tip)) +
+    geom_col(width = .82) +
+    geom_vline(xintercept = c(.25, .5, .75), colour = "#ffffff", linewidth = .25) +
+    scale_fill_manual(values = COL, breaks = STATUS_LV,
+                      labels = c("malignant", "non-malignant", "ambiguous"), name = NULL) +
+    scale_x_continuous(labels = percent_format(accuracy = 1),
+                       expand = expansion(mult = c(0, .03))) +
+    labs(title = "Malignant fraction per sample",
+         subtitle = sprintf("%d samples, %s cells", .n_smp, .fmt(nrow(.cells))),
+         x = "share of cells in sample", y = NULL) +
+    theme_scratch() +
+    theme(legend.position = "top", panel.grid.major.y = element_blank())
+  if (.n_smp > 50) p <- p + theme(axis.text.y = element_text(size = 6))
+  if (.facet_patient)
+    p <- p + facet_grid(patient ~ ., scales = "free_y", space = "free_y") +
+      theme(strip.text.y = element_text(angle = 0, hjust = 0, size = 8))
+  p
+}, "per-sample fraction") else NULL
+if (!is.null(p_smp)) p_smp
+```
+
+```{r sample-table}
+if (exists(".smp_tab") && nrow(.smp_tab))
+  scratch_table(.smp_tab[, .(sample, patient, cells, malignant, non_malignant, ambiguous,
+                             `% malignant` = pct_malignant, `% ambiguous` = pct_ambiguous,
+                             `Numbat-called cells` = numbat_called,
+                             `inferCNV-called cells` = infercnv_called,
+                             `decided by Numbat` = by_numbat,
+                             `decided by expression caller` = by_expression,
+                             `decided by annotation` = by_annotation,
+                             `lineage gate` = by_gate, `no evidence` = by_none, flag)],
+                caption = "Per-sample malignant fraction and evidence source")
+```
+
+```{r patient-table}
+if (exists(".smp_tab") && .n_pat >= 2) {
+  .pat_tab <- .smp_tab[, .(samples = .N, cells = sum(cells), malignant = sum(malignant),
+                           non_malignant = sum(non_malignant), ambiguous = sum(ambiguous)),
+                       by = patient]
+  .pat_tab[, `% malignant` := round(100 * malignant / cells, 2)]
+  setorder(.pat_tab, -`% malignant`)
+  scratch_table(.pat_tab, caption = "Per-patient malignant fraction (blank patient_id shown as unknown)")
+}
+```
+
+## Caller agreement
+
+Each panel crosses two sources of evidence over **all** cells, counting the
+cells neither, one, or both of them called. The diagonal is agreement; the
+off-diagonal malignant/non-malignant corners are genuine conflicts, and the
+`no call` row and column show how much of the cohort each caller covers.
+
+```{r agreement-finding, results = 'asis'}
+if (exists(".agree_tab") && nrow(.agree_tab)) {
+  cnv <- .agree_tab[caller_a != "Annotation" & caller_b != "Annotation"]
+  lines <- sprintf(paste(
+    "- **%s vs %s**: %s cells called by both; agree on **%.1f%%** (Cohen's kappa %.2f).",
+    "%s called malignant only by %s, %s only by %s."),
+    .agree_tab$caller_a, .agree_tab$caller_b, .fmt(.agree_tab$both_called),
+    .agree_tab$pct_agree, .agree_tab$kappa,
+    .fmt(.agree_tab$a_malignant_b_not), .agree_tab$caller_a,
+    .fmt(.agree_tab$b_malignant_a_not), .agree_tab$caller_b)
+  msg <- paste0("Pairwise agreement among the evidence sources:\n\n",
+                paste(lines, collapse = "\n"), "\n\n")
+  sev <- "note"
+  if (nrow(cnv) && any(cnv$both_called > 0)) {
+    w <- cnv[both_called > 0][which.min(pct_agree)]
+    if (w$pct_agree < 70 || (!is.na(w$kappa) && w$kappa < 0.2)) {
+      sev <- "important"
+      msg <- paste0(msg, sprintf(paste(
+        "**The two CNV callers disagree on %.1f%% of the cells they both scored.** At that",
+        "level the split depends on which caller is given priority (`--cnv_caller_priority`,",
+        "currently `%s`), so the malignant compartment is a modelling choice as much as a",
+        "measurement. Inspect the per-sample agreement below: disagreement concentrated in a",
+        "few samples is a per-sample failure (low SNP coverage for Numbat, a poor reference",
+        "for inferCNV); disagreement spread across all samples is a threshold problem."),
+        100 - w$pct_agree, params$caller_priority))
+    } else if (w$pct_agree < 85) {
+      sev <- "caution"
+      msg <- paste0(msg, sprintf(paste(
+        "The CNV callers agree on %.1f%% of jointly scored cells: workable, but the",
+        "%s cells they split on are decided by caller priority (`%s`), not by consensus."),
+        w$pct_agree, .fmt(w$both_called - w$agree), params$caller_priority))
+    }
+  }
+  if (!is.null(.smp_agree) && nrow(.smp_agree)) {
+    ncol_b <- names(.smp_agree)[3]
+    bad <- .smp_agree[get(ncol_b) >= 50 & pct_agree < 60]
+    if (nrow(bad)) {
+      msg <- paste0(msg, sprintf(paste(
+        "\n\n**%d sample(s) fall below 60%% caller agreement** (with at least 50 jointly",
+        "called cells): %s. Treat the malignant fraction of those samples as provisional."),
+        nrow(bad), .cap_list(sprintf("%s (%.0f%%)", bad$sample, bad$pct_agree))))
+      if (sev == "note") sev <- "caution"
+    }
+  }
+  scratch_finding(msg, type = sev, title = "Do the callers agree?")
+} else {
+  scratch_finding(paste(
+    "Fewer than two evidence sources produced calls, so there is no agreement to",
+    "measure. The split rests on a single source."),
+    type = "note", title = "Do the callers agree?")
+}
+```
+
+```{r caller-agreement}
+#| fig-width: !expr if (exists(".pairs")) min(14, 4.4 * min(3, max(1, length(.pairs)))) else 6
+#| fig-height: !expr if (exists(".pairs")) 3.9 * ceiling(max(1, length(.pairs)) / 3) + 0.8 else 4
+#| fig-cap: "Caller-agreement matrices over all cells: count and percentage of cells in each combination of calls (no call = the source did not score the cell)."
+#| error: true
+p_agree <- if (exists(".conf_mat") && nrow(.conf_mat)) .safe_plot(function() {
+  lv <- c("malignant", "non_malignant", "no call")
+  d <- copy(.conf_mat)
+  d[, a := factor(a, levels = rev(lv))]
+  d[, b := factor(b, levels = lv)]
+  d[, lab := sprintf("%s\n(%.1f%%)", .fmt(N), pct)]
+  d[, ink := ifelse(pct > 0.55 * max(pct), "#ffffff", "#0f1417"), by = pair]
+  ggplot(d, aes(b, a, fill = pct)) +
+    geom_tile(colour = "#ffffff", linewidth = .8) +
+    geom_text(aes(label = lab, colour = ink), size = 3.1, lineheight = .9) +
+    scale_colour_identity() +
+    scale_fill_gradient(low = "#eef3f9", high = "#0d366b", name = "% of all cells",
+                        limits = c(0, NA)) +
+    scale_x_discrete(labels = function(x) sub("_", "-", x)) +
+    scale_y_discrete(labels = function(x) sub("_", "-", x)) +
+    facet_wrap(~ pair, ncol = 3, scales = "free") +
+    labs(title = "Agreement between evidence sources",
+         subtitle = sprintf("%s cells; rows = first-named source, columns = second; diagonal = agreement", .fmt(nrow(.cells))),
+         x = NULL, y = NULL) +
+    theme_scratch() +
+    theme(panel.grid.major.x = element_blank(), panel.grid.major.y = element_blank(), strip.text = element_text(size = 9),
+          axis.text.x = element_text(angle = 30, hjust = 1))
+}, "caller agreement") else NULL
+if (!is.null(p_agree)) p_agree
+```
+
+```{r agreement-table}
+if (exists(".agree_tab") && nrow(.agree_tab))
+  scratch_table(.agree_tab[, .(`source A` = caller_a, `source B` = caller_b,
+                               `called by both` = both_called, agree,
+                               `% agree` = pct_agree, `kappa` = kappa,
+                               `malignant only by A` = a_malignant_b_not,
+                               `malignant only by B` = b_malignant_a_not)],
+                caption = "Pairwise agreement between CNV callers and the annotation call")
+```
+
+```{r agreement-matrix-table}
+if (exists(".conf_mat") && nrow(.conf_mat))
+  scratch_table(.conf_mat[, .(pair, `row call` = a, `column call` = b, cells = N,
+                              `% of all cells` = round(pct, 2))],
+                caption = "Caller agreement matrix counts and percentages")
+```
+
+```{r caller-agreement-by-sample}
+#| fig-width: 8
+#| fig-height: !expr if (exists(".smp_agree") && !is.null(.smp_agree)) min(22, max(3.5, 0.16 * nrow(.smp_agree) + 2.2)) else 4
+#| fig-cap: "Per-sample agreement between the two CNV callers on the cells both of them scored; point size = cells scored by both, colour = Cohen's kappa."
+#| error: true
+p_sagree <- if (exists(".smp_agree") && !is.null(.smp_agree) && nrow(.smp_agree)) .safe_plot(function() {
+  d <- copy(.smp_agree)
+  nb <- names(d)[3]
+  d[, both := get(nb)]
+  d[, sample := factor(sample, levels = d[order(pct_agree)]$sample)]
+  d[, tip := sprintf("%s (patient %s)\n%.1f%% agree on %s cells\nkappa %.2f",
+                     sample, patient, pct_agree, .fmt(both), kappa)]
+  p <- ggplot(d, aes(pct_agree, sample, size = both, colour = kappa, text = tip)) +
+    geom_vline(xintercept = c(60, 85), linetype = "dashed", colour = "#8a5a00", linewidth = .3) +
+    geom_point() +
+    scale_size_area(max_size = 5, name = "cells scored\nby both", labels = label_comma()) +
+    scale_colour_gradient2(low = "#b2182b", mid = "#f7f7f7", high = "#2166ac", midpoint = 0.4,
+                           limits = c(-1, 1), name = "kappa") +
+    scale_x_continuous(limits = c(0, 100)) +
+    labs(title = sprintf("%s per sample", sub(" and ", " vs ", sub("^called by ", "", nb))),
+         subtitle = "dashed lines = 60% and 85% agreement",
+         x = "cells with the same call (%)", y = NULL) +
+    theme_scratch() + theme(panel.grid.major.y = element_blank())
+  if (nrow(d) > 50) p <- p + theme(axis.text.y = element_text(size = 6))
+  p
+}, "per-sample agreement") else NULL
+if (!is.null(p_sagree)) p_sagree
+```
+
+```{r agreement-sample-table}
+if (exists(".smp_agree") && !is.null(.smp_agree) && nrow(.smp_agree))
+  scratch_table(.smp_agree, caption = "Per-sample agreement between CNV callers, lowest first")
+```
+
+## Which evidence decided each cell
+
+```{r evidence-finding, results = 'asis'}
+if (exists(".cells")) {
+  bt <- .cells[, .N, by = basis][, pct := 100 * N / sum(N)][order(-N)]
+  msg <- sprintf("Each cell's final call came from: %s.",
+                 paste(sprintf("**%s** %s (%.1f%%)", bt$basis, .fmt(bt$N), bt$pct),
+                       collapse = "; "))
+  sev <- "note"
+  if (.has_numbat && exists(".numbat_files")) {
+    called <- .numbat_files[!is.na(cells_called) & cells_called > 0]
+    empty  <- .numbat_files[is.na(cells_called) | cells_called == 0]
+    msg <- paste(msg, sprintf(paste(
+      "Numbat returned calls for **%d of %d** staged libraries/groups%s; every cell outside",
+      "them is decided by the expression caller, the vote or the annotation instead."),
+      nrow(called), nrow(.numbat_files),
+      if (nrow(empty)) sprintf(" (no calls: %s)", .cap_list(empty$file)) else ""))
+    if (nrow(empty) && nrow(empty) >= nrow(called)) sev <- "caution"
+  }
+  ann_pct <- bt[basis == "annotation fallback", if (.N) pct else 0]
+  if (ann_pct > 25) {
+    msg <- paste(msg, sprintf(paste(
+      "**%.1f%% of cells were decided by the annotation label, not by CNV evidence.** For",
+      "those cells the split is a cell-type grouping; samples where this share is high are",
+      "listed in the per-sample table."), ann_pct))
+    sev <- "caution"
+  }
+  scratch_finding(msg, type = sev, title = "Evidence source")
+}
+```
+
+```{r evidence-overall}
+#| fig-width: 8
+#| fig-height: 3.8
+#| fig-cap: "Number of cells whose final call came from each evidence source, split by the call it produced."
+#| error: true
+p_evo <- if (exists(".cells")) .safe_plot(function() {
+  d <- .cells[, .N, by = .(basis, malignant_status)]
+  d[, tot := sum(N), by = basis]
+  d[, basis := factor(as.character(basis), levels = d[, .(t = tot[1]), by = basis][order(t)]$basis)]
+  d[, malignant_status := factor(as.character(malignant_status), levels = rev(STATUS_LV))]
+  d[, tip := sprintf("%s -> %s\n%s cells", basis, malignant_status, .fmt(N))]
+  ggplot(d, aes(N, basis, fill = malignant_status, text = tip)) +
+    geom_col(width = .7) +
+    scale_fill_manual(values = COL, breaks = STATUS_LV,
+                      labels = c("malignant", "non-malignant", "ambiguous"), name = NULL) +
+    scale_x_continuous(labels = label_comma(), expand = expansion(mult = c(0, .03))) +
+    labs(title = "Which evidence decided each cell",
+         subtitle = sprintf("%s cells", .fmt(nrow(.cells))), x = "cells", y = NULL) +
+    theme_scratch() + theme(legend.position = "top", panel.grid.major.y = element_blank())
+}, "evidence overall") else NULL
+if (!is.null(p_evo)) p_evo
+```
+
+```{r evidence-by-sample}
+#| fig-width: 9
+#| fig-height: !expr if (exists(".h_smp")) .h_smp else 6
+#| fig-cap: "Share of each sample's cells decided by each evidence source; samples in the same order as the malignant-fraction figure."
+#| error: true
+p_evs <- if (exists(".cells")) .safe_plot(function() {
+  d <- .cells[, .N, by = .(sample, basis)]
+  d[, share := N / sum(N), by = sample]
+  d[, sample := factor(sample, levels = .smp_order)]
+  d[, basis := droplevels(factor(as.character(basis), levels = levels(.cells$basis)))]
+  d[, tip := sprintf("%s\n%s: %s cells (%.1f%%)", sample, basis, .fmt(N), 100 * share)]
+  vals <- COL_BASIS[intersect(names(COL_BASIS), levels(d$basis))]
+  extra <- setdiff(levels(d$basis), names(vals))
+  if (length(extra)) vals <- c(vals, setNames(rep("#bbbbbb", length(extra)), extra))
+  p <- ggplot(d, aes(share, sample, fill = basis, text = tip)) +
+    geom_col(width = .82) +
+    scale_fill_manual(values = vals, name = "decided by") +
+    scale_x_continuous(labels = percent_format(accuracy = 1),
+                       expand = expansion(mult = c(0, .03))) +
+    labs(title = "Evidence source per sample",
+         subtitle = "Samples without Numbat calls are decided by expression or annotation alone",
+         x = "share of cells in sample", y = NULL) +
+    theme_scratch() + theme(legend.position = "top", panel.grid.major.y = element_blank())
+  if (.n_smp > 50) p <- p + theme(axis.text.y = element_text(size = 6))
+  p
+}, "evidence by sample") else NULL
+if (!is.null(p_evs)) p_evs
+```
+
+```{r evidence-table}
+if (exists(".cells")) {
+  .ev_tab <- dcast(.cells[, .N, by = .(basis, malignant_status)], basis ~ malignant_status,
+                   value.var = "N", fill = 0)
+  .ev_tab[, cells := rowSums(.SD), .SDcols = setdiff(names(.ev_tab), "basis")]
+  .ev_tab[, `% of cohort` := round(100 * cells / sum(cells), 2)]
+  setorder(.ev_tab, -cells)
+  scratch_table(.ev_tab, caption = "Cells per evidence source and final call")
+}
+```
+
+```{r numbat-coverage-table}
+if (exists(".numbat_files") && nrow(.numbat_files))
+  scratch_table(.numbat_files[order(-cells_called), .(`Numbat group / library` = file,
+                                                      `cells called` = cells_called)],
+                caption = "Numbat calls per staged library or group")
+```
+
+## Composition by cell type
+
+```{r composition-finding, results = 'asis'}
+if (exists(".ct_wide") && nrow(.ct_wide) && col_ct != ".__ct") {
+  big <- .ct_wide[cells >= as.integer(params$min_cells_per_compartment)]
+  tum_norm <- big[tumour_lineage == TRUE & pct_malignant < 50]
+  other_mal <- big[tumour_lineage == FALSE & reference_lineage == FALSE & pct_malignant >= 50]
+  mal_comp <- .ct_tab[malignant_status == "malignant"][order(-N)]
+  msg <- sprintf("The malignant compartment is made up of %s.",
+                 if (nrow(mal_comp)) paste(sprintf("**%s** %.1f%%", head(mal_comp$celltype, 5),
+                                                   head(mal_comp$pct_of_compartment, 5)),
+                                           collapse = ", ") else "no cells")
+  sev <- "note"
+  if (nrow(tum_norm)) {
+    msg <- paste(msg, sprintf(paste(
+      "Tumour-lineage label(s) **%s** are mostly called non-malignant -- consistent with",
+      "normal cells of that lineage in the sample, or with a CNV signal too weak to call."),
+      .cap_list(sprintf("%s (%.0f%% malignant)", tum_norm$celltype, tum_norm$pct_malignant))))
+    sev <- "caution"
+  }
+  if (nrow(other_mal)) {
+    msg <- paste(msg, sprintf(paste(
+      "Label(s) outside both the tumour and the reference lists are mostly malignant: **%s**.",
+      "Expected where the marker database has no entry for the tumour's own lineage (glioma",
+      "cells typed `Unknown`); otherwise review the label list."),
+      .cap_list(sprintf("%s (%.0f%%)", other_mal$celltype, other_mal$pct_malignant))))
+  }
+  scratch_finding(msg, type = sev, title = "Which cell types are malignant")
+}
+```
+
+```{r composition-by-celltype}
+#| fig-width: 9
+#| fig-height: !expr if (exists(".h_ct")) .h_ct else 5
+#| fig-cap: "Malignancy assignment within each annotated cell type (share of the type's cells); n = cells of that type."
+#| error: true
+p_ct <- if (exists(".ct_tab") && col_ct != ".__ct") .safe_plot(function() {
+  d <- merge(.ct_tab, .ct_wide[, .(celltype, cells, pct_malignant)], by = "celltype")
+  d[, frac := N / cells]
+  d[, ylab := sprintf("%s (n=%s)", celltype, .fmt(cells))]
+  d[, ylab := factor(ylab, levels = unique(d[order(pct_malignant, cells)]$ylab))]
+  d[, malignant_status := factor(as.character(malignant_status), levels = rev(STATUS_LV))]
+  d[, tip := sprintf("%s\n%s: %s cells (%.1f%%)", celltype, malignant_status, .fmt(N), 100 * frac)]
+  ggplot(d, aes(frac, ylab, fill = malignant_status, text = tip)) +
+    geom_col(width = .78, colour = "#ffffff", linewidth = .3) +
+    geom_text(data = d[frac >= .12], aes(label = percent(frac, accuracy = 1)),
+              position = position_stack(vjust = .5), size = 3, colour = "#ffffff") +
+    scale_fill_manual(values = COL, breaks = STATUS_LV,
+                      labels = c("malignant", "non-malignant", "ambiguous"), name = NULL) +
+    scale_x_continuous(labels = percent_format(accuracy = 1), expand = expansion(mult = c(0, .03))) +
+    labs(title = "Malignancy assignment within each cell type",
+         subtitle = sprintf("annotation column `%s`; a largely diploid tumour-lineage label\nsuggests normal cells of that lineage", col_ct),
+         x = "share of cells", y = NULL) +
+    theme_scratch() + theme(legend.position = "top", panel.grid.major.y = element_blank())
+}, "composition by cell type") else NULL
+if (!is.null(p_ct)) p_ct
+```
+
+```{r compartment-composition}
+#| fig-width: 8
+#| fig-height: 5
+#| fig-cap: "Cell-type make-up of each compartment (largest 12 types shown individually, the rest pooled as Other)."
+#| error: true
+p_cc <- if (exists(".cells") && col_ct != ".__ct") .safe_plot(function() {
+  d <- copy(.cells[, .(celltype, malignant_status)])
+  d[, ct := if (exists("scratch_fold", mode = "function")) scratch_fold(celltype, max_levels = 12L)
+             else factor(celltype)]
+  d <- d[, .N, by = .(malignant_status, ct)]
+  d[, share := N / sum(N), by = malignant_status]
+  tot <- d[, .(n = sum(N)), by = malignant_status]
+  d <- merge(d, tot, by = "malignant_status")
+  d[, xlab := sprintf("%s\n(n=%s)", sub("_", "-", malignant_status), .fmt(n))]
+  d[, xlab := factor(xlab, levels = unique(d[order(match(malignant_status, STATUS_LV))]$xlab))]
+  d[, tip := sprintf("%s\n%s: %s cells (%.1f%%)", malignant_status, ct, .fmt(N), 100 * share)]
+  ggplot(d, aes(xlab, share, fill = ct, text = tip)) +
+    geom_col(width = .7, colour = "#ffffff", linewidth = .2) +
+    scale_fill_scratch(name = "cell type") +
+    scale_y_continuous(labels = percent_format(accuracy = 1), expand = expansion(mult = c(0, .03))) +
+    labs(title = "Cell-type composition of each compartment", x = NULL, y = "share of compartment") +
+    theme_scratch() + theme(panel.grid.major.x = element_blank())
+}, "compartment composition") else NULL
+if (!is.null(p_cc)) p_cc
+```
+
+```{r composition-table}
+if (exists(".ct_wide") && nrow(.ct_wide))
+  scratch_table(.ct_wide[, .(`cell type` = celltype, cells, malignant, non_malignant, ambiguous,
+                             `% malignant` = pct_malignant,
+                             `tumour-lineage label` = tumour_lineage,
+                             `reference lineage` = reference_lineage)],
+                caption = "Compartment assignment by cell type")
+```
+
+## Compartments on the embedding
+
+```{r umap-prep, include = FALSE}
+.umap_d <- NULL
+.umap_red <- NA_character_
+tryCatch({
+  reds <- names(obj@reductions)
+  .umap_red <- c(intersect(c("umap", "UMAP"), reds), grep("umap", reds, ignore.case = TRUE, value = TRUE))[1]
+  if (!is.na(.umap_red)) {
+    emb <- Embeddings(obj, .umap_red)[, 1:2, drop = FALSE]
+    u <- data.table(cell_id = rownames(emb), UMAP_1 = emb[, 1], UMAP_2 = emb[, 2])
+    u <- merge(u, .cells[, .(cell_id, malignant_status, basis, sample)], by = "cell_id")
+    .rast <- requireNamespace("ggrastr", quietly = TRUE)
+    cap <- if (.rast) 40000L else 25000L
+    .umap_N <- nrow(u)
+    if (nrow(u) > cap) {
+      # Stratified by compartment so a small ambiguous class stays visible.
+      set.seed(params$seed)
+      u[, .k := pmin(.N, pmax(ceiling(cap * .N / nrow(u)), min(.N, 1000L))), by = malignant_status]
+      u <- u[, .SD[sample(.N, .k[1])], by = malignant_status]
+      u[, .k := NULL]
+    }
+    # Draw the minority class on top.
+    u <- u[order(match(malignant_status, c("non_malignant", "ambiguous", "malignant")))]
+    .umap_d <- u
+  }
+}, error = function(e) message("[stratify] UMAP preparation skipped: ", conditionMessage(e)))
+
+.umap_layer <- function(mapping) {
+  if (requireNamespace("ggrastr", quietly = TRUE))
+    ggrastr::rasterise(geom_point(mapping, size = .25, stroke = 0, alpha = .7), dpi = 300)
+  else geom_point(mapping, size = .3, stroke = 0, alpha = .7)
+}
+```
+
+```{r umap-compartment}
+#| fig-width: 11
+#| fig-height: 5.2
+#| fig-cap: "UMAP coloured by assigned compartment, overall (left) and split by compartment (right); rasterised, downsampled when large."
+#| error: true
+p_um <- if (!is.null(.umap_d) && nrow(.umap_d)) .safe_plot(function() {
+  d <- copy(.umap_d)
+  d[, status_lab := droplevels(factor(sub("_", "-", as.character(malignant_status)),
+                           levels = c("malignant", "non-malignant", "ambiguous")))]
+  cols <- setNames(COL, sub("_", "-", names(COL)))
+  cap_txt <- sprintf("%s of %s cells shown", .fmt(nrow(d)), .fmt(.umap_N))
+  base <- ggplot(d, aes(UMAP_1, UMAP_2)) + coord_equal() +
+    scale_colour_manual(values = cols, name = NULL, drop = TRUE) +
+    theme_scratch() +
+    theme(panel.grid.major.x = element_blank(), panel.grid.major.y = element_blank(), axis.line = element_blank(),
+          axis.text = element_blank(), axis.ticks = element_blank())
+  p1 <- base + .umap_layer(aes(colour = status_lab)) +
+    guides(colour = guide_legend(override.aes = list(size = 3, alpha = 1))) +
+    labs(title = "Compartment", subtitle = cap_txt, x = paste(.umap_red, "1"), y = paste(.umap_red, "2"))
+  p2 <- base + .umap_layer(aes(colour = status_lab)) + facet_wrap(~ status_lab, nrow = 1) +
+    guides(colour = "none") +
+    labs(title = "Split by compartment", x = paste(.umap_red, "1"), y = NULL)
+  if (requireNamespace("patchwork", quietly = TRUE)) patchwork::wrap_plots(p1, p2, widths = c(1, 2)) else p1
+}, "UMAP compartment") else NULL
+if (!is.null(p_um)) p_um
+```
+
+```{r umap-evidence}
+#| fig-width: 7
+#| fig-height: 5.2
+#| fig-cap: "UMAP coloured by the evidence source that decided each cell; rasterised, downsampled when large."
+#| error: true
+p_ue <- if (!is.null(.umap_d) && nrow(.umap_d)) .safe_plot(function() {
+  d <- copy(.umap_d)
+  d[, basis := droplevels(factor(as.character(basis), levels = levels(.cells$basis)))]
+  vals <- COL_BASIS[intersect(names(COL_BASIS), levels(d$basis))]
+  extra <- setdiff(levels(d$basis), names(vals))
+  if (length(extra)) vals <- c(vals, setNames(rep("#bbbbbb", length(extra)), extra))
+  ggplot(d, aes(UMAP_1, UMAP_2)) + coord_equal() +
+    .umap_layer(aes(colour = basis)) +
+    scale_colour_manual(values = vals, name = "decided by") +
+    guides(colour = guide_legend(override.aes = list(size = 3, alpha = 1))) +
+    labs(title = "Evidence source on the embedding",
+         subtitle = sprintf("%s of %s cells shown", .fmt(nrow(d)), .fmt(.umap_N)),
+         x = paste(.umap_red, "1"), y = paste(.umap_red, "2")) +
+    theme_scratch() +
+    theme(panel.grid.major.x = element_blank(), panel.grid.major.y = element_blank(), axis.line = element_blank(),
+          axis.text = element_blank(), axis.ticks = element_blank())
+}, "UMAP evidence") else NULL
+if (!is.null(p_ue)) p_ue
+```
+
+## CNV scores by compartment
+
+```{r score-prep, include = FALSE}
+.score_long <- NULL
+.score_cols <- intersect(c("infercnv_score", "numbat_p_cnv"), names(.cells))
+if (length(.score_cols)) {
+  .score_long <- rbindlist(lapply(.score_cols, function(sc) {
+    d <- .cells[is.finite(get(sc)), .(cell_id, sample, malignant_status, value = get(sc))]
+    if (!nrow(d)) return(NULL)
+    d[, score := c(infercnv_score = "inferCNV genome-wide CNV load",
+                   numbat_p_cnv = "Numbat posterior P(CNV)")[[sc]]]
+    d
+  }))
+  if (!is.null(.score_long) && nrow(.score_long) == 0) .score_long <- NULL
+}
+.score_sum <- if (!is.null(.score_long)) .score_long[, .(
+  cells = .N,
+  median = signif(as.numeric(median(value)), 4),
+  q25 = signif(as.numeric(quantile(value, .25)), 4),
+  q75 = signif(as.numeric(quantile(value, .75)), 4),
+  mean = signif(mean(value), 4)), by = .(score, malignant_status)][order(score, malignant_status)] else NULL
+```
+
+```{r score-finding, results = 'asis'}
+if (!is.null(.score_sum) && nrow(.score_sum)) {
+  parts <- character(0); sev <- "note"
+  for (sc in unique(.score_sum$score)) {
+    m <- .score_sum[score == sc & malignant_status == "malignant", median]
+    n <- .score_sum[score == sc & malignant_status == "non_malignant", median]
+    if (length(m) && length(n)) {
+      parts <- c(parts, sprintf("- **%s**: median %.3g in malignant vs %.3g in non-malignant cells.",
+                                sc, m, n))
+      if (m <= n) {
+        sev <- "caution"
+        parts <- c(parts, sprintf(paste(
+          "  **The malignant compartment does not score higher on %s.** The split on this",
+          "axis is being driven by another caller or by the annotation; check that this",
+          "score's cutoff is meaningful before relying on it."), sc))
+      }
+    }
+  }
+  if (length(parts))
+    scratch_finding(paste0("Separation of the CNV scores between compartments:\n\n",
+                           paste(parts, collapse = "\n")),
+                    type = sev, title = "CNV scores by compartment")
+}
+```
+
+```{r cnv-score-distribution}
+#| fig-width: 9
+#| fig-height: 4.2
+#| fig-cap: "Distribution of each CNV score by assigned compartment (violin + box; downsampled to at most 50,000 cells per score)."
+#| error: true
+p_sc <- if (!is.null(.score_long)) .safe_plot(function() {
+  d <- copy(.score_long)
+  n_all <- d[, .N, by = score]
+  set.seed(params$seed)
+  d <- d[, if (.N > 50000) .SD[sample(.N, 50000)] else .SD, by = score]
+  d[, status_lab := factor(sub("_", "-", as.character(malignant_status)),
+                           levels = c("malignant", "non-malignant", "ambiguous"))]
+  d <- merge(d, n_all[, .(score, n_total = N)], by = "score")
+  d[, score_lab := sprintf("%s\n(%s of %s cells)", score, .fmt(.N), .fmt(n_total[1])), by = score]
+  cols <- setNames(COL, sub("_", "-", names(COL)))
+  ggplot(d, aes(status_lab, value, fill = status_lab)) +
+    geom_violin(scale = "width", colour = NA, alpha = .55) +
+    geom_boxplot(width = .16, outlier.shape = NA, fill = "#ffffff", linewidth = .35) +
+    scale_fill_manual(values = cols, guide = "none") +
+    facet_wrap(~ score_lab, scales = "free_y") +
+    labs(title = "CNV evidence by assigned compartment", x = NULL, y = "score") +
+    theme_scratch() + theme(panel.grid.major.x = element_blank())
+}, "score distribution") else NULL
+if (!is.null(p_sc)) p_sc
+```
+
+```{r infercnv-score-by-sample}
+#| fig-width: 8
+#| fig-height: !expr if (exists(".h_smp")) .h_smp else 6
+#| fig-cap: "Per-sample median inferCNV score of malignant (orange) and non-malignant (blue) cells, with the sample's inferCNV cutoff (black tick); samples with fewer than 10 cells in either compartment omitted."
+#| error: true
+p_db <- if ("infercnv_score" %in% names(.cells)) .safe_plot(function() {
+  d <- .cells[is.finite(infercnv_score) & malignant_status %in% c("malignant", "non_malignant"),
+              .(med = as.numeric(median(infercnv_score)), n = .N),
+              by = .(sample, malignant_status)]
+  d <- d[n >= 10]
+  keep <- d[, .N, by = sample][N == 2]$sample
+  d <- d[sample %in% keep]
+  if (!nrow(d)) return(NULL)
+  d[, malignant_status := as.character(malignant_status)]
+  w <- dcast(d, sample ~ malignant_status, value.var = "med")
+  w[, gap := malignant - non_malignant]
+  lv <- w[order(gap)]$sample
+  d[, sample := factor(sample, levels = lv)]
+  w[, sample := factor(sample, levels = lv)]
+  d[, status_lab := sub("_", "-", as.character(malignant_status))]
+  d[, tip := sprintf("%s\n%s median %.3g (n=%s)", sample, status_lab, med, .fmt(n))]
+  cols <- setNames(COL, sub("_", "-", names(COL)))
+  p <- ggplot() +
+    geom_segment(data = w, aes(x = non_malignant, xend = malignant, y = sample, yend = sample),
+                 colour = "#b9bcbf", linewidth = .6)
+  if (exists("cuts") && is.data.table(cuts) && nrow(cuts)) {
+    ct <- cuts[smp %in% lv, .(sample = factor(smp, levels = lv), cutoff)]
+    if (nrow(ct)) p <- p + geom_point(data = ct, aes(cutoff, sample), shape = 124, size = 3.5,
+                                      colour = "#0f1417")
+  }
+  p <- p + geom_point(data = d, aes(med, sample, colour = status_lab, text = tip), size = 2.2) +
+    scale_colour_manual(values = cols, name = NULL) +
+    labs(title = "inferCNV score separation per sample",
+         subtitle = "ordered by malignant minus non-malignant median; | = sample cutoff",
+         x = "median inferCNV genome-wide CNV load", y = NULL) +
+    theme_scratch() + theme(legend.position = "top", panel.grid.major.y = element_blank())
+  if (length(lv) > 50) p <- p + theme(axis.text.y = element_text(size = 6))
+  p
+}, "per-sample inferCNV separation") else NULL
+if (!is.null(p_db)) p_db
+```
+
+```{r score-table}
+if (!is.null(.score_sum) && nrow(.score_sum))
+  scratch_table(.score_sum[, .(score, compartment = malignant_status, cells, median,
+                               `25th pct` = q25, `75th pct` = q75, mean)],
+                caption = "CNV score summary by compartment")
+```
+
+```{r threshold-table}
+if (exists("cuts") && is.data.table(cuts) && nrow(cuts))
+  scratch_table(cuts[order(smp), .(sample = smp, cutoff = signif(cutoff, 4),
+                                   `reference cells` = n_ref, basis)],
+                caption = "inferCNV per-sample cutoffs and the rule that set them")
+```
+
 
 ## Writing the two compartments
 

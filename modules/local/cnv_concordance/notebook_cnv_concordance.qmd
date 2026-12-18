@@ -57,6 +57,26 @@ knitr::opts_knit$set(root.dir = work_directory)
 for (d in c("data", "figures", "report")) dir.create(d, showWarnings = FALSE)
 ```
 
+```{r scratch-table-save, include = FALSE}
+# Save every table shown in this report as a CSV, published under <stage>/figures/tables/.
+if (exists("scratch_table", mode = "function") && !exists(".scratch_table_shown")) {
+  .scratch_table_shown <- scratch_table
+  scratch_table <- function(df, caption = NULL, ...) {
+    try({
+      if (!is.null(df) && NROW(df)) {
+        dir.create("figures/tables", recursive = TRUE, showWarnings = FALSE)
+        stem <- if (!is.null(caption) && nzchar(caption)) caption else
+          paste0("table_", length(list.files("figures/tables")) + 1L)
+        stem <- substr(gsub("^_|_$", "", gsub("[^A-Za-z0-9]+", "_", stem)), 1, 80)
+        utils::write.csv(as.data.frame(df), file.path("figures/tables", paste0(stem, ".csv")),
+                         row.names = FALSE)
+      }
+    }, silent = TRUE)
+    .scratch_table_shown(df, caption = caption, ...)
+  }
+}
+```
+
 ## Why this exists
 
 inferCNV and Numbat answer the same question by different physics. inferCNV
@@ -242,12 +262,6 @@ if (!is.null(segs) && nrow(segs)) {
     min(segs$seg_end - segs$seg_start) / 1e6,
     max(segs$seg_end - segs$seg_start) / 1e6),
     type = "note", title = "Numbat CNV segments")
-
-  scratch_table(segs[order(sample, CHROM)][, .(sample, CHROM, seg, state,
-                   start_Mb = round(seg_start / 1e6, 2), end_Mb = round(seg_end / 1e6, 2),
-                   size_Mb = round((seg_end - seg_start) / 1e6, 2),
-                   LLR = round(LLR, 1), n_genes, n_snps)],
-                caption = "Numbat CNV segments (consensus)")
   fwrite(segs, file.path("data", paste0(project_name, "_numbat_segments.csv")))
 } else {
   scratch_finding(paste("No Numbat segment consensus was staged, so this report can",
@@ -255,6 +269,18 @@ if (!is.null(segs) && nrow(segs)) {
     "were resolved. The file is `segs_consensus_*.tsv` in Numbat's output."),
     type = "note", title = "Segment-level calls unavailable")
 }
+```
+
+```{r numbat-segments-table}
+# Tables live in NORMAL chunks: a widget returned from a results='asis' chunk
+# renders as nothing, which is how this table had been invisible.
+if (!is.null(segs) && nrow(segs) && "state" %in% names(segs)) tryCatch({
+  scratch_table(segs[order(sample, CHROM)][, .(sample, CHROM, seg, state,
+                   start_Mb = round(seg_start / 1e6, 2), end_Mb = round(seg_end / 1e6, 2),
+                   size_Mb = round((seg_end - seg_start) / 1e6, 2),
+                   LLR = round(LLR, 1), n_genes, n_snps)],
+                caption = "Numbat CNV segments (consensus)")
+}, error = function(e) message("segment table skipped: ", conditionMessage(e)))
 ```
 
 ```{r fig-numbat-segments, fig.width = 9.5, fig.height = 5}
@@ -764,16 +790,19 @@ if (!is.null(kcal) && nrow(kcal)) {
     type = if (abs(rec - cfg) >= 0.5) "caution" else "note",
     title = "Calibrated CNV threshold")
 
-  scratch_table(kcal[, .(sample, `best k (low)` = k_lo, `best k (high)` = k_hi,
-                         `Youden J` = round(J, 3), cells = n_cells)],
-                caption = "SD multiplier calibrated against Numbat, per sample")
-
   if (nrow(kcal) == 1)
     scratch_finding(paste("Only **one sample** had both an inferCNV score and Numbat",
       "calls, so this calibration rests on that sample alone. Treat it as",
       "indicative until a second sample confirms it."),
       type = "caution", title = "Calibration is single-sample")
 }
+```
+
+```{r k-calibration-table}
+if (!is.null(kcal) && nrow(kcal))
+  scratch_table(kcal[, .(sample, `best k (low)` = k_lo, `best k (high)` = k_hi,
+                         `Youden J` = round(J, 3), cells = n_cells)],
+                caption = "SD multiplier calibrated against Numbat, per sample")
 ```
 
 ## Disagreement by cell type
@@ -823,10 +852,199 @@ if (!is.null(bycell) && nrow(bycell)) {
     format(worst$infercnv_only, big.mark = ","), format(worst$numbat_only, big.mark = ","),
     bycell[order(-pct_agree)][1]$celltype, bycell[order(-pct_agree)][1]$pct_agree),
     type = "note", title = "Where the callers diverge")
+}
+```
+
+```{r bycell-table}
+if (!is.null(bycell) && nrow(bycell))
   scratch_table(bycell[, .(celltype, cells = n, agree, `inferCNV only` = infercnv_only,
                            `Numbat only` = numbat_only, `% agree` = pct_agree)],
                 caption = "Caller agreement per annotated cell type")
-}
+```
+
+## Agreement per sample
+
+A cohort-wide percentage can hide a handful of samples where the callers
+disagree completely. Agreement is therefore broken down per sample: both callers
+calling a cell malignant, both calling it non-malignant, and the two kinds of
+single-caller call. Cohen's kappa corrects each sample's raw agreement for what
+its own malignant fraction would give by chance; it is undefined when either
+caller put every shared cell of that sample in one class.
+
+```{r agreement-by-sample}
+#| code-fold: true
+bysample <- NULL; single_caller <- NULL
+.n_smp_conc <- 1L
+tryCatch({
+  if (have_ic && have_nb && "infercnv_call" %in% names(cmp)) {
+    # Coverage per sample first, so samples Numbat never scored still appear.
+    cov <- cmp[, .(cells = .N,
+                   infercnv_scored = sum(!is.na(infercnv_score)),
+                   numbat_called   = sum(!is.na(numbat_call))), by = sample]
+    d <- cmp[!is.na(infercnv_call) & !is.na(numbat_call)]
+    if (nrow(d)) {
+      ag <- d[, {
+        ic_m <- infercnv_call == "malignant"; nb_m <- numbat_call == "malignant"
+        n  <- .N
+        po <- mean(ic_m == nb_m)
+        pe <- mean(ic_m) * mean(nb_m) + mean(!ic_m) * mean(!nb_m)
+        # Threshold-free rank agreement within the sample (Mann-Whitney AUC).
+        pos <- infercnv_score[nb_m]; neg <- infercnv_score[!nb_m]
+        auc_s <- if (length(pos) && length(neg)) {
+          r <- rank(c(pos, neg))
+          (sum(r[seq_along(pos)]) - length(pos) * (length(pos) + 1) / 2) /
+            (as.numeric(length(pos)) * length(neg))
+        } else NA_real_
+        list(both_cells       = n,
+             both_malignant   = sum(ic_m & nb_m),
+             both_nonmalignant = sum(!ic_m & !nb_m),
+             infercnv_only    = sum(ic_m & !nb_m),
+             numbat_only      = sum(!ic_m & nb_m),
+             pct_agree        = 100 * po,
+             kappa            = if (is.finite(pe) && pe < 1) (po - pe) / (1 - pe) else NA_real_,
+             auc              = auc_s)
+      }, by = sample]
+      bysample <- merge(cov, ag, by = "sample", all.x = TRUE)
+      setorder(bysample, kappa, na.last = TRUE)
+      .n_smp_conc <- nrow(bysample)
+      fwrite(bysample, file.path("data", paste0(project_name, "_cnv_agreement_by_sample.csv")))
+
+      if (!is.na(col_ct)) {
+        single_caller <- d[infercnv_call != numbat_call,
+                           .(cells = .N), by = .(sample, celltype,
+                                                 called_by = fifelse(infercnv_call == "malignant",
+                                                                     "inferCNV only", "Numbat only"))]
+        setorder(single_caller, -cells)
+      }
+    }
+  }
+}, error = function(e) {
+  message("Per-sample agreement skipped: ", conditionMessage(e))
+  bysample <<- NULL; single_caller <<- NULL
+})
+.h_conc <- max(4.5, min(22, 0.16 * .n_smp_conc + 2))
+```
+
+```{r, fig.width = 8, fig.height = .h_conc}
+#| label: fig-agreement-by-sample
+#| fig-cap: "Caller agreement per sample: share of the cells scored by both callers that fall in each outcome. Rows ordered by Cohen's kappa (lowest at the top); the right-hand column is kappa itself."
+.p <- tryCatch({
+  if (is.null(bysample)) stop("needs both callers")
+  b <- bysample[!is.na(both_cells) & both_cells > 0]
+  if (!nrow(b)) stop("no sample has cells scored by both callers")
+  long <- melt(b[, .(sample, both_cells, `both malignant` = both_malignant,
+                     `both non-malignant` = both_nonmalignant,
+                     `inferCNV only` = infercnv_only, `Numbat only` = numbat_only)],
+               id.vars = c("sample", "both_cells"), variable.name = "outcome", value.name = "n")
+  long[, pct := 100 * n / both_cells]
+  kp <- b[, .(sample, outcome = "kappa", pct = NA_real_, kappa)]
+  ord <- rev(b$sample)          # bysample is sorted by kappa; lowest drawn on top
+  long[, sample := factor(sample, levels = ord)]
+  kp[, sample := factor(sample, levels = ord)]
+  ns <- length(ord); show_txt <- ns <= 40
+  lv <- c("both malignant", "both non-malignant", "inferCNV only", "Numbat only", "kappa")
+  long[, outcome := factor(as.character(outcome), levels = lv)]
+  kp[, outcome := factor(outcome, levels = lv)]
+  p <- ggplot(long, aes(x = outcome, y = sample)) +
+    geom_tile(aes(fill = pct), colour = "white", linewidth = 0.3) +
+    scale_fill_gradient(low = "#f2f6fa", high = "#3b6ea5", limits = c(0, 100),
+                        name = "% of shared\ncells") +
+    geom_point(data = kp, aes(x = outcome, y = sample, colour = kappa),
+               size = if (.n_smp_conc > 40) 2.2 else 5, shape = 15) +
+    scale_colour_gradient2(low = "#b32020", mid = "#f0e6c8", high = "#1b7837", midpoint = 0.4,
+                           limits = c(-1, 1), name = "Cohen's\nkappa", na.value = "grey70") +
+    labs(title = "inferCNV vs Numbat agreement, per sample",
+         subtitle = sprintf("%d samples with cells scored by both callers; grey kappa = undefined (one class)", ns),
+         x = NULL, y = NULL) +
+    theme_scratch(grid = "none") +
+    theme(axis.text.x = element_text(angle = 30, hjust = 1),
+          axis.text.y = element_text(size = if (ns > 60) 5 else if (ns > 30) 6.5 else 8))
+  if (show_txt)
+    p <- p + geom_text(aes(label = sprintf("%.0f", pct)), size = 2.6, colour = "grey15") +
+      geom_text(data = kp, aes(x = outcome, y = sample,
+                               label = ifelse(is.na(kappa), "NA", sprintf("%.2f", kappa))),
+                size = 2.4, nudge_x = 0.3, hjust = 0, colour = "grey15")
+  p
+}, error = function(e) { message("fig-agreement-by-sample skipped: ", conditionMessage(e)); NULL })
+if (!is.null(.p)) .p
+```
+
+```{r, fig.width = 7.5, fig.height = .h_conc}
+#| label: fig-kappa-by-sample
+#| fig-cap: "Cohen's kappa per sample (point size = cells scored by both callers). Dashed lines mark 0.4 (moderate) and 0.6 (substantial) agreement; samples with undefined kappa are omitted."
+.p <- tryCatch({
+  if (is.null(bysample)) stop("needs both callers")
+  b <- bysample[is.finite(kappa)]
+  if (!nrow(b)) stop("kappa undefined in every sample")
+  b[, sample := factor(sample, levels = b[order(kappa)]$sample)]
+  ns <- nrow(b)
+  ggplot(b, aes(x = kappa, y = sample, size = both_cells, colour = pct_agree,
+                text = sprintf("%s\nkappa %.2f, %.1f%% agree\n%s shared cells; AUC %.2f",
+                               sample, kappa, pct_agree, format(both_cells, big.mark = ","), auc))) +
+    geom_vline(xintercept = c(0.4, 0.6), linetype = "dashed", colour = "grey60") +
+    geom_segment(aes(x = 0, xend = kappa, yend = sample), linewidth = 0.3, colour = "grey75") +
+    geom_point() +
+    scale_colour_gradient(low = "#e08a3c", high = "#1b5e8c", limits = c(0, 100), name = "% agree") +
+    scale_size_area(max_size = 5, labels = scales::comma, name = "shared cells") +
+    coord_cartesian(xlim = c(min(-0.1, min(b$kappa)), 1)) +
+    labs(title = "Chance-corrected agreement per sample",
+         subtitle = sprintf("%d samples; median kappa %.2f", ns, median(b$kappa)),
+         x = "Cohen's kappa", y = NULL) +
+    theme_scratch(grid = "x") +
+    theme(axis.text.y = element_text(size = if (ns > 60) 5 else if (ns > 30) 6.5 else 8))
+}, error = function(e) { message("fig-kappa-by-sample skipped: ", conditionMessage(e)); NULL })
+if (!is.null(.p)) .p
+```
+
+```{r bysample-finding, results = 'asis'}
+if (!is.null(bysample) && nrow(bysample)) tryCatch({
+  b  <- bysample[!is.na(both_cells) & both_cells > 0]
+  kf <- b[is.finite(kappa)]
+  n_poor <- sum(kf$kappa < 0.4)
+  worst <- kf[order(kappa)][seq_len(min(3, .N))]
+  no_nb <- bysample[is.na(both_cells) | both_cells == 0, sample]
+  tot_single <- sum(b$infercnv_only + b$numbat_only)
+  scratch_finding(sprintf(paste(
+    "Across **%d sample(s)** scored by both callers, median per-sample agreement is",
+    "**%.1f%%** and median Cohen's kappa **%s**. **%d** sample(s) fall below kappa 0.4%s.",
+    "Kappa is undefined in %d sample(s) (one caller made a single call there).",
+    "In total **%s cells** are called malignant by only one caller (%s inferCNV only,",
+    "%s Numbat only).%s"),
+    nrow(b), median(b$pct_agree),
+    if (nrow(kf)) sprintf("%.2f", median(kf$kappa)) else "undefined",
+    n_poor,
+    if (nrow(worst)) paste0(" (lowest: ", paste(sprintf("%s %.2f", worst$sample, worst$kappa),
+                                                collapse = ", "), ")") else "",
+    nrow(b) - nrow(kf),
+    format(tot_single, big.mark = ","),
+    format(sum(b$infercnv_only), big.mark = ","), format(sum(b$numbat_only), big.mark = ","),
+    if (length(no_nb)) sprintf(paste(" %d sample(s) have no cell scored by both callers",
+                                     "(usually no Numbat output for that patient group): %s."),
+                               length(no_nb),
+                               paste(head(no_nb, 10), collapse = ", ")) else ""),
+    type = if (nrow(kf) && (median(kf$kappa) < 0.4 || n_poor > nrow(kf) / 2)) "caution" else "note",
+    title = "Agreement per sample")
+}, error = function(e) message("per-sample finding skipped: ", conditionMessage(e)))
+```
+
+```{r bysample-table}
+if (!is.null(bysample) && nrow(bysample)) tryCatch({
+  scratch_table(bysample[, .(sample, cells, `inferCNV scored` = infercnv_scored,
+                             `Numbat called` = numbat_called, `scored by both` = both_cells,
+                             `both malignant` = both_malignant,
+                             `both non-malignant` = both_nonmalignant,
+                             `inferCNV only` = infercnv_only, `Numbat only` = numbat_only,
+                             `% agree` = round(pct_agree, 1), `Cohen kappa` = round(kappa, 3),
+                             `rank AUC` = round(auc, 3))],
+                caption = "inferCNV vs Numbat agreement per sample")
+}, error = function(e) message("per-sample table skipped: ", conditionMessage(e)))
+```
+
+```{r single-caller-table}
+if (!is.null(single_caller) && nrow(single_caller)) tryCatch({
+  scratch_table(single_caller[, .(sample, `cell type` = celltype, `called by` = called_by, cells)],
+                caption = "Cells called malignant by only one caller, per sample and cell type")
+}, error = function(e) message("single-caller table skipped: ", conditionMessage(e)))
 ```
 
 ## Coverage

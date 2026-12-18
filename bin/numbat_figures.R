@@ -157,7 +157,7 @@ have <- function(x) !is.null(x) && (!is.data.frame(x) || nrow(x) > 0)
 # copy is dropped.
 dense <- !is.na(n_cells) && n_cells > max_vec
 
-save_fig <- function(name, plt, width, height, vector = TRUE, dpi = 200) {
+save_fig <- function(name, plt, width, height, vector = TRUE, dpi = 300) {
   png_path <- file.path(figdir, sprintf("%s_%s.png", sample_id, name))
   dev_png  <- if (requireNamespace("ragg", quietly = TRUE)) ragg::agg_png else "png"
   ggsave(png_path, plt, width = width, height = height, dpi = dpi,
@@ -172,7 +172,7 @@ save_fig <- function(name, plt, width, height, vector = TRUE, dpi = 200) {
   invisible(png_path)
 }
 
-fig <- function(name, need, width, height, expr, vector = TRUE, dpi = 200) {
+fig <- function(name, need, width, height, expr, vector = TRUE, dpi = 300) {
   missing <- names(need)[!vapply(need, have, logical(1))]
   if (length(missing)) {
     why <- paste("missing:", paste(missing, collapse = ", "))
@@ -426,6 +426,218 @@ fig("expression_rolling",
     vector = FALSE,
     plot_exp_roll_files_n(p("gexp_roll_wide.tsv.gz"), hc, exp_roll_k, gtf_use))
 
+
+# ---- summary tables + publication summary figures -------------------------
+# Numbat's own plots above are diagnostic. The tables below are what a reader
+# (and the CNV stage report, which loads every CSV the stage publishes) needs to
+# compare groups: which segments were called, how many cells carry each, and
+# what the clones are. They are written NEXT TO the figures, into figdir, which
+# NUMBAT_REPORT already publishes as figures/numbat/* -- no main.nf change.
+# No column is called `status`: the stage report reads such a column as a
+# pass/fail verdict.
+state_cols <- c(neu = "grey80", amp = "#b2182b", bamp = "#d6604d",
+                del = "#2166ac", bdel = "#4393c3", loh = "#1b7837")
+state_labs <- c(neu = "neutral", amp = "gain", bamp = "balanced gain",
+                del = "loss", bdel = "balanced loss", loh = "copy-neutral LOH")
+pub_theme <- theme_classic(base_size = 10) +
+  theme(plot.title = element_text(face = "bold", size = 11),
+        plot.subtitle = element_text(size = 9, colour = "grey30"),
+        plot.caption = element_text(size = 8, colour = "grey30", hjust = 0),
+        plot.background = element_rect(fill = "white", colour = NA),
+        legend.key.size = grid::unit(10, "pt"))
+
+write_tab <- function(name, d) {
+  f <- file.path(figdir, sprintf("%s_numbat_%s.csv", sample_id, name))
+  ok <- tryCatch({ fwrite(as.data.table(d), f); TRUE }, error = function(e) {
+    message(sprintf("[%s] table %s FAILED: %s", sample_id, name, conditionMessage(e))); FALSE })
+  manifest[[paste0("table_", name)]] <<- data.table(
+    sample = sample_id, figure = paste0("table_", name),
+    status = if (ok) "written" else "failed", reason = if (ok) NA_character_ else "write error")
+  if (ok) message(sprintf("[%s] %-24s written (%d rows)", sample_id, paste0("table_", name), NROW(d)))
+  invisible(ok)
+}
+
+seg_tab <- NULL
+if (have(segs_consensus)) {
+  seg_tab <- tryCatch({
+    s <- as.data.table(segs_consensus)
+    s[, state := as.character(if ("cnv_state_post" %in% names(s)) cnv_state_post else cnv_state)]
+    keep <- intersect(c("CHROM", "seg", "seg_cons", "state", "cnv_state", "seg_start", "seg_end",
+                        "LLR", "LLR_x", "LLR_y", "n_genes", "n_snps",
+                        "p_amp", "p_del", "p_loh", "p_bamp", "p_bdel", "theta_mle", "phi_mle"), names(s))
+    s <- s[, ..keep]
+    s[, size_Mb := round((seg_end - seg_start) / 1e6, 3)]
+    # Cells carrying each segment, from the per-cell posterior already loaded.
+    # summarise() rather than as.data.table(): joint_post is one row per cell x
+    # segment and runs to GBs on a large group, so it is not copied.
+    if (have(joint_post) && all(c("seg", "p_cnv") %in% names(joint_post))) {
+      prev <- joint_post %>% group_by(seg) %>%
+        summarise(cells_scored = n(), cells_p_gt_0.5 = sum(p_cnv > 0.5, na.rm = TRUE),
+                  mean_p_cnv = mean(p_cnv, na.rm = TRUE), .groups = "drop") %>%
+        as.data.table()
+      prev[, seg := as.character(seg)]
+      s[, seg := as.character(seg)]
+      s <- merge(s, prev, by = "seg", all.x = TRUE, sort = FALSE)
+      s[, pct_cells_carrying := round(100 * cells_p_gt_0.5 / cells_scored, 2)]
+    }
+    s[, CHROM := factor(as.character(CHROM), levels = as.character(1:22))]
+    setorder(s, CHROM, seg_start)
+    s[, group := sample_id]
+    setcolorder(s, "group")
+    s
+  }, error = function(e) { message(sprintf("[%s] segment table FAILED: %s", sample_id, conditionMessage(e))); NULL })
+  if (!is.null(seg_tab)) write_tab("segments", seg_tab)
+}
+
+# Clone genotypes: GT_opt is the comma-separated list of segments a clone
+# carries; the normal clone has an empty genotype.
+clone_tab <- NULL; clone_seg <- NULL
+if (have(clone_post) && "clone_opt" %in% names(clone_post)) {
+  clone_tab <- tryCatch({
+    cp <- as.data.table(clone_post)
+    if (!"GT_opt" %in% names(cp)) cp[, GT_opt := NA_character_]
+    if (!"compartment_opt" %in% names(cp)) cp[, compartment_opt := NA_character_]
+    ct <- cp[, .(cells = .N,
+                 genotype = { g <- unique(as.character(GT_opt)); g <- g[!is.na(g)]; if (length(g)) g[1] else "" },
+                 compartment = { x <- table(compartment_opt); if (length(x)) names(x)[which.max(x)] else NA_character_ },
+                 mean_p_opt = if ("p_opt" %in% names(cp)) round(mean(p_opt, na.rm = TRUE), 4) else NA_real_,
+                 median_p_cnv = if ("p_cnv" %in% names(cp)) round(as.numeric(median(p_cnv, na.rm = TRUE)), 4) else NA_real_),
+             by = .(clone = clone_opt)]
+    ct[, pct_cells := round(100 * cells / sum(cells), 2)]
+    ct[, n_segments := vapply(strsplit(genotype, ","), function(x) sum(nzchar(trimws(x))), integer(1))]
+    setorder(ct, clone)
+    ct[, group := sample_id]
+    setcolorder(ct, "group")
+    ct
+  }, error = function(e) { message(sprintf("[%s] clone table FAILED: %s", sample_id, conditionMessage(e))); NULL })
+  if (!is.null(clone_tab)) {
+    write_tab("clones", clone_tab)
+    clone_seg <- tryCatch(rbindlist(lapply(seq_len(nrow(clone_tab)), function(k) {
+      g <- trimws(strsplit(clone_tab$genotype[k], ",")[[1]]); g <- g[nzchar(g)]
+      if (!length(g)) return(NULL)
+      data.table(group = sample_id, clone = clone_tab$clone[k], seg = g)
+    })), error = function(e) NULL)
+    if (have(clone_seg)) write_tab("clone_segments", clone_seg)
+  }
+}
+
+# One-row group summary, so groups can be stacked into a cohort table.
+tryCatch({
+  st <- if (!is.null(seg_tab)) seg_tab$state else character(0)
+  mb <- function(x) if (!is.null(seg_tab)) round(sum(seg_tab$size_Mb[seg_tab$state %in% x], na.rm = TRUE), 1) else NA_real_
+  write_tab("summary", data.table(
+    group = sample_id, iteration = i, cells = n_cells,
+    segments = length(st), segments_changed = sum(st != "neu"),
+    gain_segments = sum(st %in% c("amp", "bamp")), loss_segments = sum(st %in% c("del", "bdel")),
+    loh_segments = sum(st == "loh"),
+    Mb_gain = mb(c("amp", "bamp")), Mb_loss = mb(c("del", "bdel")), Mb_loh = mb("loh"),
+    clones = if (!is.null(clone_tab)) nrow(clone_tab) else 0L,
+    tumour_cells = if (!is.null(clone_tab)) sum(clone_tab$cells[clone_tab$compartment %in% "tumor"]) else NA_integer_,
+    normal_cells = if (!is.null(clone_tab)) sum(clone_tab$cells[clone_tab$compartment %in% "normal"]) else NA_integer_))
+}, error = function(e) message(sprintf("[%s] summary table FAILED: %s", sample_id, conditionMessage(e))))
+
+# 9. Clone composition: how many cells each clone holds, and what it carries.
+fig("clone_composition", list(clone_tab = clone_tab),
+    width = 7.5, height = max(2.8, 0.45 * NROW(clone_tab) + 1.6), dpi = 300,
+    {
+      d <- copy(clone_tab)
+      short_gt <- vapply(strsplit(d$genotype, ","), function(x) {
+        x <- trimws(x[nzchar(trimws(x))])
+        if (!length(x)) "no CNV (normal)" else if (length(x) <= 6) paste(x, collapse = ", ")
+        else paste0(paste(x[1:6], collapse = ", "), sprintf(" +%d", length(x) - 6))
+      }, character(1))
+      d[, lab := factor(sprintf("clone %s: %s", clone, short_gt),
+                        levels = rev(sprintf("clone %s: %s", clone, short_gt)))]
+      d[, compartment := ifelse(is.na(compartment), "unassigned", compartment)]
+      ggplot(d, aes(x = cells, y = lab, fill = compartment)) +
+        geom_col(width = 0.7) +
+        geom_text(aes(label = sprintf("%s (%.1f%%)", format(cells, big.mark = ","), pct_cells)),
+                  hjust = -0.08, size = 3) +
+        scale_x_continuous(expand = expansion(mult = c(0, 0.25)), labels = scales::comma) +
+        scale_fill_manual(values = c(tumor = "#b32020", normal = "#4a7fb5", unassigned = "grey60"),
+                          name = NULL) +
+        labs(title = sprintf("%s: Numbat clone composition", sample_id),
+             subtitle = sprintf("%s cells in %d clone(s); label = segments the clone carries",
+                                format(sum(d$cells), big.mark = ","), nrow(d)),
+             x = "cells", y = NULL) +
+        pub_theme
+    })
+
+# 10. Genome-wide segment map: the consensus on top, then one row per clone
+#     showing which consensus segments it carries. The same events as figure 3,
+#     but on a true genomic axis (chromosomes proportional to their length) and
+#     resolved by clone -- the figure a manuscript panel is usually built from.
+fig("genome_segments_by_clone", list(seg_tab = seg_tab),
+    width = 12, height = 1.6 + 0.42 * (1 + NROW(clone_tab)), dpi = 300,
+    {
+      g <- as.data.table(gtf_use)[, .(len = max(as.numeric(gene_end), na.rm = TRUE)),
+                                  by = .(CHROM = as.character(CHROM))]
+      g <- g[CHROM %in% as.character(1:22)]
+      sl <- seg_tab[, .(len2 = max(seg_end)), by = .(CHROM = as.character(CHROM))]
+      g <- merge(g, sl, by = "CHROM", all = TRUE)
+      g[, len := pmax(len, len2, na.rm = TRUE)][, len2 := NULL]
+      g <- g[order(as.integer(CHROM))]
+      g[, offset := c(0, cumsum(as.numeric(len))[-.N])]
+      g[, mid := offset + len / 2][, shade := seq_len(.N) %% 2 == 0]
+      s <- merge(copy(seg_tab)[, CHROM := as.character(CHROM)], g[, .(CHROM, offset)], by = "CHROM")
+      s[, `:=`(x0 = offset + seg_start, x1 = offset + seg_end)]
+      rows <- list(s[, .(row = "consensus", x0, x1, state)])
+      if (have(clone_tab) && have(clone_seg)) {
+        key <- if (any(clone_seg$seg %in% s$seg)) "seg" else if ("seg_cons" %in% names(s)) "seg_cons" else "seg"
+        for (k in clone_tab$clone) {
+          carried <- clone_seg[clone == k, seg]
+          sk <- s[get(key) %in% carried & state != "neu"]
+          rows[[length(rows) + 1L]] <- if (nrow(sk)) sk[, .(row = paste("clone", k), x0, x1, state)]
+                                       else data.table(row = paste("clone", k), x0 = NA_real_, x1 = NA_real_, state = NA_character_)
+        }
+      }
+      r <- rbindlist(rows)
+      lv <- unique(r$row)
+      r[, row := factor(row, levels = rev(lv))]
+      r[, y := as.integer(row)]
+      r <- r[!is.na(state) & state != "neu" | row == "consensus"]
+      ny <- length(lv)
+      ggplot() +
+        geom_rect(data = g[shade == TRUE], aes(xmin = offset, xmax = offset + len, ymin = 0.5, ymax = ny + 0.5),
+                  fill = "grey95") +
+        geom_rect(data = r[!is.na(x0)], aes(xmin = x0, xmax = x1, ymin = y - 0.38, ymax = y + 0.38, fill = state)) +
+        geom_vline(xintercept = g$offset, colour = "grey80", linewidth = 0.2) +
+        scale_fill_manual(values = state_cols, labels = state_labs, name = NULL, drop = TRUE) +
+        scale_x_continuous(breaks = g$mid, labels = g$CHROM, expand = c(0, 0)) +
+        scale_y_continuous(breaks = seq_len(ny), labels = rev(lv), expand = c(0, 0)) +
+        labs(title = sprintf("%s: Numbat copy-number segments across the genome", sample_id),
+             subtitle = paste("Top row: consensus across all cells (grey = copy-neutral).",
+                              "Clone rows: segments in that clone's final genotype",
+                              "(Numbat keeps only segments that pass its LLR filters)."),
+             x = "chromosome", y = NULL) +
+        pub_theme +
+        theme(axis.line.y = element_blank(), axis.ticks.y = element_blank(),
+              legend.position = "bottom")
+    })
+
+# 11. How widely each called segment is carried: % of cells with posterior > 0.5.
+fig("segment_prevalence",
+    list(seg_prev = if (!is.null(seg_tab) && "pct_cells_carrying" %in% names(seg_tab) &&
+                        any(seg_tab$state != "neu")) TRUE else NULL),
+    width = 9, height = 4.2, dpi = 300,
+    {
+      d <- seg_tab[state != "neu" & !is.na(pct_cells_carrying)]
+      # Numbat's segment ids already start with the chromosome ("7c").
+      d[, lab := factor(as.character(seg), levels = unique(as.character(seg)))]
+      ggplot(d, aes(x = lab, y = pct_cells_carrying, colour = state)) +
+        geom_segment(aes(xend = lab, y = 0, yend = pct_cells_carrying), linewidth = 0.6) +
+        geom_point(aes(size = size_Mb)) +
+        scale_colour_manual(values = state_cols, labels = state_labs, name = NULL, drop = TRUE) +
+        scale_size_area(max_size = 5, name = "segment (Mb)") +
+        scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0, 0.02))) +
+        labs(title = sprintf("%s: cells carrying each called segment", sample_id),
+             subtitle = sprintf("%d changed segment(s) with a per-cell posterior, in genome order; %s cells scored",
+                                nrow(d), if (is.na(n_cells)) "?" else format(n_cells, big.mark = ",")),
+             x = "segment", y = "% cells with posterior > 0.5") +
+        pub_theme +
+        theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 7))
+    })
+
 # ---- manifest -------------------------------------------------------------
 man <- rbindlist(manifest, fill = TRUE)
 if (!nrow(man)) man <- data.table(sample = sample_id, figure = NA_character_,
@@ -433,8 +645,9 @@ if (!nrow(man)) man <- data.table(sample = sample_id, figure = NA_character_,
 man[, cells := n_cells][, segments := n_segs][, iteration := i]
 fwrite(man, file.path(datadir, paste0(sample_id, "_numbat_figure_manifest.tsv")), sep = "\t")
 
-message(sprintf("[%s] %d drawn, %d skipped, %d failed", sample_id,
-                man[status == "drawn", .N], man[status == "skipped", .N], man[status == "failed", .N]))
+message(sprintf("[%s] %d drawn, %d table(s) written, %d skipped, %d failed", sample_id,
+                man[status == "drawn", .N], man[status == "written", .N],
+                man[status == "skipped", .N], man[status == "failed", .N]))
 
 # A sample that drew nothing is a RESULT, not a task failure: it means Numbat
 # found no clonal structure in it. Exiting non-zero here would take the whole

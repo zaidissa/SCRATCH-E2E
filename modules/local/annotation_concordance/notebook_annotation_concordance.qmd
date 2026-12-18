@@ -51,6 +51,26 @@ if (!dir.exists(params$work_directory)) dir.create(params$work_directory, recurs
 for (sub in c("data", "figures")) dir.create(file.path(params$work_directory, sub), showWarnings = FALSE)
 ```
 
+```{r save-tables, include = FALSE}
+# Save every table shown in this report as a CSV, published under <stage>/figures/tables/.
+if (exists("scratch_table", mode = "function") && !exists(".scratch_table_shown")) {
+  .scratch_table_shown <- scratch_table
+  scratch_table <- function(df, caption = NULL, ...) {
+    try({
+      if (!is.null(df) && NROW(df)) {
+        dir.create("figures/tables", recursive = TRUE, showWarnings = FALSE)
+        stem <- if (!is.null(caption) && nzchar(caption)) caption else
+          paste0("table_", length(list.files("figures/tables")) + 1L)
+        stem <- substr(gsub("^_|_$", "", gsub("[^A-Za-z0-9]+", "_", stem)), 1, 80)
+        utils::write.csv(as.data.frame(df), file.path("figures/tables", paste0(stem, ".csv")),
+                         row.names = FALSE)
+      }
+    }, silent = TRUE)
+    .scratch_table_shown(df, caption = caption, ...)
+  }
+}
+```
+
 ```{r load, include = FALSE}
 is_real <- function(p) {
   !is.null(p) && !is.na(p) && nzchar(p) && !grepl("NO_FILE", p) && file.exists(p)
@@ -135,6 +155,57 @@ if (is_real(ct_path)) {
   }
 }
 
+# --- scType's own label layers, kept for the single-annotator section ------
+# scType runs in three passes -- major class per cluster, a state pass that
+# re-clusters each major class, and an aggregate that writes the state label
+# back (or the major label where no state pass ran). When it is the only
+# annotator there is no second method to compare against, but those passes can
+# still be checked against EACH OTHER and against the clustering they were
+# derived from. Only a handful of metadata columns are kept, never the object.
+.na_unknown <- function(x) {
+  x <- trimws(as.character(x))
+  x[is.na(x) | !nzchar(x) | tolower(x) %in% c("na", "nan", "null", "none")] <- "unknown"
+  x
+}
+.sctype_frame <- function(md, major_col) {
+  pick <- function(c) { h <- intersect(c, names(md)); if (length(h)) h[1] else NA_character_ }
+  agg_col <- pick(c("scytpe_subset", "sctype_aggregate", "sctype_subset"))
+  cl_col  <- pick(c("seurat_clusters", "clusters", "cluster"))
+  smp_col <- pick(c("sample_id", "sample", "orig.ident"))
+  pat_col <- pick(c("patient_id", "patient", "donor_id", "donor"))
+  out <- data.table(cell_id = rownames(md), major = as.character(md[[major_col]]))
+  out[, aggregate := if (!is.na(agg_col) && agg_col != major_col) as.character(md[[agg_col]]) else NA_character_]
+  out[, cluster   := if (!is.na(cl_col))  as.character(md[[cl_col]]) else NA_character_]
+  out[, sample    := if (!is.na(smp_col)) .na_unknown(md[[smp_col]]) else "all cells"]
+  out[, patient   := if (!is.na(pat_col)) .na_unknown(md[[pat_col]]) else "unknown"]
+  # scType's major notebook leaves one per-cell module score per major class in
+  # the metadata, named after the class. Where they exist they are the only
+  # per-cell evidence scType offers: does the cell's own class actually score
+  # highest for that cell, and by how much?
+  types <- setdiff(unique(out$major), c(NA, "Unknown", "unknown"))
+  sc <- intersect(types, names(md))
+  sc <- sc[vapply(sc, function(cn) is.numeric(md[[cn]]), logical(1))]
+  if (length(sc) >= 2) {
+    S <- as.matrix(md[, sc, drop = FALSE]); storage.mode(S) <- "double"
+    top <- max.col(replace(S, is.na(S), -Inf), ties.method = "first")
+    out[, score_best := sc[top]]
+    own <- match(out$major, sc); ok <- which(!is.na(own))
+    out[, score_own := NA_real_]; out[, score_margin := NA_real_]
+    if (length(ok)) {
+      own_v <- S[cbind(ok, own[ok])]
+      S2 <- S[ok, , drop = FALSE]; S2[cbind(seq_along(ok), own[ok])] <- -Inf
+      other <- do.call(pmax, c(as.data.frame(S2), na.rm = TRUE))
+      out[ok, score_own := own_v]
+      out[ok, score_margin := own_v - other]
+    }
+    setattr(out, "score_cols", sc)
+  }
+  setattr(out, "cols", c(major = major_col, aggregate = agg_col, cluster = cl_col,
+                         sample = smp_col, patient = pat_col))
+  out
+}
+.sct_md <- NULL
+
 # --- Seurat-based annotators ---------------------------------------------
 # Returns the labels, or a `why` attribute explaining why there are none. An
 # object that was supplied but yielded nothing must be REPORTED, never dropped
@@ -155,6 +226,9 @@ read_seurat_labels <- function(path, which) {
     paste(LABEL_CANDIDATES[[which]], collapse = ", "),
     paste(head(names(md), 30), collapse = ", "))))
   out <- data.table(cell_id = rownames(md), label = as.character(md[[lc]]))
+  if (which == "sctype")
+    .sct_md <<- tryCatch(.sctype_frame(md, lc), error = function(e) {
+      message("[concordance] scType layer extraction failed: ", conditionMessage(e)); NULL })
   # Carry the per-cell score along when the object has one; `take()` splits it off.
   cc <- pick_conf(names(md), which)
   if (!is.na(cc)) {
@@ -201,7 +275,18 @@ if (length(dropped)) {
 ```
 
 ```{r no-data, results = 'asis'}
-if (n_ann < 2) {
+if (n_ann < 2 && !is.null(.sct_md) && nrow(.sct_md)) {
+  scratch_finding(
+    sprintf(paste("Only **%d** annotator family produced labels (%s), so there is no",
+                  "independent method to cross-check against and the between-annotator",
+                  "sections are skipped. The report instead checks **scType against itself**:",
+                  "its major, state and aggregate passes against one another, against the",
+                  "clustering the major call was made on, against scType's own per-cell marker",
+                  "scores, and across samples. Internal consistency is necessary, not",
+                  "sufficient -- enable CellTypist or Azimuth for an independent check."),
+            n_ann, paste(names(labels), collapse = ", ")),
+    type = "note", title = "Single annotator: internal-consistency mode")
+} else if (n_ann < 2) {
   scratch_finding(
     sprintf(paste("Only **%d** annotator produced labels, so there is nothing to compare.",
                   "Concordance needs at least two of CellTypist, scType and Azimuth.",
@@ -247,7 +332,9 @@ if (n_ann >= 2 && overlap == 0) {
 }
 ```
 
-## Pairwise agreement
+```{r heading-1, results = 'asis'}
+if (n_ann >= 2 && exists("overlap") && overlap > 0) cat("\n## Pairwise agreement\n")
+```
 
 ```{r pairwise, results = 'asis'}
 if (n_ann >= 2 && overlap > 0) {
@@ -375,7 +462,7 @@ if (n_ann >= 2 && overlap > 0) {
   scratch_finding(msg,
                   type = if (worst$pct < 70 && !resolution_gap) "caution" else "note",
                   title = "Annotator agreement")
-  scratch_table(res[, .(pair, compared, agree, disagree, `agreement %` = pct,
+  .tbl_pairwise <- list(res[, .(pair, compared, agree, disagree, `agreement %` = pct,
                         `same cell type, different name` = naming,
                         `types A` = labels_a, `types B` = labels_b,
                         `nesting %` = nesting, `not compared` = uncalled)],
@@ -385,6 +472,10 @@ if (n_ann >= 2 && overlap > 0) {
                                 "contained in a single coarser class; `not compared` = cells at",
                                 "least one method left Unknown/unassigned."))
 }
+```
+
+```{r pairwise-table}
+if (exists(".tbl_pairwise")) do.call(scratch_table, .tbl_pairwise)
 ```
 
 ```{r agreement-figure}
@@ -408,7 +499,9 @@ if (n_ann >= 2 && overlap > 0) {
 }
 ```
 
-## Cells one method refused to call
+```{r heading-2, results = 'asis'}
+if (n_ann >= 2 && exists("overlap") && overlap > 0) cat("\n## Cells one method refused to call\n")
+```
 
 ```{r uncalled, results = 'asis'}
 # Agreement statistics necessarily exclude cells that a method left Unknown --
@@ -455,7 +548,7 @@ if (n_ann >= 2 && overlap > 0) {
     }
     scratch_finding(msg, type = if (pct_unc >= 10) "caution" else "note",
                     title = "Uncalled cells")
-    scratch_table(gaps[order(-top_n),
+    .tbl_uncalled <- list(gaps[order(-top_n),
                        .(annotator, `cells uncalled` = uncalled, `named by` = rescued_by,
                          `of those, named` = rescued, `largest block` = top_label,
                          cells = top_n)],
@@ -464,7 +557,13 @@ if (n_ann >= 2 && overlap > 0) {
 }
 ```
 
-## Where they disagree
+```{r uncalled-table}
+if (exists(".tbl_uncalled")) do.call(scratch_table, .tbl_uncalled)
+```
+
+```{r heading-3, results = 'asis'}
+if (n_ann >= 2 && exists("overlap") && overlap > 0) cat("\n## Where they disagree\n")
+```
 
 ```{r confusion-figure}
 #| fig-width: 9
@@ -509,12 +608,18 @@ if (n_ann >= 2 && overlap > 0) {
              "boundary problem (where does one state end and the next begin) rather ",
              "than a failure of either method -- but the boundary is yours to choose."),
       type = "note", title = "Largest disagreement")
-    scratch_table(head(cf, 25), caption = "Most frequent label conflicts, largest first")
+    .tbl_conflicts <- list(head(cf, 25), caption = "Most frequent label conflicts, largest first")
   }
 }
 ```
 
-## Annotation confidence
+```{r confusion-table-table}
+if (exists(".tbl_conflicts")) do.call(scratch_table, .tbl_conflicts)
+```
+
+```{r heading-4, results = 'asis'}
+if (length(intersect(names(labels), names(conf))) > 0) cat("\n## Annotation confidence\n")
+```
 
 ```{r conf-prep, include = FALSE}
 # Every annotator that emits a per-cell score, not just CellTypist. The scores are
@@ -582,10 +687,14 @@ if (has_conf) {
   }
   scratch_finding(msg, type = if (nrow(low)) "caution" else "note",
                   title = "Classifier confidence")
-  scratch_table(by_type[, .(annotator, label, cells, median_conf,
+  .tbl_conf <- list(by_type[, .(annotator, label, cells, median_conf,
                             `% below 0.5` = pct_below_half)],
                 caption = "Per-cell confidence by predicted cell type, lowest first within each annotator")
 }
+```
+
+```{r conf-finding-table}
+if (exists(".tbl_conf")) do.call(scratch_table, .tbl_conf)
 ```
 
 ```{r conf-figure}
@@ -702,7 +811,7 @@ if (has_conf && n_ann >= 2 && overlap > 0) {
     }
     scratch_finding(msg, type = verdict,
                     title = "Is low confidence where the annotators disagree?")
-    scratch_table(rows[order(ratio),
+    .tbl_confunc <- list(rows[order(ratio),
                        .(scorer, `uncalled by` = uncalled_by, `n uncalled` = n_uncalled,
                          `median on uncalled` = median_on_uncalled,
                          `median on called` = median_on_called, ratio,
@@ -711,6 +820,518 @@ if (has_conf && n_ann >= 2 && overlap > 0) {
                                   "annotator left Unknown, versus the cells it named"))
   }
 }
+```
+
+```{r conf-vs-uncalled-table}
+if (exists(".tbl_confunc")) do.call(scratch_table, .tbl_confunc)
+```
+
+```{r sct-prep, include = FALSE}
+# Everything the scType section needs, computed once. Chunk options (figure
+# heights) are evaluated before a chunk body runs, so row counts live here.
+has_sct <- !is.null(.sct_md) && nrow(.sct_md) > 0
+.fmt <- function(x) format(x, big.mark = ",", scientific = FALSE, trim = TRUE)
+.cap_list <- function(x, n = 8) {
+  x <- unique(as.character(x))
+  if (length(x) <= n) return(paste(x, collapse = ", "))
+  sprintf("%s and %d more", paste(head(x, n), collapse = ", "), length(x) - n)
+}
+.is_unk <- function(x) is.na(x) | tolower(trimws(x)) %in% c("unknown", "unassigned", "na", "")
+.safe_plot <- function(f, what) {
+  tryCatch({ p <- f(); if (!is.null(p)) invisible(ggplot2::ggplot_build(p)); p },
+           error = function(e) {
+             message(sprintf("[concordance] %s figure skipped: %s", what, conditionMessage(e)))
+             NULL
+           })
+}
+# Adjusted Rand index and normalised mutual information between two labelings.
+# Both are computed from the contingency table, never from a cells x cells
+# matrix, so they are cheap at any cohort size.
+.ari <- function(a, b) {
+  t <- table(a, b); n <- sum(t)
+  if (n < 2) return(NA_real_)
+  c2 <- function(x) as.numeric(x) * (as.numeric(x) - 1) / 2
+  sij <- sum(c2(t)); sa <- sum(c2(rowSums(t))); sb <- sum(c2(colSums(t)))
+  e <- sa * sb / c2(n); mx <- (sa + sb) / 2
+  if (mx == e) return(NA_real_)
+  (sij - e) / (mx - e)
+}
+.nmi <- function(a, b) {
+  t <- table(a, b) / length(a)
+  pa <- rowSums(t); pb <- colSums(t); nz <- t > 0
+  mi <- sum(t[nz] * log(t[nz] / outer(pa, pb)[nz]))
+  ha <- -sum(pa[pa > 0] * log(pa[pa > 0])); hb <- -sum(pb[pb > 0] * log(pb[pb > 0]))
+  if (ha == 0 || hb == 0) return(NA_real_)
+  mi / sqrt(ha * hb)
+}
+
+if (has_sct) {
+  S <- .sct_md
+  has_agg <- any(!is.na(S$aggregate))
+  has_cl  <- any(!is.na(S$cluster))
+  has_scores <- "score_margin" %in% names(S)
+  n_cells <- nrow(S)
+
+  # ---- major -> aggregate refinement ---------------------------------------
+  if (has_agg) {
+    S[, step := fifelse(.is_unk(major), "Unknown at major level",
+                 fifelse(is.na(aggregate) | aggregate == major, "kept major label",
+                 fifelse(.is_unk(aggregate), "became Unknown in state pass",
+                         "refined to a state")))]
+    refine <- S[, .(cells = .N,
+                    refined = sum(step == "refined to a state"),
+                    kept = sum(step == "kept major label"),
+                    to_unknown = sum(step == "became Unknown in state pass"),
+                    states = uniqueN(aggregate[step == "refined to a state"])), by = major]
+    refine[, `:=`(pct_refined = round(100 * refined / cells, 1),
+                  pct_to_unknown = round(100 * to_unknown / cells, 1))]
+    setorder(refine, -cells)
+
+    # Does each aggregate (state) label sit inside ONE major class? By
+    # construction it should: a state is found by re-clustering one major
+    # class. A state label spread across several majors means two passes
+    # produced the same name for different cells, or the aggregate merged
+    # state files from mismatched runs.
+    nest <- S[!.is_unk(aggregate) & !.is_unk(major), .N, by = .(aggregate, major)]
+    nest[, pct := 100 * N / sum(N), by = aggregate]
+    purity <- nest[, .(cells = sum(N), purity = round(max(pct), 1),
+                       main_major = major[which.max(pct)],
+                       majors = .N), by = aggregate][order(purity, -cells)]
+    nest_keep <- nest[aggregate %in% purity[cells >= params$min_pair_cells, aggregate]]
+    n_agg_rows <- uniqueN(nest_keep$aggregate)
+  }
+
+  # ---- clusters vs labels --------------------------------------------------
+  if (has_cl) {
+    clu <- S[, {
+      tm <- sort(table(major), decreasing = TRUE)
+      ta <- if (has_agg) sort(table(aggregate), decreasing = TRUE) else NULL
+      .(cells = .N,
+        top_major = names(tm)[1], major_purity = round(100 * as.numeric(tm[1]) / .N, 1),
+        top_aggregate = if (!is.null(ta)) names(ta)[1] else NA_character_,
+        aggregate_purity = if (!is.null(ta)) round(100 * as.numeric(ta[1]) / .N, 1) else NA_real_,
+        n_samples = uniqueN(sample),
+        top_sample_pct = round(100 * max(table(sample)) / .N, 1))
+    }, by = cluster]
+    clu[, cl_num := suppressWarnings(as.numeric(cluster))]
+    setorder(clu, cl_num, cluster)
+    clu[, cl_num := NULL]
+    n_clu <- nrow(clu)
+    idx <- S[, .(m = major, a = aggregate, c = cluster)]
+    cl_stats <- data.table(
+      comparison = c("clusters vs major", if (has_agg) c("clusters vs aggregate", "major vs aggregate")),
+      ARI = c(.ari(idx$c, idx$m), if (has_agg) c(.ari(idx$c, idx$a), .ari(idx$m, idx$a))),
+      NMI = c(.nmi(idx$c, idx$m), if (has_agg) c(.nmi(idx$c, idx$a), .nmi(idx$m, idx$a))))
+    cl_stats[, `:=`(ARI = round(ARI, 3), NMI = round(NMI, 3))]
+  }
+
+  # ---- per-sample composition ----------------------------------------------
+  comp <- S[, .N, by = .(sample, major)]
+  comp[, pct := 100 * N / sum(N), by = sample]
+  smp <- S[, .(patient = names(sort(table(patient), decreasing = TRUE))[1], cells = .N,
+               major_types = uniqueN(major[!.is_unk(major)]),
+               pct_unknown_major = round(100 * mean(.is_unk(major)), 1),
+               pct_unknown_aggregate = if (has_agg) round(100 * mean(.is_unk(aggregate)), 1) else NA_real_,
+               dominant = names(sort(table(major), decreasing = TRUE))[1],
+               dominant_pct = round(100 * max(table(major)) / .N, 1)), by = sample]
+  setorder(smp, -cells)
+  n_smp <- nrow(smp); n_pat <- uniqueN(smp$patient)
+  smp_order <- smp[order(dominant, -dominant_pct)]$sample
+  facet_pat <- n_pat >= 2 && n_pat <= 25 && n_smp > n_pat
+  h_smp <- min(22, max(4, 0.16 * n_smp + 2.2))
+
+  # Which labels come mostly from ONE sample? A cell type found in a single
+  # library is either genuine (one tumour has it) or a batch artefact; either
+  # way it should not be read as a cohort-wide population.
+  lab_spread <- S[!.is_unk(major), .(cells = .N, samples = uniqueN(sample),
+                                     top_sample = names(sort(table(sample), decreasing = TRUE))[1],
+                                     top_sample_pct = round(100 * max(table(sample)) / .N, 1)),
+                  by = .(label = major)]
+  lab_spread[, level := "major"]
+  if (has_agg) {
+    la <- S[!.is_unk(aggregate), .(cells = .N, samples = uniqueN(sample),
+                                   top_sample = names(sort(table(sample), decreasing = TRUE))[1],
+                                   top_sample_pct = round(100 * max(table(sample)) / .N, 1)),
+            by = .(label = aggregate)]
+    la[, level := "aggregate"]
+    lab_spread <- rbind(lab_spread, la)
+  }
+  setorder(lab_spread, level, -cells)
+  n_major_types <- uniqueN(S$major)
+  h_major <- min(14, max(3.2, 0.34 * n_major_types + 1.6))
+}
+```
+
+## scType internal consistency
+
+```{r sct-overview, results = 'asis'}
+if (has_sct) {
+  cols <- attr(.sct_md, "cols")
+  scratch_tiles(list(
+    "cells"            = .fmt(n_cells),
+    "major classes"    = uniqueN(S$major[!.is_unk(S$major)]),
+    "aggregate labels" = if (has_agg) uniqueN(S$aggregate[!.is_unk(S$aggregate)]) else "n/a",
+    "clusters"         = if (has_cl) uniqueN(S$cluster) else "n/a",
+    "samples"          = n_smp,
+    "Unknown (major)"  = sprintf("%.1f%%", 100 * mean(.is_unk(S$major)))
+  ), title = "scType at a glance")
+  scratch_finding(sprintf(paste(
+    "Columns used: major = `%s`, aggregate = `%s`, cluster = `%s`, sample = `%s`, patient = `%s`.",
+    "**%.1f%%** of cells are Unknown at the major level%s."),
+    cols[["major"]], cols[["aggregate"]], cols[["cluster"]], cols[["sample"]], cols[["patient"]],
+    100 * mean(.is_unk(S$major)),
+    if (has_agg) sprintf(" and **%.1f%%** after the state pass", 100 * mean(.is_unk(S$aggregate))) else ""),
+    type = if (mean(.is_unk(S$major)) > 0.3) "caution" else "note",
+    title = "What scType called")
+}
+```
+
+### Major class to state: what the state pass did
+
+```{r refine-finding, results = 'asis'}
+if (has_sct && has_agg) {
+  tot_unk <- sum(refine$to_unknown); tot_ref <- sum(refine$refined)
+  msg <- sprintf(paste(
+    "The state pass refined **%s cells (%.1f%%)** into a state label, kept the major label",
+    "for %s, and turned **%s cells (%.1f%%)** that had a major class into `Unknown`."),
+    .fmt(tot_ref), 100 * tot_ref / n_cells, .fmt(sum(refine$kept)),
+    .fmt(tot_unk), 100 * tot_unk / n_cells)
+  sev <- "note"
+  lossy <- refine[!.is_unk(major) & cells >= params$min_pair_cells & pct_to_unknown >= 20]
+  if (nrow(lossy)) {
+    msg <- paste(msg, sprintf(paste(
+      "**The state pass discarded a large share of: %s.** Those cells had a confident major",
+      "class and lost it. The state marker set probably does not cover them; a downstream",
+      "analysis keyed on the aggregate label silently loses them, so key on the major label",
+      "for those classes or extend the state markers."),
+      .cap_list(sprintf("%s (%.0f%% to Unknown)", lossy$major, lossy$pct_to_unknown))))
+    sev <- "caution"
+  }
+  impure <- purity[cells >= params$min_pair_cells & purity < 90]
+  if (nrow(impure)) {
+    msg <- paste(msg, sprintf(paste(
+      "**%d aggregate label(s) span more than one major class** (purity < 90%%): %s. A state",
+      "is found by re-clustering ONE major class, so a state name spread across several means",
+      "two passes reused a name for different cells, or the aggregate merged state results",
+      "from mismatched runs."),
+      nrow(impure), .cap_list(sprintf("%s (%.0f%% %s)", impure$aggregate, impure$purity,
+                                      impure$main_major))))
+    sev <- "important"
+  } else {
+    msg <- paste(msg, "Every aggregate label sits inside a single major class, as it should.")
+  }
+  scratch_finding(msg, type = sev, title = "State pass")
+}
+```
+
+```{r sct-refinement}
+#| fig-width: 9
+#| fig-height: !expr if (exists("h_major")) h_major else 5
+#| fig-cap: "For each scType major class, the share of its cells the state pass refined into a state, left at the major label, or turned Unknown."
+#| error: true
+p_ref <- if (has_sct && has_agg) .safe_plot(function() {
+  d <- S[, .N, by = .(major, step)]
+  d[, tot := sum(N), by = major]
+  d[, share := N / tot]
+  d[, ylab := sprintf("%s (n=%s)", major, .fmt(tot))]
+  d[, ylab := factor(ylab, levels = unique(d[order(tot)]$ylab))]
+  lv <- c("refined to a state", "kept major label", "became Unknown in state pass",
+          "Unknown at major level")
+  d[, step := factor(step, levels = rev(lv))]
+  d[, tip := sprintf("%s\n%s: %s cells (%.1f%%)", major, step, .fmt(N), 100 * share)]
+  ggplot(d, aes(share, ylab, fill = step, text = tip)) +
+    geom_col(width = .75, colour = "#ffffff", linewidth = .3) +
+    scale_fill_manual(values = c(`refined to a state` = "#2a78d6", `kept major label` = "#9ec5ee",
+                                 `became Unknown in state pass` = "#eb6834",
+                                 `Unknown at major level` = "#c9c9c9"),
+                      breaks = lv, name = NULL) +
+    scale_x_continuous(labels = scales::percent_format(accuracy = 1),
+                       expand = expansion(mult = c(0, .03))) +
+    labs(title = "What the state pass did to each major class",
+         subtitle = sprintf("%s cells", .fmt(n_cells)), x = "share of the class's cells", y = NULL) +
+    theme_scratch() + theme(legend.position = "top", panel.grid.major.y = element_blank())
+}, "refinement") else NULL
+if (!is.null(p_ref)) p_ref
+```
+
+```{r refine-table}
+if (has_sct && has_agg)
+  scratch_table(refine[, .(`major class` = major, cells, `refined to a state` = refined,
+                           `% refined` = pct_refined, `states found` = states,
+                           `kept major label` = kept, `became Unknown` = to_unknown,
+                           `% became Unknown` = pct_to_unknown)],
+                caption = "scType state pass per major class")
+```
+
+```{r sct-nesting}
+#| fig-width: !expr if (exists("n_major_types")) min(12, max(6, 0.7 * n_major_types + 4)) else 8
+#| fig-height: !expr if (exists("n_agg_rows")) min(24, max(4, 0.24 * n_agg_rows + 2)) else 6
+#| fig-cap: "Nesting of aggregate (state) labels inside major classes: share of each aggregate label's cells in each major class. A clean hierarchy has exactly one dark tile per row."
+#| error: true
+p_nest <- if (has_sct && has_agg && exists("nest_keep") && nrow(nest_keep)) .safe_plot(function() {
+  d <- copy(nest_keep)
+  ord <- d[, .(m = major[which.max(pct)], n = sum(N)), by = aggregate][order(m, -n)]
+  d[, aggregate := factor(aggregate, levels = rev(ord$aggregate))]
+  d[, major := factor(major, levels = unique(ord$m))]
+  d[, tip := sprintf("%s\n%.1f%% in %s (%s cells)", aggregate, pct, major, .fmt(N))]
+  ggplot(d, aes(major, aggregate, fill = pct, text = tip)) +
+    geom_tile(colour = "#ffffff", linewidth = .4) +
+    scale_fill_gradient(low = "#eef4fd", high = "#0d366b", limits = c(0, 100), name = "% of row") +
+    labs(title = "Do the state labels nest inside the major classes?",
+         subtitle = sprintf("aggregate labels with >= %d cells; Unknown excluded", params$min_pair_cells),
+         x = "major class", y = "aggregate label") +
+    theme_scratch() +
+    theme(axis.text.x = element_text(angle = 40, hjust = 1), panel.grid.major.x = element_blank(), panel.grid.major.y = element_blank(),
+          axis.text.y = element_text(size = if (n_agg_rows > 50) 6 else 9))
+}, "nesting") else NULL
+if (!is.null(p_nest)) p_nest
+```
+
+```{r nesting-table}
+if (has_sct && has_agg && exists("purity") && nrow(purity))
+  scratch_table(purity[, .(`aggregate label` = aggregate, cells, `purity %` = purity,
+                           `main major class` = main_major, `major classes spanned` = majors)],
+                caption = "Aggregate label nesting purity, least pure first")
+```
+
+### Clusters versus labels
+
+```{r cluster-finding, results = 'asis'}
+if (has_sct && has_cl) {
+  mixed <- clu[cells >= params$min_pair_cells & major_purity < 80]
+  r1 <- cl_stats[comparison == "clusters vs major"]
+  msg <- sprintf(paste(
+    "Across **%d clusters**, agreement between the clustering and the scType major label is",
+    "ARI **%.2f** / NMI **%.2f**%s. scType assigns its major class per cluster, so each",
+    "cluster should carry essentially one major label."),
+    n_clu, r1$ARI, r1$NMI,
+    if (has_agg) sprintf("; against the aggregate label ARI %.2f / NMI %.2f",
+                         cl_stats[comparison == "clusters vs aggregate", ARI],
+                         cl_stats[comparison == "clusters vs aggregate", NMI]) else "")
+  sev <- "note"
+  if (nrow(mixed)) {
+    msg <- paste(msg, sprintf(paste(
+      "**%d cluster(s) are below 80%% one major label: %s.** Because the major call is made",
+      "per cluster, this means the labels were computed on a different clustering than the",
+      "one this object carries (a re-cluster after annotation, or a `seurat_clusters` column",
+      "overwritten downstream). Composition and marker analyses keyed on cluster will mix",
+      "cell types in those clusters."),
+      nrow(mixed), .cap_list(sprintf("%s (%.0f%% %s)", mixed$cluster, mixed$major_purity,
+                                     mixed$top_major))))
+    sev <- "important"
+  }
+  one_smp <- clu[cells >= params$min_pair_cells & top_sample_pct >= 90 & n_smp >= 3]
+  if (nrow(one_smp)) {
+    msg <- paste(msg, sprintf(paste(
+      "%d cluster(s) draw >= 90%% of their cells from a single sample (%s) -- sample-specific",
+      "clusters, typically malignant cells (patient-specific) or a batch effect."),
+      nrow(one_smp), .cap_list(one_smp$cluster)))
+  }
+  scratch_finding(msg, type = sev, title = "Clusters vs labels")
+}
+```
+
+```{r sct-cluster-composition}
+#| fig-width: 10
+#| fig-height: !expr if (exists("n_clu")) min(20, max(4, 0.22 * n_clu + 2)) else 6
+#| fig-cap: "Major-label composition of each cluster (share of the cluster's cells); a cluster built by scType's per-cluster call should be a single colour."
+#| error: true
+p_clu <- if (has_sct && has_cl) .safe_plot(function() {
+  d <- S[, .N, by = .(cluster, major)]
+  d[, tot := sum(N), by = cluster]
+  d[, share := N / tot]
+  lv <- clu$cluster
+  d[, ylab := factor(sprintf("%s (n=%s)", cluster, .fmt(tot)),
+                     levels = rev(unique(sprintf("%s (n=%s)", clu$cluster, .fmt(clu$cells)))))]
+  d[, tip := sprintf("cluster %s\n%s: %s cells (%.1f%%)", cluster, major, .fmt(N), 100 * share)]
+  ggplot(d, aes(share, ylab, fill = major, text = tip)) +
+    geom_col(width = .8) +
+    scale_fill_scratch(name = "major class") +
+    scale_x_continuous(labels = scales::percent_format(accuracy = 1),
+                       expand = expansion(mult = c(0, .03))) +
+    labs(title = "scType major label within each cluster",
+         subtitle = sprintf("%d clusters, %s cells", n_clu, .fmt(n_cells)),
+         x = "share of cluster", y = "cluster") +
+    theme_scratch() + theme(panel.grid.major.y = element_blank(),
+                            axis.text.y = element_text(size = if (n_clu > 50) 6 else 9))
+}, "cluster composition") else NULL
+if (!is.null(p_clu)) p_clu
+```
+
+```{r cluster-stats-table}
+if (has_sct && has_cl)
+  scratch_table(cl_stats, caption = "Agreement between clustering and scType label layers ARI and NMI")
+```
+
+```{r cluster-table}
+if (has_sct && has_cl)
+  scratch_table(clu[, .(cluster, cells, `top major` = top_major, `major purity %` = major_purity,
+                        `top aggregate` = top_aggregate, `aggregate purity %` = aggregate_purity,
+                        samples = n_samples, `% from top sample` = top_sample_pct)],
+                caption = "Per-cluster label purity and sample spread")
+```
+
+### Marker-score support for the major call
+
+```{r score-finding, results = 'asis'}
+if (has_sct && has_scores) {
+  sc_cols <- attr(.sct_md, "score_cols")
+  called <- S[!.is_unk(major) & !is.na(score_margin)]
+  sup <- called[, .(cells = .N, pct_top = round(100 * mean(score_best == major), 1),
+                    median_margin = signif(as.numeric(median(score_margin)), 3)),
+                by = major][order(pct_top)]
+  unk <- S[.is_unk(major) & !is.na(score_best), .N, by = score_best][order(-N)]
+  msg <- sprintf(paste(
+    "scType left one per-cell marker score per major class (%s). For **%.1f%%** of called",
+    "cells, the cell's own class is also its highest-scoring class."),
+    paste(sc_cols, collapse = ", "), 100 * mean(called$score_best == called$major))
+  sev <- "note"
+  weak <- sup[cells >= params$min_pair_cells & pct_top < 50]
+  if (nrow(weak)) {
+    msg <- paste(msg, sprintf(paste(
+      "**Weakly supported classes: %s.** Fewer than half of these cells score highest for",
+      "their own class -- the per-cluster call is carried by a minority of the cluster, so",
+      "treat those labels as provisional."),
+      .cap_list(sprintf("%s (%.0f%%)", weak$major, weak$pct_top))))
+    sev <- "caution"
+  }
+  if (nrow(unk)) {
+    msg <- paste(msg, sprintf(paste(
+      "Of the %s Unknown cells, the best-scoring class is most often **%s** (%s cells): if",
+      "that class is plausible, the Unknowns are a cluster-level threshold miss rather than",
+      "a population absent from the marker database."),
+      .fmt(sum(unk$N)), unk$score_best[1], .fmt(unk$N[1])))
+  }
+  scratch_finding(msg, type = sev, title = "Marker-score support")
+}
+```
+
+```{r sct-score-margin}
+#| fig-width: 9
+#| fig-height: !expr if (exists("h_major")) h_major else 5
+#| fig-cap: "Per-cell margin between the score of the cell's own scType class and its best competing class (box = IQR; values > 0 support the call). Downsampled to at most 50,000 cells."
+#| error: true
+p_marg <- if (has_sct && has_scores) .safe_plot(function() {
+  d <- S[!.is_unk(major) & is.finite(score_margin), .(major, score_margin)]
+  n_all <- nrow(d)
+  set.seed(1)
+  if (n_all > 50000) d <- d[sample(.N, 50000)]
+  med <- d[, .(m = median(score_margin), n = .N), by = major]
+  d[, major := factor(major, levels = med[order(m)]$major)]
+  ggplot(d, aes(score_margin, major)) +
+    geom_vline(xintercept = 0, linetype = "dashed", colour = "#8a5a00") +
+    geom_boxplot(outlier.shape = NA, fill = "#9ec5ee", linewidth = .3) +
+    labs(title = "How decisively each cell's markers support its scType class",
+         subtitle = sprintf("%s of %s called cells shown; dashed line = no margin",
+                            .fmt(nrow(d)), .fmt(n_all)),
+         x = "own-class score minus best other-class score", y = NULL) +
+    theme_scratch() + theme(panel.grid.major.y = element_blank())
+}, "score margin") else NULL
+if (!is.null(p_marg)) p_marg
+```
+
+```{r score-table}
+if (has_sct && has_scores && exists("sup"))
+  scratch_table(sup[, .(`major class` = major, cells, `% own class scores highest` = pct_top,
+                        `median margin` = median_margin)],
+                caption = "scType marker-score support per major class")
+```
+
+```{r score-unknown-table}
+if (has_sct && has_scores && exists("unk") && nrow(unk))
+  scratch_table(unk[, .(`best-scoring class` = score_best, `Unknown cells` = N)],
+                caption = "Best-scoring scType class among cells left Unknown")
+```
+
+### Composition across samples
+
+```{r sample-finding, results = 'asis'}
+if (has_sct) {
+  msg <- sprintf(paste(
+    "Across **%d sample(s)** (%d patient(s)%s), the median sample carries %s major classes and",
+    "is %.1f%% Unknown."),
+    n_smp, n_pat,
+    if ("unknown" %in% smp$patient)
+      sprintf("; %d sample(s) have no patient_id and are grouped as `unknown`",
+              sum(smp$patient == "unknown")) else "",
+    as.numeric(median(smp$major_types)), as.numeric(median(smp$pct_unknown_major)))
+  sev <- "note"
+  hi_unk <- smp[cells >= params$min_pair_cells & pct_unknown_major >= 50]
+  if (nrow(hi_unk)) {
+    msg <- paste(msg, sprintf(paste(
+      "**%d sample(s) are at least half Unknown: %s.** In a tumour cohort these are usually",
+      "the malignant-rich samples, whose cancer cells have no entry in the marker database;",
+      "check the CNV stage before reading them as poor-quality samples."),
+      nrow(hi_unk), .cap_list(sprintf("%s (%.0f%%)", hi_unk$sample, hi_unk$pct_unknown_major))))
+    sev <- "caution"
+  }
+  conc <- lab_spread[level == "major" & cells >= params$min_pair_cells & top_sample_pct >= 80 & n_smp >= 3]
+  if (nrow(conc)) {
+    msg <- paste(msg, sprintf(paste(
+      "Major class(es) drawn >= 80%% from one sample: %s. Do not read these as cohort-wide",
+      "populations."),
+      .cap_list(sprintf("%s (%.0f%% from %s)", conc$label, conc$top_sample_pct, conc$top_sample))))
+    if (sev == "note") sev <- "caution"
+  }
+  scratch_finding(msg, type = sev, title = "Composition across samples")
+}
+```
+
+```{r sct-sample-composition}
+#| fig-width: !expr if (exists("n_major_types")) min(12, max(6, 0.55 * n_major_types + 4)) else 8
+#| fig-height: !expr if (exists("h_smp")) h_smp else 6
+#| fig-cap: "Major-class composition of each sample (% of the sample's cells); samples grouped by their dominant class, faceted by patient when there are 2-25 patients."
+#| error: true
+p_smp <- if (has_sct) .safe_plot(function() {
+  d <- merge(comp, smp[, .(sample, patient, cells)], by = "sample")
+  d[, sample := factor(sample, levels = rev(smp_order))]
+  ord <- S[, .N, by = major][order(-N)]$major
+  d[, major := factor(major, levels = ord)]
+  d[, tip := sprintf("%s (patient %s)\n%s: %s of %s cells (%.1f%%)",
+                     sample, patient, major, .fmt(N), .fmt(cells), pct)]
+  p <- ggplot(d, aes(major, sample, fill = pct, text = tip)) +
+    geom_tile(colour = "#ffffff", linewidth = .25) +
+    scale_fill_gradientn(colours = c("#f7fbff", "#9ec5ee", "#2a78d6", "#0d366b"),
+                         limits = c(0, 100), name = "% of sample") +
+    labs(title = "scType major classes per sample",
+         subtitle = sprintf("%d samples, %s cells", n_smp, .fmt(n_cells)),
+         x = NULL, y = NULL) +
+    theme_scratch() +
+    theme(axis.text.x = element_text(angle = 40, hjust = 1), panel.grid.major.x = element_blank(), panel.grid.major.y = element_blank(),
+          axis.text.y = element_text(size = if (n_smp > 50) 6 else 9))
+  if (facet_pat)
+    p <- p + facet_grid(patient ~ ., scales = "free_y", space = "free_y") +
+      theme(strip.text.y = element_text(angle = 0, hjust = 0, size = 8))
+  p
+}, "sample composition") else NULL
+if (!is.null(p_smp)) p_smp
+```
+
+```{r sample-table}
+if (has_sct) {
+  w <- dcast(comp, sample ~ major, value.var = "N", fill = 0)
+  w <- merge(smp, w, by = "sample")
+  setorder(w, -cells)
+  scratch_table(w, caption = "Per-sample scType major class counts")
+}
+```
+
+```{r patient-table}
+if (has_sct && n_pat >= 2) {
+  pt <- S[, .N, by = .(patient, major)]
+  pt[, pct := round(100 * N / sum(N), 1), by = patient]
+  pw <- dcast(pt, patient ~ major, value.var = "pct", fill = 0)
+  pw <- merge(S[, .(samples = uniqueN(sample), cells = .N), by = patient], pw, by = "patient")
+  setorder(pw, -cells)
+  scratch_table(pw, caption = "Per-patient scType major class percentages (blank patient_id shown as unknown)")
+}
+```
+
+```{r label-spread-table}
+if (has_sct && exists("lab_spread") && nrow(lab_spread))
+  scratch_table(lab_spread[, .(level, label, cells, samples, `top sample` = top_sample,
+                               `% from top sample` = top_sample_pct)],
+                caption = "scType label sizes and sample spread")
 ```
 
 ```{r export, include = FALSE}

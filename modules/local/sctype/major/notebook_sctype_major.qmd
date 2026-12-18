@@ -55,6 +55,411 @@ local({
 })
 ```
 
+```{r scratch-table-save}
+#| include: false
+# Save every table shown in this report as a CSV, published under <stage>/figures/tables/.
+if (exists("scratch_table", mode = "function") && !exists(".scratch_table_shown")) {
+  .scratch_table_shown <- scratch_table
+  scratch_table <- function(df, caption = NULL, ...) {
+    try({
+      if (!is.null(df) && NROW(df)) {
+        dir.create("figures/tables", recursive = TRUE, showWarnings = FALSE)
+        stem <- if (!is.null(caption) && nzchar(caption)) caption else
+          paste0("table_", length(list.files("figures/tables")) + 1L)
+        stem <- substr(gsub("^_|_$", "", gsub("[^A-Za-z0-9]+", "_", stem)), 1, 80)
+        utils::write.csv(as.data.frame(df), file.path("figures/tables", paste0(stem, ".csv")),
+                         row.names = FALSE)
+      }
+    }, silent = TRUE)
+    .scratch_table_shown(df, caption = caption, ...)
+  }
+}
+```
+
+```{r sx-helpers}
+#| include: false
+# scType report helpers: composition, confidence, marker dot plots.
+# Pure functions over the metadata table, the scType score matrix and a
+# DOWNSAMPLED expression fetch. Nothing here densifies a full assay. Every
+# figure builder is wrapped by sx_try(), which also test-draws the plot on a
+# null device, so a drawing failure becomes a printed message rather than a
+# failed task (the expensive object is saved at the end of this notebook).
+if (!exists("theme_scratch", mode = "function")) theme_scratch <- function(...) ggplot2::theme_bw()
+if (!exists("scale_fill_scratch", mode = "function")) scale_fill_scratch <- function(...) ggplot2::scale_fill_discrete(...)
+if (!exists("scale_colour_scratch", mode = "function")) scale_colour_scratch <- function(...) ggplot2::scale_colour_discrete(...)
+if (!exists("scratch_finding", mode = "function")) {
+  scratch_finding <- function(text, type = "note", title = NULL, ...)
+    cat("\n::: {.callout-", type, if (!is.null(title)) sprintf(' title="%s"', title), "}\n",
+        paste(text, collapse = "\n"), "\n:::\n", sep = "")
+}
+if (!exists("scratch_table", mode = "function")) {
+  scratch_table <- function(df, caption = NULL, ...) knitr::kable(df, caption = caption)
+}
+
+sx_try <- function(expr, what = "figure") {
+  out <- tryCatch(expr, error = function(e) {
+    message("Skipped ", what, ": ", conditionMessage(e)); NULL })
+  if (is.null(out) || !inherits(out, c("gg", "ggplot", "patchwork"))) return(out)
+  cur <- grDevices::dev.cur()
+  ok <- tryCatch({
+    grDevices::pdf(NULL)
+    on.exit({ grDevices::dev.off(); if (cur > 1) grDevices::dev.set(cur) }, add = TRUE)
+    print(out)
+    TRUE
+  }, error = function(e) {
+    message("Skipped ", what, " (drawing failed): ", conditionMessage(e)); FALSE })
+  if (isTRUE(ok)) out else NULL
+}
+
+sx_fmt <- function(x, d = 1) formatC(x, format = "f", digits = d, big.mark = ",")
+sx_int <- function(x) format(as.integer(x), big.mark = ",")
+
+sx_sample_col <- function(md) {
+  intersect(c("orig.ident", "sample_id", "sample", "Samples", "library_id"), names(md))[1]
+}
+
+# patient_id is optional and often blank: blanks become "unknown", said aloud.
+sx_patient <- function(md) {
+  pt <- if ("patient_id" %in% names(md)) as.character(md$patient_id) else rep(NA_character_, nrow(md))
+  pt[is.na(pt) | !nzchar(trimws(pt)) | tolower(pt) %in% c("na", "nan", "none")] <- "unknown"
+  pt
+}
+
+sx_label_order <- function(label, w = NULL) {
+  tab <- if (is.null(w)) table(label) else tapply(w, as.character(label), sum)
+  tab <- sort(tab, decreasing = TRUE)
+  lv <- names(tab)
+  c(setdiff(lv, "Unknown"), intersect("Unknown", lv))
+}
+
+# Long composition table: one row per sample x label, with counts and %.
+sx_composition <- function(sample, label) {
+  tab <- as.data.frame(table(sample = as.character(sample), label = as.character(label)),
+                       stringsAsFactors = FALSE)
+  names(tab)[3] <- "n"
+  tot <- tapply(tab$n, tab$sample, sum)
+  tab$sample_cells <- as.integer(tot[tab$sample])
+  tab$pct <- ifelse(tab$sample_cells > 0, 100 * tab$n / tab$sample_cells, 0)
+  tab
+}
+
+sx_comp_matrix <- function(comp) {
+  m <- tapply(comp$pct, list(comp$sample, comp$label), sum)
+  m[is.na(m)] <- 0
+  m
+}
+
+# Samples ordered by hierarchical clustering of their composition, so samples
+# with similar make-up sit together; fewer than 3 samples keeps a simple order.
+sx_order_samples <- function(comp) {
+  m <- sx_comp_matrix(comp)
+  if (nrow(m) >= 3 && ncol(m) >= 2) {
+    rownames(m)[stats::hclust(stats::dist(m), method = "average")$order]
+  } else {
+    rownames(m)[order(-m[, which.max(colSums(m))])]
+  }
+}
+
+# Fold rare labels into "Other" for COLOUR only; tables keep every label.
+sx_fold_labels <- function(label, max_levels = 20L, w = NULL) {
+  lv <- sx_label_order(label, w)
+  if (length(lv) <= max_levels) return(factor(label, levels = lv))
+  keep <- utils::head(setdiff(lv, "Unknown"), max_levels - 2L)
+  keep <- c(keep, intersect("Unknown", lv))
+  out <- ifelse(label %in% keep, as.character(label), "Other")
+  factor(out, levels = c(setdiff(keep, "Unknown"), "Other", intersect("Unknown", keep)))
+}
+
+# Colour-blind-safe house palette, with Unknown and Other always grey so they
+# never read as a real population.
+sx_fill_values <- function(lv) {
+  real <- setdiff(lv, c("Unknown", "Other"))
+  cols <- tryCatch(scratch_colours(length(real)), error = function(e) NULL)
+  if (is.null(cols) || length(cols) < length(real)) cols <- grDevices::hcl.colors(max(1, length(real)), "Dark 3")
+  v <- stats::setNames(as.character(cols[seq_along(real)]), real)
+  c(v, Other = "#d9d9d9", Unknown = "#969696")[lv]
+}
+
+sx_comp_bar <- function(comp, sample_order, legend_title = "Cell type",
+                        title = NULL, subtitle = NULL, max_axis = 60L) {
+  comp <- comp[comp$n > 0, , drop = FALSE]
+  comp$label_f <- sx_fold_labels(comp$label, w = comp$n)
+  agg <- stats::aggregate(cbind(n, pct) ~ sample + label_f + sample_cells, data = comp, FUN = sum)
+  agg$sample <- factor(agg$sample, levels = sample_order)
+  agg$label_f <- factor(as.character(agg$label_f), levels = levels(comp$label_f))
+  agg$text <- sprintf("%s (%s cells)<br>%s: %s cells, %s%%", agg$sample, sx_int(agg$sample_cells),
+                      agg$label_f, sx_int(agg$n), sx_fmt(agg$pct))
+  ns <- length(sample_order)
+  p <- ggplot2::ggplot(agg, ggplot2::aes(x = sample, y = pct, fill = label_f, text = text)) +
+    ggplot2::geom_col(width = 0.92, colour = NA) +
+    ggplot2::scale_y_continuous(expand = c(0, 0), limits = c(0, 100.01),
+                                labels = function(x) paste0(x, "%")) +
+    ggplot2::scale_fill_manual(values = sx_fill_values(levels(agg$label_f)), name = legend_title) +
+    ggplot2::labs(x = sprintf("Sample (n = %d; ordered by composition similarity)", ns),
+                  y = "Share of sample's cells (%)", title = title, subtitle = subtitle) +
+    theme_scratch() +
+    ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5,
+                                                       size = if (ns > 30) 6 else 9),
+                   panel.grid.major.x = ggplot2::element_blank(),
+                   legend.position = "right")
+  if (ns > max_axis) {
+    p <- p + ggplot2::theme(axis.text.x = ggplot2::element_blank(),
+                            axis.ticks.x = ggplot2::element_blank()) +
+      ggplot2::labs(x = sprintf("Sample (n = %d; names omitted, see the table)", ns))
+  }
+  p
+}
+
+# Heatmap label x sample with patient and sample-size sidebars on top.
+sx_comp_heatmap <- function(comp, sample_order, label_order, sample_patient = NULL,
+                            fill_name = "% of sample", max_axis = 60L) {
+  comp$sample <- factor(comp$sample, levels = sample_order)
+  comp$label <- factor(comp$label, levels = rev(label_order))
+  comp$text <- sprintf("%s<br>%s: %s%% (%s cells)", comp$sample, comp$label,
+                       sx_fmt(comp$pct), sx_int(comp$n))
+  ns <- length(sample_order)
+  hm <- ggplot2::ggplot(comp, ggplot2::aes(x = sample, y = label, fill = pct, text = text)) +
+    ggplot2::geom_tile() +
+    ggplot2::scale_fill_gradientn(colours = c("#f7fbff", "#c6dbef", "#6baed6", "#2171b5", "#08306b"),
+                                  values = scales::rescale(c(0, 5, 20, 50, 100)),
+                                  limits = c(0, 100), name = fill_name) +
+    ggplot2::scale_x_discrete(expand = c(0, 0)) + ggplot2::scale_y_discrete(expand = c(0, 0)) +
+    ggplot2::labs(x = sprintf("Sample (n = %d)", ns), y = NULL) +
+    theme_scratch() +
+    ggplot2::theme(panel.grid = ggplot2::element_blank(),
+                   axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5,
+                                                       size = if (ns > 30) 6 else 9))
+  if (ns > max_axis) hm <- hm + ggplot2::theme(axis.text.x = ggplot2::element_blank(),
+                                               axis.ticks.x = ggplot2::element_blank())
+  if (is.null(sample_patient) || !requireNamespace("patchwork", quietly = TRUE)) return(hm)
+
+  sz <- unique(comp[, c("sample", "sample_cells")])
+  sz$tier <- cut(sz$sample_cells, breaks = c(-Inf, 500, 2000, 5000, Inf),
+                 labels = c("<500", "500-2k", "2k-5k", ">5k"))
+  pt <- sample_patient[as.character(sz$sample)]
+  pt_f <- if (exists("scratch_fold", mode = "function")) scratch_fold(pt, max_levels = 8L) else factor(pt)
+  strip_df <- rbind(
+    data.frame(sample = sz$sample, var = "Patient", val = as.character(pt_f)),
+    data.frame(sample = sz$sample, var = "Cells", val = as.character(sz$tier)))
+  strip_df$sample <- factor(as.character(strip_df$sample), levels = sample_order)
+  mk_strip <- function(v, nm) {
+    d <- strip_df[strip_df$var == v, , drop = FALSE]
+    ggplot2::ggplot(d, ggplot2::aes(x = sample, y = var, fill = val)) +
+      ggplot2::geom_tile() +
+      ggplot2::scale_x_discrete(expand = c(0, 0)) +
+      ggplot2::labs(x = NULL, y = NULL, fill = nm) +
+      theme_scratch(base_size = 9) +
+      ggplot2::theme(axis.text.x = ggplot2::element_blank(), axis.ticks = ggplot2::element_blank(),
+                     panel.grid = ggplot2::element_blank())
+  }
+  s1 <- mk_strip("Patient", "Patient") + scale_fill_scratch(name = "Patient")
+  s2 <- mk_strip("Cells", "Cells / sample") +
+    ggplot2::scale_fill_manual(values = c("<500" = "#fee5d9", "500-2k" = "#fcae91",
+                                          "2k-5k" = "#fb6a4a", ">5k" = "#cb181d"),
+                               drop = FALSE, name = "Cells / sample")
+  s1 / s2 / hm + patchwork::plot_layout(heights = c(0.6, 0.6, max(6, length(label_order))),
+                                        guides = "collect")
+}
+
+# Stratified downsample of row indices: at most `per_group` per group and
+# `n_max` overall, so rare groups stay visible.
+sx_downsample <- function(group, n_max = 50000L, per_group = 3000L, seed = 2203) {
+  set.seed(seed)
+  idx <- split(seq_along(group), as.character(group))
+  per <- min(per_group, max(50L, floor(n_max / max(1L, length(idx)))))
+  out <- unlist(lapply(idx, function(i) if (length(i) > per) sample(i, per) else i), use.names = FALSE)
+  sort(out)
+}
+
+# Per-cell scType call from the types x cells score matrix: best type, its
+# score, and the margin over the runner-up. The matrix is already in memory
+# (the notebook built it to label clusters); this is a column-wise argmax.
+sx_percell_call <- function(score_mat, cells) {
+  if (is.null(dim(score_mat)) || nrow(score_mat) < 1) return(NULL)
+  cells <- intersect(cells, colnames(score_mat))
+  m <- t(score_mat[, cells, drop = FALSE])
+  i <- seq_len(nrow(m))
+  top <- max.col(m, ties.method = "first")
+  s1 <- m[cbind(i, top)]
+  if (ncol(m) > 1) {
+    m[cbind(i, top)] <- -Inf
+    s2 <- m[cbind(i, max.col(m, ties.method = "first"))]
+  } else s2 <- rep(NA_real_, length(i))
+  data.frame(cell = cells, call = colnames(m)[top], top_score = s1, margin = s1 - s2,
+             stringsAsFactors = FALSE)
+}
+
+# Score of each cell for the label its cluster was given (NA for Unknown).
+sx_assigned_score <- function(score_mat, cells, label) {
+  out <- rep(NA_real_, length(cells))
+  ok <- label %in% rownames(score_mat) & cells %in% colnames(score_mat)
+  if (any(ok)) out[ok] <- score_mat[cbind(match(label[ok], rownames(score_mat)),
+                                          match(cells[ok], colnames(score_mat)))]
+  out
+}
+
+# Cluster confidence: the cluster's summed scType score for its best type,
+# divided by its size, against the ncells/4 rule the notebook uses for Unknown.
+sx_cluster_confidence <- function(sctype_results) {
+  r <- as.data.frame(sctype_results)
+  r$scores <- as.numeric(as.character(r$scores))
+  do.call(rbind, lapply(split(r, as.character(r$cluster)), function(d) {
+    d <- d[order(-d$scores), , drop = FALSE]
+    data.frame(cluster = as.character(d$cluster[1]), n_cells = as.integer(d$ncells[1]),
+               best_type = as.character(d$type[1]),
+               score_per_cell = d$scores[1] / d$ncells[1],
+               runner_up = if (nrow(d) > 1) as.character(d$type[2]) else NA_character_,
+               runner_up_per_cell = if (nrow(d) > 1) d$scores[2] / d$ncells[1] else NA_real_,
+               stringsAsFactors = FALSE)
+  }))
+}
+
+# Marker expression summary on a DOWNSAMPLED cell set. FetchData pulls only
+# the requested genes for the requested cells (works for split layers and
+# on-disk matrices), so nothing close to the full assay is materialised.
+sx_marker_stats <- function(obj, cells, group, markers, top_n = 5L, layer = "data") {
+  assay <- Seurat::DefaultAssay(obj)
+  rn <- rownames(obj[[assay]])
+  rn_up <- toupper(rn)
+  markers <- lapply(markers, function(g) unique(rn[match(toupper(g), rn_up)][!is.na(match(toupper(g), rn_up))]))
+  markers <- markers[lengths(markers) > 0]
+  genes <- unique(unlist(markers, use.names = FALSE))
+  if (!length(genes)) stop("none of the marker genes are in the object")
+  key <- SeuratObject::Key(obj[[assay]])
+  x <- Seurat::FetchData(obj, vars = paste0(key, genes), cells = cells, layer = layer)
+  colnames(x) <- sub(paste0("^", key), "", colnames(x))
+  genes <- intersect(genes, colnames(x))
+  x <- as.matrix(x[, genes, drop = FALSE])
+  grp <- as.character(group)
+  gl <- split(seq_len(nrow(x)), grp)
+  avg <- t(vapply(gl, function(i) log1p(colMeans(expm1(x[i, , drop = FALSE]))), numeric(length(genes))))
+  pct <- t(vapply(gl, function(i) 100 * colMeans(x[i, , drop = FALSE] > 0), numeric(length(genes))))
+  if (length(genes) == 1) { avg <- t(avg); pct <- t(pct) }
+  dimnames(avg) <- dimnames(pct) <- list(names(gl), genes)
+  # Specificity of a gene for the type that lists it: % expressing in that
+  # type minus the highest % in any other group. Each gene goes to the type
+  # where it is most specific; the top_n per type are plotted.
+  sel <- do.call(rbind, lapply(names(markers), function(t) {
+    g <- intersect(markers[[t]], genes)
+    if (!length(g) || !t %in% rownames(pct)) return(NULL)
+    others <- setdiff(rownames(pct), t)
+    oth <- if (length(others)) apply(pct[others, g, drop = FALSE], 2, max) else 0
+    data.frame(owner = t, gene = g, spec = pct[t, g] - oth, pct_own = pct[t, g],
+               stringsAsFactors = FALSE)
+  }))
+  if (is.null(sel) || !nrow(sel)) stop("no assigned type has detectable markers")
+  sel <- sel[order(-sel$spec), , drop = FALSE]
+  sel <- sel[!duplicated(sel$gene), , drop = FALSE]
+  sel <- do.call(rbind, lapply(split(sel, sel$owner), function(d) utils::head(d, top_n)))
+  z <- scale(avg)
+  z[is.na(z)] <- 0
+  z <- pmax(pmin(z, 2.5), -2.5)
+  long <- expand.grid(group = rownames(avg), gene = sel$gene, stringsAsFactors = FALSE)
+  long$avg <- avg[cbind(long$group, long$gene)]
+  long$z <- z[cbind(long$group, long$gene)]
+  long$pct <- pct[cbind(long$group, long$gene)]
+  long$owner <- sel$owner[match(long$gene, sel$gene)]
+  list(long = long, selected = sel, n_cells = nrow(x),
+       n_db = vapply(markers, length, integer(1)))
+}
+
+sx_marker_dot <- function(ms, group_order, owner_order) {
+  d <- ms$long
+  owner_order <- intersect(owner_order, unique(d$owner))
+  d$owner <- factor(d$owner, levels = owner_order)
+  d$group <- factor(d$group, levels = rev(intersect(group_order, unique(d$group))))
+  gene_lv <- unique(ms$selected$gene[order(match(ms$selected$owner, owner_order), -ms$selected$spec)])
+  d$gene <- factor(d$gene, levels = gene_lv)
+  d$text <- sprintf("%s in %s<br>%s%% expressing; scaled mean %s",
+                    d$gene, d$group, sx_fmt(d$pct), sx_fmt(d$z, 2))
+  ggplot2::ggplot(d, ggplot2::aes(x = gene, y = group, text = text)) +
+    ggplot2::geom_point(ggplot2::aes(size = pct, colour = z)) +
+    ggplot2::scale_size_area(max_size = 6, name = "% expressing", limits = c(0, 100)) +
+    ggplot2::scale_colour_gradient2(low = "#2c6fb0", mid = "#f2f2f2", high = "#b32020",
+                                    midpoint = 0, name = "Scaled mean\nexpression") +
+    ggplot2::facet_grid(. ~ owner, scales = "free_x", space = "free_x") +
+    ggplot2::labs(x = "Marker gene (grouped by the type that lists it)", y = "Assigned label") +
+    theme_scratch() +
+    ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5,
+                                                       face = "italic", size = 8),
+                   strip.text.x = ggplot2::element_text(angle = 90, hjust = 0, size = 8),
+                   panel.grid.major = ggplot2::element_line(colour = "grey93", linewidth = 0.3),
+                   panel.spacing.x = grid::unit(2, "pt"))
+}
+
+# Violin + box of a per-cell quantity by label, on a stratified downsample.
+sx_score_violin <- function(df, label_order, title = NULL) {
+  df$label <- factor(df$label, levels = rev(label_order))
+  ggplot2::ggplot(df, ggplot2::aes(x = value, y = label, fill = label)) +
+    ggplot2::geom_violin(scale = "width", linewidth = 0.2, colour = "grey30", alpha = 0.85) +
+    ggplot2::geom_boxplot(width = 0.18, outlier.shape = NA, fill = "white", linewidth = 0.3) +
+    ggplot2::geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50", linewidth = 0.3) +
+    ggplot2::facet_wrap(~ metric, scales = "free_x", nrow = 1) +
+    ggplot2::scale_fill_manual(values = sx_fill_values(label_order), guide = "none") +
+    ggplot2::labs(x = "Per-cell scType score (z-scaled marker sum)", y = NULL, title = title) +
+    theme_scratch(grid = "x") +
+    ggplot2::theme(legend.position = "none")
+}
+
+# Summary per label: size, spread across samples, clusters, scores, markers.
+sx_label_summary <- function(md_label, md_sample, md_cluster, score = NULL, top_markers = NULL,
+                             min_sample_cells = 20L) {
+  lab <- as.character(md_label)
+  tot <- length(lab)
+  comp <- sx_composition(md_sample, lab)
+  big <- comp[comp$sample_cells >= min_sample_cells, , drop = FALSE]
+  out <- do.call(rbind, lapply(sx_label_order(lab), function(l) {
+    cl <- unique(as.character(md_cluster[lab == l]))
+    pc <- big$pct[big$label == l]
+    data.frame(
+      label = l,
+      n_cells = sum(lab == l),
+      pct_of_cells = round(100 * sum(lab == l) / tot, 2),
+      n_samples_present = sum(comp$label == l & comp$n > 0),
+      n_samples_ge5pct = sum(pc >= 5),
+      median_pct_per_sample = if (length(pc)) round(stats::median(pc), 2) else NA_real_,
+      max_pct_per_sample = if (length(pc)) round(max(pc), 2) else NA_real_,
+      n_clusters = length(cl),
+      clusters = paste(utils::head(sort(cl), 15), collapse = ", "),
+      median_score = if (!is.null(score)) round(stats::median(score[lab == l], na.rm = TRUE), 3) else NA_real_,
+      top_markers = if (!is.null(top_markers) && l %in% names(top_markers)) top_markers[[l]] else "",
+      stringsAsFactors = FALSE)
+  }))
+  out$median_score[!is.finite(out$median_score)] <- NA_real_
+  out
+}
+
+# Range sentence for one label across samples with enough cells.
+sx_range_sentence <- function(comp, label, what = label, min_sample_cells = 20L, low = 5) {
+  big <- comp[comp$sample_cells >= min_sample_cells, , drop = FALSE]
+  pc <- big$pct[big$label == label]
+  tot <- sum(comp$n[comp$label == label]) / sum(comp$n) * 100
+  if (!length(pc)) return(sprintf("**%s** is %s%% of all cells.", what, sx_fmt(tot)))
+  lo_s <- unique(big$sample[big$label == label & big$pct < low])
+  sprintf(paste0("**%s** is %s%% of all cells, ranging %s-%s%% across the %d samples with >= %d cells ",
+                 "(median %s%%); **%d** of them have < %s%%%s."),
+          what, sx_fmt(tot), sx_fmt(min(pc)), sx_fmt(max(pc)), length(pc), min_sample_cells,
+          sx_fmt(stats::median(pc)), length(lo_s), low,
+          if (length(lo_s) && length(lo_s) <= 12) paste0(" (", paste(lo_s, collapse = ", "), ")") else "")
+}
+
+# Explicit PNG + PDF save. The state notebook runs once per population and
+# every task publishes into the same figures/ folder, so label-named exports
+# would overwrite each other; these names carry the population.
+sx_save <- function(p, name, w, h) {
+  if (is.null(p)) return(invisible(NULL))
+  pop <- if (exists("sx_pop")) paste0(gsub("[^A-Za-z0-9]+", "_", sx_pop), "_") else ""
+  dir.create("figures", showWarnings = FALSE, recursive = TRUE)
+  stem <- file.path("figures", paste0("sctype_state_", pop, name))
+  try(ggplot2::ggsave(paste0(stem, ".png"), p, width = w, height = h, dpi = 300,
+                      bg = "white", limitsize = FALSE), silent = TRUE)
+  try(ggplot2::ggsave(paste0(stem, ".pdf"), p, width = w, height = h, bg = "white", limitsize = FALSE,
+                      device = if (capabilities("cairo")) grDevices::cairo_pdf else "pdf"), silent = TRUE)
+  invisible(NULL)
+}
+```
+
+
 ```{r setup}
 #| include: false
 
@@ -413,11 +818,10 @@ sctype_best_scored <- sctype_best_scored %>%
 #| column: screen-inset-shaded
 # Printing output table
 
-DT::datatable(
-  sctype_best_scored,
-  class = 'cell-border stripe',
-  options = list(dom = 'tip')
-  )
+# Unknown clusters drop out of the marker merge above, so they are not in
+# this table; the per-cluster table in "Composition, confidence and markers"
+# lists every cluster including Unknown.
+scratch_table(sctype_best_scored, caption = "scType major best-scored type per cluster with signature")
 
 ```
 
@@ -638,13 +1042,7 @@ all_markers <- all_markers %>%
   select(cluster, gene, pct.1, pct.2, p_val, avg_log2FC)
 
 # Printing out all markers
-DT::datatable(all_markers, 
-    class = 'cell-border stripe',
-    rownames = FALSE,
-    filter = 'top',
-    width = '100%', 
-    options = list(scrollX = TRUE)
-    )
+scratch_table(all_markers, caption = "scType major differential expression per cluster (FindAllMarkers)")
 
 ```
 
@@ -703,6 +1101,501 @@ print (bpc)
 :::{.callout-tip}
 The @fig-bar-composition provides an overall view of cell composition across distinct clusters on the dataset.
 :::
+
+## Composition, confidence and markers {#sctype-qc}
+
+What each label amounts to: how much of every sample it makes up, how cleanly clusters map to it, how confidently scType scored it, how much is left Unknown, and whether its database markers are actually expressed. Per-cell figures use a stratified downsample; tables use every cell. Every table is also saved as CSV under `figures/tables/`.
+
+```{r sx-settings}
+#| include: false
+sx_object <- seurat_object
+sx_what <- "cell-type"; sx_What <- "Cell type"; sx_scope <- ""
+sx_prefix <- "scType major"
+sx_min_cells <- 20L
+sx_markers <- gene_list_db$gs_positive
+sx_map_labels <- function(x) as.character(x)
+sx_expect_malignant <- "Malignant" %in% names(sx_markers)
+```
+
+```{r sx-prepare}
+#| error: true
+# One row per cell: sample, patient (blank -> "unknown"), cluster, label, and
+# the per-cell scType call derived from the score matrix built above.
+sx_d <- tryCatch({
+  md <- sx_object@meta.data
+  scol <- sx_sample_col(md)
+  d <- data.frame(cell = rownames(md),
+                  sample = if (!is.na(scol)) as.character(md[[scol]]) else "all_cells",
+                  patient = sx_patient(md),
+                  cluster = as.character(md$seurat_clusters),
+                  label = sx_map_labels(as.character(md$sctype)),
+                  stringsAsFactors = FALSE)
+  d$label[is.na(d$label) | !nzchar(d$label)] <- "Unknown"
+  d$sample[is.na(d$sample) | !nzchar(d$sample)] <- "NA"
+  sc <- if (exists("sctype_calculation")) sctype_calculation else NULL
+  if (!is.null(sc) && !is.null(dim(sc))) rownames(sc) <- sx_map_labels(rownames(sc))
+  pc <- if (!is.null(sc)) tryCatch(sx_percell_call(sc, d$cell), error = function(e) NULL) else NULL
+  d$call <- NA_character_; d$top_score <- NA_real_; d$margin <- NA_real_; d$assigned_score <- NA_real_
+  if (!is.null(pc)) {
+    i <- match(d$cell, pc$cell)
+    d$call <- pc$call[i]; d$top_score <- pc$top_score[i]; d$margin <- pc$margin[i]
+    d$assigned_score <- sx_assigned_score(sc, d$cell, d$label)
+  }
+  rm(sc)
+  attr(d, "sample_col") <- scol
+  d
+}, error = function(e) { message("Composition/confidence section skipped: ", conditionMessage(e)); NULL })
+
+if (!is.null(sx_d)) {
+  sx_comp <- sx_composition(sx_d$sample, sx_d$label)
+  sx_sample_order <- sx_order_samples(sx_comp)
+  sx_label_lv <- sx_label_order(sx_d$label)
+  sx_sample_patient <- tapply(sx_d$patient, sx_d$sample, function(x) names(sort(table(x), decreasing = TRUE))[1])
+  sx_n_labels <- length(sx_label_lv)
+  sx_n_clusters <- length(unique(sx_d$cluster))
+  sx_n_samples <- length(sx_sample_order)
+  sx_big_samples <- names(which(table(sx_d$sample) >= sx_min_cells))
+  if (!length(sx_big_samples)) sx_big_samples <- unique(sx_d$sample)
+}
+```
+
+```{r sx-overview-finding}
+#| results: asis
+#| error: true
+if (!is.null(sx_d)) {
+  n_pt_unknown <- length(unique(sx_d$sample[sx_d$patient == "unknown"]))
+  n_pt <- length(setdiff(unique(sx_d$patient), "unknown"))
+  scol <- attr(sx_d, "sample_col")
+  real_lv <- setdiff(sx_label_lv, "Unknown")
+  top <- utils::head(real_lv, 3)
+  lab_tab <- table(sx_d$label)
+  tops <- paste(sprintf("%s (%s%%)", top, sx_fmt(100 * as.numeric(lab_tab[top]) / nrow(sx_d))),
+                collapse = ", ")
+  txt <- c(
+    sprintf("**%s cells** %sfrom **%d samples** (sample column: `%s`) carry **%d %s labels**%s. Most abundant: %s.",
+            sx_int(nrow(sx_d)), sx_scope, sx_n_samples,
+            if (is.na(scol)) "none found; all cells treated as one sample" else scol,
+            length(real_lv), sx_what, if ("Unknown" %in% sx_label_lv) " plus Unknown" else "", tops),
+    if (n_pt_unknown > 0) {
+      sprintf("**patient_id is blank for %d of %d samples**; those are grouped as patient 'unknown' in every figure and table below (%d named patients otherwise). Per-patient statements exclude them.",
+              n_pt_unknown, sx_n_samples, n_pt)
+    } else sprintf("Every sample carries a patient_id (%d patients).", n_pt))
+  focus <- if ("Malignant" %in% real_lv) "Malignant" else top[1]
+  if (length(focus) && !is.na(focus)) txt <- c(txt, sx_range_sentence(sx_comp, focus))
+  ftype <- "note"
+  if (isTRUE(sx_expect_malignant) && !"Malignant" %in% real_lv) {
+    txt <- c(txt, "**No cluster was labelled Malignant** although the marker database defines it. In a tumour cohort this usually means the malignant markers are not expressed in this chemistry or that malignant cells were absorbed into a neighbouring label; check the marker dot plot before running CNV inference.")
+    ftype <- "warning"
+  }
+  big <- sx_comp[sx_comp$sample_cells >= sx_min_cells, , drop = FALSE]
+  n_small <- sx_n_samples - length(unique(big$sample))
+  if (n_small > 0) txt <- c(txt, sprintf("%d samples have fewer than %d cells here and are left out of per-sample ranges.", n_small, sx_min_cells))
+  dom <- big[big$pct >= 90 & big$label != "Unknown", , drop = FALSE]
+  if (nrow(dom) && length(unique(big$sample)) > 1) {
+    txt <- c(txt, sprintf("**%d samples are >= 90%% one label** (%s%s). Expected for sorted or enriched libraries; otherwise it suggests sample identity, not biology, is driving clusters.",
+                          nrow(dom), paste(utils::head(sprintf("%s: %s %s%%", dom$sample, dom$label, sx_fmt(dom$pct, 0)), 8), collapse = "; "),
+                          if (nrow(dom) > 8) "; ..." else ""))
+    if (ftype == "note") ftype <- "caution"
+  }
+  scratch_finding(txt, type = ftype, title = sprintf("%s composition at a glance", sx_What))
+}
+```
+
+```{r sx-marker-compute}
+#| error: true
+#| message: false
+# Marker expression on a stratified DOWNSAMPLE (<= 1,500 cells per label,
+# <= 30,000 overall); only the marker genes are fetched, never the full matrix.
+sx_ms <- NULL
+if (!is.null(sx_d)) {
+  sx_ds_mk <- sx_downsample(sx_d$label, n_max = 30000L, per_group = 1500L)
+  mk <- sx_markers[intersect(names(sx_markers), setdiff(sx_label_lv, "Unknown"))]
+  sx_ms <- sx_try(sx_marker_stats(sx_object, cells = sx_d$cell[sx_ds_mk],
+                                  group = sx_d$label[sx_ds_mk], markers = mk, top_n = 5L),
+                  what = "marker statistics")
+}
+sx_top_markers <- if (!is.null(sx_ms)) {
+  tapply(sx_ms$selected$gene, sx_ms$selected$owner, function(g) paste(g, collapse = ", "))
+} else NULL
+sx_dot_w <- if (!is.null(sx_ms)) max(9, 0.24 * nrow(sx_ms$selected) + 4) else 9
+sx_dot_h <- if (!is.null(sx_ms)) max(4.5, 0.36 * length(unique(sx_ms$long$group)) + 3.2) else 5
+```
+
+### Per-label summary
+
+```{r sx-summary-table}
+#| error: true
+if (!is.null(sx_d)) {
+  sx_summary <- sx_label_summary(sx_d$label, sx_d$sample, sx_d$cluster,
+                                 score = sx_d$assigned_score, top_markers = sx_top_markers,
+                                 min_sample_cells = sx_min_cells)
+  if (!is.null(sx_ms)) sx_summary$db_markers_detected <- as.integer(sx_ms$n_db[sx_summary$label])
+  names(sx_summary)[1] <- sx_What
+  scratch_table(sx_summary, caption = paste0(sx_prefix, " per-label summary (cells, samples, clusters, score, top markers)"))
+}
+```
+
+`n_samples_ge5pct`, `median_pct_per_sample` and `max_pct_per_sample` use only samples with at least the minimum cell count; `median_score` is the per-cell scType score for the label the cell's cluster received; `top_markers` are the database markers most specific to that label in this data.
+
+### Composition per sample
+
+```{r}
+#| label: fig-sctype-major-comp-bar
+#| fig-cap: "Composition of each sample: share of cells per label, samples ordered by hierarchical clustering of their composition."
+#| error: true
+#| warning: false
+#| message: false
+#| fig-width: !expr if (exists("sx_n_samples")) max(10, min(18, 6 + 0.1 * sx_n_samples)) else 9
+#| fig-height: !expr if (exists("sx_n_samples")) 6.5 else 6
+p <- if (!is.null(sx_d)) sx_try(sx_comp_bar(
+  sx_comp[sx_comp$sample %in% sx_big_samples, ], intersect(sx_sample_order, sx_big_samples),
+  legend_title = sx_What,
+  subtitle = sprintf("%s cells in %d samples (samples with < %d cells omitted); rare labels beyond 19 folded into Other",
+                     sx_int(sum(sx_d$sample %in% sx_big_samples)), length(sx_big_samples), sx_min_cells)),
+  what = "composition bars")
+if (!is.null(p)) p
+```
+
+```{r sx-comp-table}
+#| error: true
+if (!is.null(sx_d)) {
+  w_n <- tapply(sx_comp$n, list(sx_comp$sample, sx_comp$label), sum)
+  w_n[is.na(w_n)] <- 0
+  w_n <- w_n[sx_sample_order, sx_label_lv, drop = FALSE]
+  w_p <- round(100 * w_n / pmax(rowSums(w_n), 1), 2)
+  tab <- data.frame(sample = rownames(w_n),
+                    patient = as.character(sx_sample_patient[rownames(w_n)]),
+                    n_cells = as.integer(rowSums(w_n)), check.names = FALSE)
+  for (l in sx_label_lv) {
+    tab[[paste0(l, " n")]] <- as.integer(w_n[, l])
+    tab[[paste0(l, " %")]] <- w_p[, l]
+  }
+  scratch_table(tab, caption = paste0(sx_prefix, " per-sample composition (counts and percent)"))
+}
+```
+
+```{r}
+#| label: fig-sctype-major-comp-heatmap
+#| fig-cap: "Composition heatmap (% of each sample's cells), samples clustered by composition, with patient and sample-size sidebars."
+#| error: true
+#| warning: false
+#| message: false
+#| fig-width: !expr if (exists("sx_n_samples")) max(10, min(18, 6 + 0.1 * sx_n_samples)) else 9
+#| fig-height: !expr if (exists("sx_n_samples")) max(5, 0.32 * sx_n_labels + 3) else 6
+p <- if (!is.null(sx_d)) sx_try(sx_comp_heatmap(
+  sx_comp[sx_comp$sample %in% sx_big_samples, ], intersect(sx_sample_order, sx_big_samples),
+  sx_label_lv, sample_patient = sx_sample_patient), what = "composition heatmap")
+if (!is.null(p)) p
+```
+
+### How cleanly clusters map to labels
+
+Labels are assigned per cluster, so a cluster is one label by construction. The per-cell scType call (the best-scoring type for each cell on its own) shows how homogeneous each cluster really is: purity is the share of a cluster's cells whose own best call matches the cluster's label.
+
+```{r sx-cluster-compute}
+#| error: true
+sx_cl <- NULL
+if (!is.null(sx_d)) {
+  sx_cl <- tryCatch({
+    cl_lab <- tapply(sx_d$label, sx_d$cluster, function(x) x[1])
+    cl_n <- table(sx_d$cluster)
+    conf <- if (exists("sctype_results")) sx_cluster_confidence(sctype_results) else NULL
+    if (!is.null(conf)) {
+      conf$best_type <- sx_map_labels(conf$best_type)
+      conf$runner_up <- sx_map_labels(conf$runner_up)
+    }
+    pur <- if (all(!is.na(sx_d$call))) {
+      vapply(names(cl_lab), function(k) {
+        i <- sx_d$cluster == k
+        if (cl_lab[[k]] == "Unknown") NA_real_ else 100 * mean(sx_d$call[i] == cl_lab[[k]])
+      }, numeric(1))
+    } else rep(NA_real_, length(cl_lab))
+    top_s <- vapply(names(cl_lab), function(k) {
+      t <- sort(table(sx_d$sample[sx_d$cluster == k]), decreasing = TRUE)
+      c(names(t)[1], 100 * t[[1]] / sum(t))
+    }, character(2))
+    out <- data.frame(cluster = names(cl_lab), n_cells = as.integer(cl_n[names(cl_lab)]),
+                      label = as.character(cl_lab), purity_pct = round(pur, 1),
+                      n_samples = vapply(names(cl_lab), function(k) length(unique(sx_d$sample[sx_d$cluster == k])), integer(1)),
+                      top_sample = top_s[1, ], top_sample_pct = round(as.numeric(top_s[2, ]), 1),
+                      stringsAsFactors = FALSE)
+    if (!is.null(conf)) {
+      out <- merge(out, conf[, c("cluster", "best_type", "score_per_cell", "runner_up", "runner_up_per_cell")],
+                   by = "cluster", all.x = TRUE)
+      out$score_per_cell <- round(out$score_per_cell, 3)
+      out$runner_up_per_cell <- round(out$runner_up_per_cell, 3)
+    }
+    out$label <- factor(out$label, levels = sx_label_lv)
+    out <- out[order(out$label, -out$n_cells), , drop = FALSE]
+    out$label <- as.character(out$label)
+    out$cluster_lab <- sprintf("%s | %s", out$cluster, out$label)
+    out
+  }, error = function(e) { message("Cluster mapping skipped: ", conditionMessage(e)); NULL })
+}
+```
+
+```{r sx-cluster-finding}
+#| results: asis
+#| error: true
+if (!is.null(sx_cl)) {
+  lab <- sx_cl[sx_cl$label != "Unknown" & !is.na(sx_cl$purity_pct), , drop = FALSE]
+  txt <- character(0); ftype <- "note"
+  if (nrow(lab)) {
+    wmed <- stats::weighted.mean(lab$purity_pct, lab$n_cells)
+    low <- lab[lab$purity_pct < 50, , drop = FALSE]
+    txt <- c(txt, sprintf("Cell-weighted purity across %d labelled clusters is **%s%%** (per-cell best call agrees with the cluster label).",
+                          nrow(lab), sx_fmt(wmed)))
+    if (nrow(low)) {
+      txt <- c(txt, sprintf("**%d clusters (%s cells) have purity < 50%%**: %s. Their label is a plurality, not a consensus; consider a higher clustering resolution or treat them as mixed.",
+                            nrow(low), sx_int(sum(low$n_cells)),
+                            paste(utils::head(sprintf("%s (%s, %s%%)", low$cluster, low$label, sx_fmt(low$purity_pct, 0)), 10), collapse = "; ")))
+      ftype <- if (sum(low$n_cells) > 0.2 * sum(sx_cl$n_cells)) "warning" else "caution"
+    }
+  }
+  if ("score_per_cell" %in% names(sx_cl)) {
+    border <- sx_cl[!is.na(sx_cl$score_per_cell) & sx_cl$score_per_cell >= 0.25 & sx_cl$score_per_cell < 0.35, , drop = FALSE]
+    if (nrow(border)) txt <- c(txt, sprintf("%d clusters cleared the Unknown threshold (summed score >= ncells/4) by a narrow margin (score per cell 0.25-0.35): %s.",
+                                           nrow(border), paste(utils::head(sprintf("%s (%s)", border$cluster, border$label), 10), collapse = ", ")))
+  }
+  sd <- sx_cl[sx_cl$top_sample_pct >= 90 & sx_cl$n_samples > 0, , drop = FALSE]
+  if (nrow(sd) && sx_n_samples > 1) {
+    txt <- c(txt, sprintf("**%d clusters are >= 90%% from a single sample** (%s): likely sample-specific populations (often malignant cells, which are patient-specific) or batch effects.",
+                          nrow(sd), paste(utils::head(sprintf("%s: %s", sd$cluster, sd$label), 10), collapse = ", ")))
+  }
+  if (length(txt)) scratch_finding(txt, type = ftype, title = "Cluster-to-label mapping")
+}
+```
+
+```{r}
+#| label: fig-sctype-major-cluster-purity
+#| fig-cap: "Per-cell scType call within each cluster (% of the cluster's cells); black outline marks the label the cluster received."
+#| error: true
+#| warning: false
+#| message: false
+#| fig-width: !expr if (exists("sx_n_samples")) max(8, 0.45 * sx_n_labels + 5) else 9
+#| fig-height: !expr if (exists("sx_n_samples")) max(5, 0.2 * sx_n_clusters + 2.5) else 6
+p <- if (!is.null(sx_cl) && !all(is.na(sx_d$call))) sx_try({
+  tab <- as.data.frame(table(cluster = sx_d$cluster, call = sx_d$call), stringsAsFactors = FALSE)
+  tot <- tapply(tab$Freq, tab$cluster, sum)
+  tab$pct <- 100 * tab$Freq / tot[tab$cluster]
+  tab$cluster_lab <- factor(sx_cl$cluster_lab[match(tab$cluster, sx_cl$cluster)], levels = rev(sx_cl$cluster_lab))
+  call_lv <- c(intersect(sx_label_lv, unique(tab$call)), setdiff(sort(unique(tab$call)), sx_label_lv))
+  tab$call <- factor(tab$call, levels = call_lv)
+  tab$text <- sprintf("Cluster %s<br>per-cell call %s: %s%% (%s cells)", tab$cluster_lab, tab$call, sx_fmt(tab$pct), sx_int(tab$Freq))
+  own <- tab[as.character(tab$call) == sx_cl$label[match(tab$cluster, sx_cl$cluster)], , drop = FALSE]
+  ggplot2::ggplot(tab, ggplot2::aes(x = call, y = cluster_lab, fill = pct, text = text)) +
+    ggplot2::geom_tile(colour = "white", linewidth = 0.2) +
+    ggplot2::geom_tile(data = own, colour = "black", fill = NA, linewidth = 0.5) +
+    ggplot2::scale_fill_gradientn(colours = c("#f7fbff", "#9ecae1", "#3182bd", "#08306b"),
+                                  limits = c(0, 100), name = "% of cluster") +
+    ggplot2::labs(x = "Per-cell best scType type", y = "Cluster | assigned label",
+                  subtitle = sprintf("%s cells, %d clusters", sx_int(nrow(sx_d)), sx_n_clusters)) +
+    theme_scratch() +
+    ggplot2::theme(panel.grid = ggplot2::element_blank(),
+                   axis.text.x = ggplot2::element_text(angle = 45, hjust = 1),
+                   axis.text.y = ggplot2::element_text(size = if (sx_n_clusters > 40) 7 else 9))
+}, what = "cluster purity heatmap")
+# Kept static: a plotly geom_tile heatmap converts but then fails to serialise
+# in the annotation image ("values must be length N"), losing the figure.
+# Interactivity is switched off for this one plot and restored at the top of
+# the next chunk.
+sx_prev_interactive <- getOption("scratch.interactive", TRUE)
+options(scratch.interactive = FALSE)
+if (!is.null(p)) p
+```
+
+```{r}
+#| label: fig-sctype-major-cluster-confidence
+#| fig-cap: "Cluster confidence: summed scType score of the best type divided by cluster size. Clusters left of the dashed line (0.25 = ncells/4) are set to Unknown."
+#| error: true
+#| warning: false
+#| message: false
+#| fig-width: !expr if (exists("sx_n_samples")) 9 else 9
+#| fig-height: !expr if (exists("sx_n_samples")) max(5, 0.2 * sx_n_clusters + 2.5) else 6
+if (exists("sx_prev_interactive")) options(scratch.interactive = sx_prev_interactive)
+p <- if (!is.null(sx_cl) && "score_per_cell" %in% names(sx_cl)) sx_try({
+  d <- sx_cl[!is.na(sx_cl$score_per_cell), , drop = FALSE]
+  d$cluster_lab <- factor(d$cluster_lab, levels = rev(sx_cl$cluster_lab))
+  d$label <- factor(d$label, levels = sx_label_lv)
+  d$text <- sprintf("Cluster %s (%s cells)<br>best: %s, %s per cell<br>runner-up: %s, %s per cell",
+                    d$cluster, sx_int(d$n_cells), d$best_type, sx_fmt(d$score_per_cell, 2),
+                    d$runner_up, sx_fmt(d$runner_up_per_cell, 2))
+  ggplot2::ggplot(d, ggplot2::aes(x = score_per_cell, y = cluster_lab, fill = label, text = text)) +
+    ggplot2::geom_col(width = 0.8) +
+    ggplot2::geom_point(ggplot2::aes(x = runner_up_per_cell), shape = 124, size = 3, colour = "grey20", show.legend = FALSE) +
+    ggplot2::geom_vline(xintercept = 0.25, linetype = "dashed", colour = "#b32020") +
+    ggplot2::scale_fill_manual(values = sx_fill_values(levels(droplevels(d$label))), name = "Assigned") +
+    ggplot2::labs(x = "Best-type score per cell (bar); runner-up (tick)", y = NULL) +
+    theme_scratch(grid = "x") +
+    ggplot2::theme(axis.text.y = ggplot2::element_text(size = if (sx_n_clusters > 40) 7 else 9))
+}, what = "cluster confidence bars")
+if (!is.null(p)) p
+```
+
+```{r sx-cluster-table}
+#| error: true
+if (!is.null(sx_cl)) {
+  scratch_table(sx_cl[, setdiff(names(sx_cl), "cluster_lab")],
+                caption = paste0(sx_prefix, " per-cluster label, purity, confidence and sample share"))
+}
+```
+
+### scType score and confidence per label
+
+```{r}
+#| label: fig-sctype-major-score-violin
+#| fig-cap: "Per-cell scType score for the assigned label (left) and margin of the best type over the runner-up (right), on a stratified downsample."
+#| error: true
+#| warning: false
+#| message: false
+#| fig-width: !expr if (exists("sx_n_samples")) 12 else 9
+#| fig-height: !expr if (exists("sx_n_samples")) max(4.5, 0.38 * sx_n_labels + 2) else 6
+p <- if (!is.null(sx_d) && !all(is.na(sx_d$margin))) sx_try({
+  ds <- sx_downsample(sx_d$label, n_max = 30000L, per_group = 2000L)
+  d <- sx_d[ds, , drop = FALSE]
+  long <- rbind(
+    data.frame(label = d$label, value = d$assigned_score, metric = "Score for assigned label"),
+    data.frame(label = d$label, value = d$margin, metric = "Margin: best minus runner-up type"))
+  long <- long[is.finite(long$value), , drop = FALSE]
+  sx_score_violin(long, sx_label_lv) +
+    ggplot2::labs(subtitle = sprintf("%s of %s cells shown (<= 2,000 per label)", sx_int(length(ds)), sx_int(nrow(sx_d))))
+}, what = "score violins")
+if (!is.null(p)) p
+```
+
+```{r sx-score-table}
+#| error: true
+if (!is.null(sx_d) && !all(is.na(sx_d$margin))) {
+  q <- function(x, p) if (any(is.finite(x))) round(as.numeric(stats::quantile(x, p, na.rm = TRUE)), 3) else NA_real_
+  tab <- do.call(rbind, lapply(sx_label_lv, function(l) {
+    i <- sx_d$label == l
+    data.frame(label = l, n_cells = sum(i),
+               score_median = q(sx_d$assigned_score[i], .5),
+               score_q25 = q(sx_d$assigned_score[i], .25), score_q75 = q(sx_d$assigned_score[i], .75),
+               margin_median = q(sx_d$margin[i], .5),
+               pct_cells_call_agrees = if (l == "Unknown") NA_real_ else round(100 * mean(sx_d$call[i] == l), 1),
+               most_common_cell_call = names(sort(table(sx_d$call[i]), decreasing = TRUE))[1],
+               stringsAsFactors = FALSE)
+  }))
+  names(tab)[1] <- sx_What
+  scratch_table(tab, caption = paste0(sx_prefix, " scType score and margin per label (median, IQR)"))
+}
+```
+
+### Unknown cells
+
+```{r sx-unknown-finding}
+#| results: asis
+#| error: true
+if (!is.null(sx_d)) {
+  unk <- sx_d$label == "Unknown"
+  pct <- 100 * mean(unk)
+  per_s <- tapply(unk, sx_d$sample, mean) * 100
+  n_s <- table(sx_d$sample)
+  per_s <- per_s[names(n_s)[n_s >= sx_min_cells]]
+  hi <- sort(per_s[per_s > 50], decreasing = TRUE)
+  unk_cl <- unique(sx_d$cluster[unk])
+  ftype <- if (pct >= 25 || length(hi) > 0.2 * max(1, length(per_s))) "warning" else if (pct >= 10 || length(hi)) "caution" else "note"
+  txt <- c(sprintf("**%s%% of cells (%s) are Unknown**, from %d cluster%s%s.", sx_fmt(pct), sx_int(sum(unk)),
+                   length(unk_cl), if (length(unk_cl) == 1) "" else "s",
+                   if (length(unk_cl)) paste0(" (", paste(utils::head(sort(unk_cl), 15), collapse = ", "), ")") else ""),
+           if (length(per_s)) sprintf("Per sample the Unknown share ranges %s-%s%% (median %s%%).",
+                                      sx_fmt(min(per_s)), sx_fmt(max(per_s)), sx_fmt(stats::median(per_s))))
+  if (length(hi)) txt <- c(txt, sprintf("**%d samples are more than half Unknown**: %s. Their cells did not score clearly for any %s in the database; check them for low quality, an unexpected tissue, or a population the database lacks.",
+                                        length(hi), paste(utils::head(sprintf("%s (%s%%)", names(hi), sx_fmt(hi, 0)), 12), collapse = ", "), sx_what))
+  if (ftype == "warning") txt <- c(txt, "Unknown is high enough to bias every composition number above; they are shares of the labelled cells plus Unknown, not of true populations.")
+  scratch_finding(txt, type = ftype, title = "Unknown assignments")
+}
+```
+
+```{r}
+#| label: fig-sctype-major-unknown-bar
+#| fig-cap: "Share of each sample's cells labelled Unknown, samples sorted; dashed line is the overall share."
+#| error: true
+#| warning: false
+#| message: false
+#| fig-width: !expr if (exists("sx_n_samples")) max(9, min(16, 5 + 0.09 * sx_n_samples)) else 9
+#| fig-height: !expr if (exists("sx_n_samples")) 4.8 else 6
+p <- if (!is.null(sx_d) && any(sx_d$label == "Unknown")) sx_try({
+  n_s <- table(sx_d$sample)
+  per <- data.frame(sample = names(n_s), n = as.integer(n_s),
+                    unk = as.integer(tapply(sx_d$label == "Unknown", sx_d$sample, sum)[names(n_s)]))
+  per <- per[per$n >= sx_min_cells, , drop = FALSE]
+  per$pct <- 100 * per$unk / per$n
+  per$sample <- factor(per$sample, levels = per$sample[order(per$pct)])
+  per$text <- sprintf("%s<br>%s of %s cells Unknown (%s%%)", per$sample, sx_int(per$unk), sx_int(per$n), sx_fmt(per$pct))
+  g <- ggplot2::ggplot(per, ggplot2::aes(x = sample, y = pct, text = text)) +
+    ggplot2::geom_col(fill = "#969696", width = 0.85) +
+    ggplot2::geom_hline(yintercept = 100 * mean(sx_d$label == "Unknown"), linetype = "dashed", colour = "#b32020") +
+    ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(0, 0.05)), labels = function(x) paste0(x, "%")) +
+    ggplot2::labs(x = sprintf("Sample (n = %d)", nrow(per)), y = "Unknown (% of sample)") +
+    theme_scratch() +
+    ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5, size = if (nrow(per) > 30) 6 else 9))
+  if (nrow(per) > 60) g <- g + ggplot2::theme(axis.text.x = ggplot2::element_blank(), axis.ticks.x = ggplot2::element_blank())
+  g
+}, what = "Unknown bars")
+if (!is.null(p)) p
+```
+
+```{r sx-unknown-table}
+#| error: true
+if (!is.null(sx_d)) {
+  n_s <- table(sx_d$sample)
+  u <- tapply(sx_d$label == "Unknown", sx_d$sample, sum)[names(n_s)]
+  tab <- data.frame(sample = names(n_s), patient = as.character(sx_sample_patient[names(n_s)]),
+                    n_cells = as.integer(n_s), n_unknown = as.integer(u),
+                    pct_unknown = round(100 * as.numeric(u) / as.integer(n_s), 2))
+  tab <- tab[order(-tab$pct_unknown), , drop = FALSE]
+  scratch_table(tab, caption = paste0(sx_prefix, " Unknown share per sample"))
+}
+```
+
+### Marker expression per label
+
+```{r}
+#| label: fig-sctype-major-marker-dot
+#| fig-cap: "Database markers of each assigned label: dot size = % of cells expressing, colour = mean expression scaled across labels; top 5 most label-specific markers per label, computed on a stratified downsample."
+#| error: true
+#| warning: false
+#| message: false
+#| fig-width: !expr if (exists("sx_dot_w")) sx_dot_w else 9
+#| fig-height: !expr if (exists("sx_dot_h")) sx_dot_h else 6
+p <- if (!is.null(sx_ms)) sx_try(
+  sx_marker_dot(sx_ms, sx_label_lv, sx_label_lv) +
+    ggplot2::labs(subtitle = sprintf("%s of %s cells (<= 1,500 per label)", sx_int(sx_ms$n_cells), sx_int(nrow(sx_d)))),
+  what = "marker dot plot")
+if (!is.null(p)) p
+```
+
+```{r sx-marker-finding}
+#| results: asis
+#| error: true
+if (!is.null(sx_ms)) {
+  best <- do.call(rbind, lapply(split(sx_ms$selected, sx_ms$selected$owner), function(d) d[which.max(d$spec), ]))
+  weak <- best[best$spec < 10, , drop = FALSE]
+  strong <- best[order(-best$spec), , drop = FALSE]
+  txt <- sprintf("Most specific marker per label: %s.",
+                 paste(utils::head(sprintf("%s *%s* (%+.0f pts)", strong$owner, strong$gene, strong$spec), 12), collapse = "; "))
+  ftype <- "note"
+  if (nrow(weak)) {
+    txt <- c(txt, sprintf("**%d labels have no marker expressed at least 10 percentage points more often than in any other label** (%s): their assignment rests on small, diffuse score differences and is the least trustworthy.",
+                          nrow(weak), paste(weak$owner, collapse = ", ")))
+    ftype <- "caution"
+  }
+  scratch_finding(txt, type = ftype, title = "Marker support")
+}
+```
+
+```{r sx-marker-table}
+#| error: true
+if (!is.null(sx_ms)) {
+  tab <- sx_ms$selected
+  names(tab) <- c("label", "gene", "specificity_pct_points", "pct_expressing_in_label")
+  tab$specificity_pct_points <- round(tab$specificity_pct_points, 1)
+  tab$pct_expressing_in_label <- round(tab$pct_expressing_in_label, 1)
+  scratch_table(tab, caption = paste0(sx_prefix, " top markers per label (specificity in data)"))
+}
+```
 
 ## Saving Seurat object
 
