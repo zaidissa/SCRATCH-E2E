@@ -33,6 +33,7 @@ workflow CNV {
         ch_bam            // tuple(sample_id, bam, bai); empty when there is none
         run_numbat        // val boolean: params.run_numbat AND a BAM actually exists
         ch_page_config
+        ch_bpcells_store  // on-disk counts folder, or the NO_FILE_bpcells placeholder
 
     main:
         ch_infercnv = Channel.empty()
@@ -55,6 +56,7 @@ workflow CNV {
 
         if (!asBool(params.skip_infercnv)) {
             INFERCNV(ch_seurat_object,
+                     ch_bpcells_store,
                      Channel.fromPath(params.notebook_infercnv, checkIfExists: true),
                      ch_page_config)
             ch_infercnv      = INFERCNV.out.results
@@ -71,7 +73,7 @@ workflow CNV {
         // BAMs" — an error about mismatched sample names when the real situation
         // is that there are no BAMs at all.
         if (run_numbat) {
-            NUMBAT(ch_seurat_object, ch_bam)
+            NUMBAT(ch_seurat_object, ch_bam, ch_bpcells_store)
             ch_numbat = NUMBAT.out.calls
 
             // Stage the per-sample DIRECTORY, not the segment files themselves.
@@ -94,6 +96,7 @@ workflow CNV {
 
         if (!asBool(params.skip_copykat)) {
             COPYKAT_PROCESS(ch_seurat_object,
+                            ch_bpcells_store,
                             Channel.fromPath(params.notebook_copykat, checkIfExists: true),
                             ch_page_config)
             ch_copykat = COPYKAT_PROCESS.out.results

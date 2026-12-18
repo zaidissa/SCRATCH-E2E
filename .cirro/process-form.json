@@ -156,6 +156,12 @@
                         "description": "s3:// path, for --from batchcorrect / trajectory / cellcomm / tme. Written by stratify as *_nonmalignant_object.RDS",
                         "default": ""
                     },
+                    "input_bpcells_store": {
+                        "type": "string",
+                        "title": "On-disk counts folder (large cohorts only)",
+                        "description": "s3:// path to the bpcells_counts folder from the SAME run as the object above: <outdir>/<project>/qc/data/bpcells_counts. Needed only when that run's cohort was too large to hold counts in memory (its clustering report says so). Leave blank otherwise.",
+                        "default": ""
+                    },
                     "input_bam_path": {
                         "type": "string",
                         "title": "Aligned BAM glob (optional)",

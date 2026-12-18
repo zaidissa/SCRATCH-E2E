@@ -669,7 +669,12 @@ file.create('figures/annotation/.empty')
 ```{r loading_rds}
 
 # Reading seurat object
-seurat_object <- readRDS(file = seurat_object)
+# Copied into the task dir by the process script: R here resets PATH from
+# Renviron.site, so Sys.which() cannot see the pipeline bin/ folder.
+.scratch_helper <- if (file.exists("scratch_bpcells.R")) "scratch_bpcells.R" else Sys.which("scratch_bpcells.R")
+if (!nzchar(.scratch_helper)) stop("bin/scratch_bpcells.R is not on PATH; it opens objects whose counts are on disk (BPCells).")
+source(.scratch_helper)
+seurat_object <- scratch_read_object(seurat_object)
 
 # Setting random seed
 random_seed <- 2203
@@ -742,6 +747,11 @@ seurat_scaled <- GetAssayData(
   seurat_object,
   layer = "scale.data"
 )
+
+# scType scores a plain matrix. A large cohort's scale.data is a lazy BPCells
+# matrix; realise it here (variable features only -- the same dense matrix an
+# in-memory object already stores in this slot).
+if (methods::is(seurat_scaled, "IterableMatrix")) seurat_scaled <- as.matrix(seurat_scaled)
 
 # Calculating scType score
 sctype_calculation <- sctype_score(

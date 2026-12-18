@@ -321,10 +321,13 @@ workflow {
         }
         // Also becomes the base object the integration layer annotates.
         ch_seurat = Channel.value(file(entry_object, checkIfExists: true))
-        // Entering at/after cluster: no BPCells store travels with a plain RDS.
-        // The notebooks fall back to the object's own layers when the staged
-        // store is the placeholder.
-        ch_bpcells_store = Channel.value(file("${projectDir}/assets/NO_FILE_bpcells"))
+        // Entering at/after cluster. An object small enough to hold its counts
+        // in memory needs no store and gets the placeholder. A large cohort's
+        // object keeps its counts on disk (BPCells): pass that folder with
+        // --input_bpcells_store (published at <outdir>/<project>/qc/data/bpcells_counts).
+        ch_bpcells_store = Channel.value(params.input_bpcells_store
+            ? file(params.input_bpcells_store, checkIfExists: true)
+            : file("${projectDir}/assets/NO_FILE_bpcells"))
     }
 
     // ---- Artefacts feeding the per-stage smart reports ---------------------
@@ -367,7 +370,9 @@ workflow {
             error "Stage 'qc' requires --input_exp_table <PATH/TO/metadata.csv>."
         QC(ch_gex, Channel.fromPath(params.input_exp_table, checkIfExists: true), ch_page_config)
         ch_seurat = QC.out.seurat_rds
-        ch_bpcells_store = QC.out.bpcells_store
+        // first(): a VALUE channel, so every stage that stages the store (cluster,
+        // annotation, CNV) can read it, including per-population scType states.
+        ch_bpcells_store = QC.out.bpcells_store.first()
         rep_qc = QC.out.qc_metrics.mix(QC.out.seurat_rds)
     }
 
@@ -390,7 +395,8 @@ workflow {
             Channel.fromPath(params.input_cell_mask),
             Channel.fromPath(params.annot_db, checkIfExists: true),
             Channel.fromPath(params.input_reference_object),
-            ch_page_config
+            ch_page_config,
+            ch_bpcells_store
         )
         ch_annotated = ANNOTATION.out.seurat_rds
         ch_seurat    = ANNOTATION.out.seurat_rds
@@ -457,7 +463,7 @@ workflow {
     }
 
     if (run['cnv']) {
-        CNV(ch_annotated, ch_numbat_bam, (asBool(params.run_numbat) && numbat_has_bam), ch_page_config)
+        CNV(ch_annotated, ch_numbat_bam, (asBool(params.run_numbat) && numbat_has_bam), ch_page_config, ch_bpcells_store)
         ch_cnv_infercnv = CNV.out.infercnv
         // Per-cell calls for the split; the raw caller directories stay behind.
         ch_cnv_evidence = CNV.out.infercnv_meta

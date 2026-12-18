@@ -7,6 +7,9 @@ process INFERCNV {
 
     input:
         path(seurat_object)
+        // On-disk counts (BPCells), staged where scratch_read_object() looks first.
+        // The NO_FILE_bpcells placeholder when the object holds its counts in memory.
+        path(bpcells_store, stageAs: 'data/bpcells_counts')
         // path(reference_table)
         path(notebook)
         path(config)
@@ -34,6 +37,7 @@ process INFERCNV {
         def param_file = task.ext.args ? "-P seurat_object:${seurat_object}  -P ${task.ext.args}" : ""
         // def param_file = task.ext.args ? "-P seurat_object:${seurat_object} -P reference_table:${reference_table} -P ${task.ext.args}" : ""
         """
+        cp "\$(command -v scratch_bpcells.R)" ./scratch_bpcells.R
         quarto render ${notebook} ${param_file}
         """
     stub:

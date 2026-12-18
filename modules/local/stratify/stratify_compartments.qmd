@@ -156,6 +156,9 @@ that matches nothing silently shrinks it.
 
 ```{r load}
 stopifnot(!is.null(params$seurat_object))
+# Plain readRDS, not scratch_read_object(): this step reads metadata and
+# reductions and subsets cells, none of which opens on-disk (BPCells) counts,
+# so the counts folder is not staged here. The next stage re-points it.
 obj <- readRDS(params$seurat_object)
 cat("Input object:", ncol(obj), "cells x", nrow(obj), "features\n")
 

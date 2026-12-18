@@ -20,6 +20,7 @@ workflow NUMBAT {
     take:
         ch_annotated_object
         ch_bam               // tuple(sample_id, possorted_genome_bam.bam, .bam.bai)
+        ch_bpcells_store     // on-disk counts folder, or the NO_FILE_bpcells placeholder
 
     main:
 
@@ -133,7 +134,7 @@ workflow NUMBAT {
             ch_helpers = Channel.value(
                 file("${projectDir}/assets/viz/scratch_report.R", checkIfExists: true))
 
-            NUMBAT_PREP(ch_annotated_object.first(), ch_helpers)
+            NUMBAT_PREP(ch_annotated_object.first(), ch_helpers, ch_bpcells_store)
 
             // ---------------------------------------------------------------
             // GROUPING. Numbat runs per INDIVIDUAL, over all of that

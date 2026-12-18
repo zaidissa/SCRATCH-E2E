@@ -39,6 +39,7 @@ BLANK_MEANS_UNSET = [
     "input_seurat_object",
     "input_tumor_object",
     "input_nonmalignant_object",
+    "input_bpcells_store",
     "input_reference_object",
     "input_bam_path",
     "input_vdj_contigs",

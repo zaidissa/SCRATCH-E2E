@@ -35,6 +35,7 @@ workflow ANNOTATION {
         ch_database
         ch_reference_object
         ch_page_config
+        ch_bpcells_store    // on-disk counts folder, or the NO_FILE_bpcells placeholder
 
     main:
 
@@ -58,7 +59,9 @@ workflow ANNOTATION {
             ch_working = ch_seurat_object
         }
 
-        SCEASY_CONVERTER_ONE(ch_working)
+        // The .h5ad exists only to feed CellTypist, so it is built only when
+        // CellTypist runs. Converting unconditionally cost a task per run and,
+        // on a cohort too large for an in-memory matrix, failed the stage.
 
         // Track the best available annotated object as stages succeed.
         ch_annotated = ch_working
@@ -67,6 +70,7 @@ workflow ANNOTATION {
         ch_celltypist_obs = Channel.empty()
 
         if (!asBool(params.skip_celltypist)) {
+            SCEASY_CONVERTER_ONE(ch_working)
             CELLTYPIST_ANNOTATION(ch_notebook_celltypist, SCEASY_CONVERTER_ONE.out.project_rds, ch_page_config)
             ch_celltypist_obs = CELLTYPIST_ANNOTATION.out.csv_file
         }
@@ -74,7 +78,7 @@ workflow ANNOTATION {
         // scType's marker database is human-only in this build.
         if (params.organism_capitalised == 'Human' && !asBool(params.skip_sctype)) {
 
-            SCYTPE_MAJOR_ANNOTATION(ch_notebook_sctype_mj, ch_working, ch_database, ch_page_config)
+            SCYTPE_MAJOR_ANNOTATION(ch_notebook_sctype_mj, ch_working, ch_bpcells_store, ch_database, ch_page_config)
             ch_major_object = SCYTPE_MAJOR_ANNOTATION.out.seurat_rds
 
             // Populations that get a second, state-level annotation pass.
@@ -113,11 +117,12 @@ workflow ANNOTATION {
                 }
                 .map    { it[0].trim() }
 
-            SCYTPE_STATE_ANNOTATION(ch_notebook_sctype_st, ch_major_object, ch_database, ch_major_list, ch_page_config)
+            SCYTPE_STATE_ANNOTATION(ch_notebook_sctype_st, ch_major_object, ch_bpcells_store, ch_database, ch_major_list, ch_page_config)
 
             SCYTPE_AGGREGATE_ANNOTATION(
                 ch_notebook_sctype_ag,
                 ch_major_object,
+                ch_bpcells_store,
                 SCYTPE_STATE_ANNOTATION.out.annotation.collect(),
                 ch_page_config
             )
@@ -129,7 +134,7 @@ workflow ANNOTATION {
         // Azimuth requires a reference object.
         def has_reference = params.input_reference_object && !params.input_reference_object.toString().contains('NO_FILE')
         if (has_reference && !asBool(params.skip_azimuth)) {
-            AZIMUTH_ANNOTATION(ch_notebook_azimuth, ch_working, ch_reference_object, ch_page_config)
+            AZIMUTH_ANNOTATION(ch_notebook_azimuth, ch_working, ch_bpcells_store, ch_reference_object, ch_page_config)
             ch_azimuth_rds = AZIMUTH_ANNOTATION.out.seurat_rds
         }
 

@@ -51,6 +51,9 @@ process NUMBAT_PREP {
     input:
         path seurat_object
         path helpers
+        // On-disk counts (BPCells), staged where scratch_read_object() looks first.
+        // The NO_FILE_bpcells placeholder when the object holds its counts in memory.
+        path(bpcells_store, stageAs: 'data/bpcells_counts')
 
     output:
         path "numbat_input/*_counts.rds",        emit: counts
@@ -67,6 +70,7 @@ process NUMBAT_PREP {
 
     script:
         """
+        cp "\$(command -v scratch_bpcells.R)" ./scratch_bpcells.R
         set -euo pipefail
         mkdir -p numbat_input
         numbat_prep.R ${seurat_object} \\

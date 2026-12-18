@@ -6,6 +6,9 @@ process COPYKAT_PROCESS {
 
     input:
         path seurat_rds
+        // On-disk counts (BPCells), staged where scratch_read_object() looks first.
+        // The NO_FILE_bpcells placeholder when the object holds its counts in memory.
+        path(bpcells_store, stageAs: 'data/bpcells_counts')
         path notebook_copykat
         path page_config
 
@@ -24,6 +27,7 @@ process COPYKAT_PROCESS {
     script:
         def param_file = task.ext.args ? "-P ${task.ext.args}" : ""
         """
+        cp "\$(command -v scratch_bpcells.R)" ./scratch_bpcells.R
         cp $seurat_rds input_seurat.rds
         cp $notebook_copykat notebook_copykat.qmd
         quarto render notebook_copykat.qmd --execute --quiet ${param_file}
@@ -41,12 +45,14 @@ process COPYKAT_PROCESS {
 workflow COPYKAT {
     take:
         seurat_rds
+        bpcells_store
         notebook_copykat
         page_config
 
     main:
         COPYKAT_PROCESS(
             seurat_rds,
+            bpcells_store,
             notebook_copykat,
             page_config
         )

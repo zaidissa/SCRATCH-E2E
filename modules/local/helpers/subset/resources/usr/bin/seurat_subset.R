@@ -31,6 +31,8 @@ if (length(opt) == 3) {
 
 #
 
+# Plain readRDS: subsetting cells never opens on-disk (BPCells) counts, so the
+# counts folder is not staged here. The next stage re-points it.
 seurat_object <- readRDS(file = opt$file)
 metadata <- readr::read_csv(opt$metadata)
 

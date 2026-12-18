@@ -8,6 +8,9 @@ process SCYTPE_AGGREGATE_ANNOTATION {
     input:
         path(notebook_aggregate)
         path(seurat_object)
+        // On-disk counts (BPCells), staged where scratch_read_object() looks first.
+        // The NO_FILE_bpcells placeholder when the object holds its counts in memory.
+        path(bpcells_store, stageAs: 'data/bpcells_counts')
         path(cell_annotation_files)
         path(config)
 
@@ -23,6 +26,7 @@ process SCYTPE_AGGREGATE_ANNOTATION {
     script:
         def param_file = task.ext.args ? "-P seurat_object:${seurat_object} -P cell_annotation_files:'${cell_annotation_files.join(';')}' -P ${task.ext.args}" : ""
         """
+        cp "\$(command -v scratch_bpcells.R)" ./scratch_bpcells.R
         quarto render ${notebook_aggregate} ${param_file}
         """
     stub:

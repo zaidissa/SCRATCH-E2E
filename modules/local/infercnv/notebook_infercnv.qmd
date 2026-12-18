@@ -144,7 +144,12 @@ for(sub_directory in c('data', 'figures')) {
 
 ```{r loading seurat object}
 # Reading seurat object
-seurat_object <- readRDS(file = seurat_object)
+# Copied into the task dir by the process script: R here resets PATH from
+# Renviron.site, so Sys.which() cannot see the pipeline bin/ folder.
+.scratch_helper <- if (file.exists("scratch_bpcells.R")) "scratch_bpcells.R" else Sys.which("scratch_bpcells.R")
+if (!nzchar(.scratch_helper)) stop("bin/scratch_bpcells.R is not on PATH; it opens objects whose counts are on disk (BPCells).")
+source(.scratch_helper)
+seurat_object <- scratch_read_object(seurat_object)
 # seurat_object <- readRDS(file = 'Documents/SCRATCH-Annotation-dev/data-Final/SCRATCH_ANNOTATION:AZIMUTH_ANNOTATION/data/project_Azimuth_annotation_object.RDS')
 # seurat_object <- readRDS(file = 'Documents/SCRATCH-Annotation-dev/data-Final/SCRATCH_ANNOTATION:SCYTPE_AGGREGATE_ANNOTATION/data/project_sctype_agg_annotation_object.RDS')
 
@@ -344,6 +349,18 @@ seurat_counts <- GetAssayData(
   seurat_object,
   layer = "counts"
   )
+
+# Large cohorts keep counts on disk (BPCells). inferCNV needs an in-memory
+# matrix, so realise the cells it was given. Past dgCMatrix's 2^31-1 non-zero
+# limit that is impossible -- and inferCNV itself densifies far earlier -- so
+# say how to cap the input instead of failing inside as().
+if (methods::is(seurat_counts, "IterableMatrix")) {
+  seurat_counts <- tryCatch(methods::as(seurat_counts, "dgCMatrix"), error = function(e)
+    stop(sprintf(paste("inferCNV needs its %s cells in memory and they do not fit (%s).",
+                       "Set --cnv_infercnv_max_cells_per_group to sample a fixed number of",
+                       "cells per annotation group."),
+                 format(ncol(seurat_counts), big.mark = ","), conditionMessage(e)), call. = FALSE))
+}
 
 ```
 

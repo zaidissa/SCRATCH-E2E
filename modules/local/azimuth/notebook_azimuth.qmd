@@ -119,7 +119,12 @@ for(sub_directory in c('data', 'figures')) {
 ```{r LoadingDta}
 
 # Reading seurat object
-seurat_object <- readRDS(file = seurat_object)
+# Copied into the task dir by the process script: R here resets PATH from
+# Renviron.site, so Sys.which() cannot see the pipeline bin/ folder.
+.scratch_helper <- if (file.exists("scratch_bpcells.R")) "scratch_bpcells.R" else Sys.which("scratch_bpcells.R")
+if (!nzchar(.scratch_helper)) stop("bin/scratch_bpcells.R is not on PATH; it opens objects whose counts are on disk (BPCells).")
+source(.scratch_helper)
+seurat_object <- scratch_read_object(seurat_object)
 
 # Reading reference object
 reference_object <- readRDS(file = reference_object)

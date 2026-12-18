@@ -179,7 +179,12 @@ match_labels <- if (exists("scratch_match_labels")) {
                                 tolower(trimws(as.character(requested)))
 }
 
-obj  <- readRDS(obj_path)
+# Copied into the task dir by the process script: R here resets PATH from
+# Renviron.site, so Sys.which() cannot see the pipeline bin/ folder.
+.scratch_helper <- if (file.exists("scratch_bpcells.R")) "scratch_bpcells.R" else Sys.which("scratch_bpcells.R")
+if (!nzchar(.scratch_helper)) stop("bin/scratch_bpcells.R is not on PATH; it opens objects whose counts are on disk (BPCells).")
+source(.scratch_helper)
+obj  <- scratch_read_object(obj_path)
 meta <- obj@meta.data
 
 pick_col <- function(candidates, what) {
@@ -316,6 +321,10 @@ for (g in groups) {
   }
 
   mat <- counts[, sub$cell_id, drop = FALSE]
+  # An on-disk (BPCells) layer subsets lazily, and saving the lazy matrix would
+  # save a pointer into THIS task's staged folder, which NUMBAT_RUN never sees.
+  # One individual's cells are far below the in-memory limit, so realise them.
+  if (methods::is(mat, "IterableMatrix")) mat <- methods::as(mat, "dgCMatrix")
   colnames(mat) <- sub$cell
 
   # ----- cells for the individual's own expression reference --------------

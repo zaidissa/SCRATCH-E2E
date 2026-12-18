@@ -8,6 +8,9 @@ process SCYTPE_STATE_ANNOTATION {
     input:
         path(notebook)
         path(seurat_object)
+        // On-disk counts (BPCells), staged where scratch_read_object() looks first.
+        // The NO_FILE_bpcells placeholder when the object holds its counts in memory.
+        path(bpcells_store, stageAs: 'data/bpcells_counts')
         path(cell_annotation)
         each(cell_population)
         path(config)
@@ -33,6 +36,7 @@ process SCYTPE_STATE_ANNOTATION {
         def param_file = task.ext.args ? "-P seurat_object:${seurat_object} -P input_cell_markers_db:${cell_annotation} -P input_parent_level:'${cell_population}' -P ${task.ext.args}" : ""
         def notebook_cell_type = "notebook_${cell_population}"
         """
+        cp "\$(command -v scratch_bpcells.R)" ./scratch_bpcells.R
         mv ${notebook} ${notebook_cell_type}.qmd
         quarto render ${notebook_cell_type}.qmd ${param_file}
         """

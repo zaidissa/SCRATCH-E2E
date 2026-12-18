@@ -525,7 +525,12 @@ for(sub_directory in c('data', 'figures')) {
 ```{r}
 
 # Reading seurat object
-seurat_object <- readRDS(file = seurat_object)
+# Copied into the task dir by the process script: R here resets PATH from
+# Renviron.site, so Sys.which() cannot see the pipeline bin/ folder.
+.scratch_helper <- if (file.exists("scratch_bpcells.R")) "scratch_bpcells.R" else Sys.which("scratch_bpcells.R")
+if (!nzchar(.scratch_helper)) stop("bin/scratch_bpcells.R is not on PATH; it opens objects whose counts are on disk (BPCells).")
+source(.scratch_helper)
+seurat_object <- scratch_read_object(seurat_object)
 # seurat_object = project_major_annotation_object
 # Setting random seed
 random_seed <- 2203
@@ -759,15 +764,14 @@ The @fig-sctype-final and @fig-sctype-final-major display the final annotation a
 #   return.seurat = FALSE,
 #   group.by = "scytpe_subset")
 # Aggregate data by annotations (Seurat 5 syntax)
-cell_average <- AverageExpression(
+# scratch_average_expression() (bin/scratch_bpcells.R) is AverageExpression()
+# for an in-memory object, and the same per-group mean computed with BPCells when
+# the cohort keeps its layers on disk -- Seurat's own function errors on those.
+cell_average <- scratch_average_expression(
   seurat_object,
-  assay        = 'RNA',
-  layer        = 'scale.data',    # use `layer`
-  return.seurat = FALSE,
-  group.by     = "scytpe_subset")
-
-
-cell_average <- cell_average$RNA
+  group.by = "scytpe_subset",
+  layer    = "scale.data",
+  assay    = "RNA")
 
 # Compute distance matrix on aggregated data
 cell_dist_matrix <- as.matrix(cell_average)
