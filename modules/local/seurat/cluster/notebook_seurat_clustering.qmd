@@ -522,15 +522,51 @@ cluster-wise downsample small enough to densify safely, not a straight `eval: tr
 #| fig-height: 10
 #| fig-align: center
 
-SCP::CellDimPlot(
-  srt = seurat_object, 
-  group.by = "orig.ident",
-  reduction = "umap",
-  label = TRUE, 
-  label_repel = TRUE,
-  show_stat = TRUE,
-  theme_use = "theme_blank"
-)
+# One colour per group, with a legend and a repelled label for each. That works
+# for a handful of groups and breaks for a cohort: with 106 libraries the legend
+# alone was wider than the 15-inch figure, the UMAP panel was squeezed to zero
+# width, and ggrepel stopped with "Viewport has zero dimension(s)" -- killing a
+# 5-hour clustering job over one picture (2026-12-17). So:
+#   * past `.umap_max_legend` groups, drop the labels and the legend. 100 colours
+#     are not tellable apart anyway; the per-cluster composition heatmap above
+#     names every sample.
+#   * any error while drawing becomes a note, never a failed task. The clustered
+#     object is only saved at the end of this notebook.
+.umap_max_legend <- 30
+.umap_by <- function(group_col) {
+  n_groups <- length(unique(seurat_object@meta.data[[group_col]]))
+  many <- n_groups > .umap_max_legend
+  if (many) {
+    message(sprintf(
+      "%d %s groups: drawing without labels or legend (more than %d).",
+      n_groups, group_col, .umap_max_legend))
+  }
+  p <- tryCatch(
+    SCP::CellDimPlot(
+      srt = seurat_object,
+      group.by = group_col,
+      reduction = "umap",
+      label = !many,
+      label_repel = !many,
+      show_stat = TRUE,
+      legend.position = if (many) "none" else "right",
+      theme_use = "theme_blank"
+    ),
+    error = function(e) e
+  )
+  if (inherits(p, "error")) {
+    message("UMAP by ", group_col, " could not be built: ", conditionMessage(p))
+    return(invisible(NULL))
+  }
+  # ggplot draws lazily, so a layout failure only appears at print time.
+  ok <- tryCatch({ print(p); TRUE }, error = function(e) {
+    message("UMAP by ", group_col, " could not be drawn: ", conditionMessage(e))
+    FALSE
+  })
+  invisible(ok)
+}
+
+.umap_by("orig.ident")
 
 ```
 
@@ -561,15 +597,7 @@ The @fig-umap-sample sample-based UMAP can be used to evaluate cluster compositi
 
 # Check if "batch" is in metadata before running the batch-based UMAP
 if ("batch" %in% colnames(seurat_object@meta.data)) {
-  SCP::CellDimPlot(
-    srt = seurat_object, 
-    group.by = "batch",
-    reduction = "umap",
-    label = TRUE, 
-    label_repel = TRUE,
-    show_stat = TRUE,
-    theme_use = "theme_blank"
-  )
+  .umap_by("batch")
 } else {
   message("Skipping batch-based UMAP: 'batch' column not found in metadata.")
 }
