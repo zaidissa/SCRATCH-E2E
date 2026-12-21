@@ -28,6 +28,8 @@
     "cellbender_skip_samples": "$.params.dataset.paramJson.ambient_rna.cellbender_skip_samples",
     "cnv_caller_priority": "$.params.dataset.paramJson.cnv_parameters.cnv_caller_priority",
     "stratify_infercnv_sd": "$.params.dataset.paramJson.cnv_parameters.stratify_infercnv_sd",
+    "cnv_infercnv_scope": "$.params.dataset.paramJson.cnv_parameters.cnv_infercnv_scope",
+    "cnv_infercnv_max_cells_per_group": "$.params.dataset.paramJson.cnv_parameters.cnv_infercnv_max_cells_per_group",
     "metaprog_nmf_engine": "$.params.dataset.paramJson.downstream.metaprog_nmf_engine",
     "bc_integration_method": "$.params.dataset.paramJson.downstream.bc_integration_method",
     "skip_cellcomm": "$.params.dataset.paramJson.downstream.skip_cellcomm",

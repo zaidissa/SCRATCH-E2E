@@ -14,6 +14,9 @@ process SEURAT_QUALITY {
     output:
         tuple val(sample_id), path("objects/*"), path("log/*.txt"), emit: status
         path("${sample_id}_metrics_upgrade.csv"),                   emit: metrics
+        // One row per called barcode: every QC metric and which filter removed
+        // it. Read by HELPER_SUMMARIZE for the cohort-wide distributions.
+        path("${sample_id}_qc_cells.csv.gz"),                       emit: qc_cells, optional: true
         path("report/notebook_${sample_id}.html")
         // This process never declared a figures output, so per-sample QC
         // figures were computed and then discarded. Optional: a sample that

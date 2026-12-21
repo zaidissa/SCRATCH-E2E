@@ -476,7 +476,7 @@ workflow {
         // than the pre-CNV object, so nothing upstream is dropped on the way.
         ch_cnv_object = CNV.out.seurat_rds
 
-        rep_cnv = CNV.out.infercnv
+        rep_cnv = CNV.out.infercnv_report
             .mix(CNV.out.numbat)
             // Numbat's own figures. Without this the CNV stage report shows a
             // single Numbat plot -- segment size by chromosome, which the

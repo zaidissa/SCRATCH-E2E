@@ -21,7 +21,7 @@
 */
 
 include { asBool } from '../../lib/booleans.nf'
-include { INFERCNV        } from '../../modules/local/infercnv/main.nf'
+include { INFERCNV; INFERCNV_SPLIT; INFERCNV_MERGE } from '../../modules/local/infercnv/main.nf'
 include { COPYKAT_PROCESS } from '../../modules/local/copykat/main.nf'
 include { NUMBAT          } from './numbat.nf'
 include { CNV_CONCORDANCE } from '../../modules/local/cnv_concordance/main.nf'
@@ -54,13 +54,43 @@ workflow CNV {
         // These are what the stratification step consumes.
         ch_infercnv_meta = Channel.empty()
 
+        // Every inferCNV output folder, for the CNV stage report. In a
+        // per-patient run ch_infercnv carries only the MERGED folder (what
+        // INTEGRATION joins), while the report also shows each patient's run.
+        ch_infercnv_report = Channel.empty()
+
         if (!asBool(params.skip_infercnv)) {
-            INFERCNV(ch_seurat_object,
-                     ch_bpcells_store,
-                     Channel.fromPath(params.notebook_infercnv, checkIfExists: true),
-                     ch_page_config)
-            ch_infercnv      = INFERCNV.out.results
-            ch_infercnv_meta = INFERCNV.out.meta_object
+            def ch_nb_infercnv = Channel.fromPath(params.notebook_infercnv, checkIfExists: true).collect()
+            if (params.cnv_infercnv_scope.toString().toLowerCase() == 'cohort') {
+                // One run on the whole cohort, groups sampled to the cohort cap.
+                INFERCNV(ch_seurat_object.map { tuple('', it) },
+                         ch_bpcells_store,
+                         ch_nb_infercnv,
+                         ch_page_config)
+                ch_infercnv        = INFERCNV.out.results
+                ch_infercnv_meta   = INFERCNV.out.meta_object
+                ch_infercnv_report = INFERCNV.out.results
+            } else {
+                // Default: one run per patient, in parallel. CNV changes belong to
+                // a tumour, so each patient is profiled against its own normal
+                // cells, as NUMBAT does; the calls are merged into one table.
+                INFERCNV_SPLIT(ch_seurat_object,
+                               ch_bpcells_store,
+                               Channel.value(file("${projectDir}/assets/viz/scratch_report.R", checkIfExists: true)))
+                ch_per_patient = INFERCNV_SPLIT.out.objects
+                    .flatten()
+                    .map { f -> tuple(f.baseName, f) }
+                INFERCNV(ch_per_patient,
+                         Channel.value(file("${projectDir}/assets/NO_FILE_bpcells")),
+                         ch_nb_infercnv,
+                         ch_page_config)
+                INFERCNV_MERGE(INFERCNV.out.meta_object.collect(),
+                               INFERCNV.out.results.collect(),
+                               INFERCNV_SPLIT.out.report)
+                ch_infercnv        = INFERCNV_MERGE.out.results
+                ch_infercnv_meta   = INFERCNV_MERGE.out.meta_object
+                ch_infercnv_report = INFERCNV.out.results.mix(INFERCNV_MERGE.out.results)
+            }
         }
 
         // Allele-aware, and the only caller that can see copy-neutral LOH.
@@ -133,6 +163,7 @@ workflow CNV {
     emit:
         seurat_rds      = ch_cnv_object
         infercnv        = ch_infercnv
+        infercnv_report = ch_infercnv_report
         copykat         = ch_copykat
         infercnv_meta   = ch_infercnv_meta
         numbat          = ch_numbat

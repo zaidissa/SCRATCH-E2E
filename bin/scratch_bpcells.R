@@ -208,3 +208,26 @@ scratch_bring_into_memory <- function(obj, ceiling = 2^31 - 1, verbose = TRUE) {
   }
   obj
 }
+
+#' Sample at most `cap` of the cells `bc`, spread evenly over the groups `by`.
+#'
+#' Each group (sample, patient) gets an equal share; what a small group cannot
+#' use is handed to the others, so a capped population still represents every
+#' group instead of mostly the largest. With `by = NULL` it is a plain random
+#' sample. Call set.seed() first for a reproducible draw.
+#' @return the kept cell names (all of `bc` when it is not over `cap`)
+scratch_sample_even <- function(bc, by = NULL, cap) {
+  if (length(bc) <= cap) return(bc)
+  if (is.null(by)) return(sample(bc, cap))
+  grp  <- split(bc, by)
+  left <- vapply(grp, length, integer(1))
+  take <- integer(length(grp)); rem <- as.integer(cap)
+  while (rem > 0L && any(left > 0L)) {
+    idx <- which(left > 0L)
+    # Fewer cells left to hand out than groups: one more each to `rem` of them.
+    if (rem < length(idx)) idx <- idx[sample.int(length(idx), rem)]
+    add <- pmin(left[idx], max(1L, rem %/% length(idx)))
+    take[idx] <- take[idx] + add; left[idx] <- left[idx] - add; rem <- rem - sum(add)
+  }
+  unlist(Map(function(x, k) if (k > 0L) sample(x, k) else character(0), grp, take), use.names = FALSE)
+}

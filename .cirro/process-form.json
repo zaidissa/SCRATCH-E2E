@@ -377,6 +377,22 @@
                         "default": 2,
                         "description": "Calibrated against Numbat on HGSOC. At 3 the cutoff sat above the entire epithelial block and inferCNV called nothing malignant."
                     },
+                    "cnv_infercnv_scope": {
+                        "type": "string",
+                        "title": "inferCNV: per patient or whole cohort",
+                        "default": "patient",
+                        "enum": [
+                            "patient",
+                            "cohort"
+                        ],
+                        "description": "patient (recommended): one inferCNV run per individual (patient_id), against that individual's own normal cells, merged into one table; up to 5,000 cells per cell type per patient. cohort: one run over all patients pooled, up to 7,500 cells per cell type in total, which averages different tumours into one profile."
+                    },
+                    "cnv_infercnv_max_cells_per_group": {
+                        "type": "integer",
+                        "title": "inferCNV: cells per cell type",
+                        "default": 0,
+                        "description": "0 = automatic (5,000 per patient, or 7,500 for the whole cohort). Groups above this are sampled evenly across samples; unsampled cells get no inferCNV score and rely on Numbat. -1 = no cap."
+                    },
                     "numbat_germline_vcfs": {
                         "type": "string",
                         "title": "Germline WGS VCFs for Numbat (CSV, optional)",

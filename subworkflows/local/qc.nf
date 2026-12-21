@@ -206,6 +206,8 @@ workflow QC {
 
         HELPER_SUMMARIZE(
             SEURAT_QUALITY.out.metrics.collect(),
+            SEURAT_QUALITY.out.qc_cells.collect().ifEmpty([]),
+            ch_exp_table.ifEmpty(file("${projectDir}/assets/NO_FILE")),
             ch_notebook_summarize,
             ch_page_config
         )

@@ -972,7 +972,9 @@
     // fighting the widgets for first paint. The summary is the point of the
     // panel; a reader should not have to know to go looking for it. Closing it
     // is one click and the launcher brings it back.
-    setTimeout(() => setOpen(true), 400);
+    // Closed on load: open over the report it covered half of every page and
+    // shrank every figure. The launcher button (bottom right) opens it.
+    setOpen(false);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount);

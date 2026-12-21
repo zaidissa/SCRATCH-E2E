@@ -34,8 +34,13 @@ params:
   reference_labels: "T_Cells;NK_Cells;Myeloid;B_Plasma_Cells;Endothelial_Cells;Fibroblast"
   thr_cluster_size: 1000
   n_threads: 8
-  # 0 = no cap. See --cnv_infercnv_max_cells_per_group.
+  # Cells per group, already resolved by conf/modules.config from
+  # --cnv_infercnv_max_cells_per_group and --cnv_infercnv_scope. 0 = no cap.
   max_cells_per_group: 0
+  # The individual this run covers (--cnv_infercnv_scope patient); empty for a
+  # whole-cohort run. The input object is then that patient's cells only, cut
+  # by bin/infercnv_split.R.
+  patient: ""
   # Above this many cells inferCNV's own heatmaps are switched off (no_plot) and
   # the report draws a binned heatmap of every cell instead. Its heatmap.cnv
   # overflows on very large inputs: 139k cells (GBM DFCI1 + DFCI7) died in
@@ -228,15 +233,15 @@ seurat_object$reference_label[is.na(seurat_object$reference_label) |
 # sees. Capping only shrinks groups that are over the limit, so no group can
 # disappear and the reference/observation checks still hold.
 #
-# Off unless --cnv_infercnv_max_cells_per_group is set; see that parameter in
-# nextflow.config for why this is opt-in rather than a default.
+# The cap arrives resolved (see --cnv_infercnv_max_cells_per_group). In a
+# per-patient run the split step has already applied it, so nothing changes here.
 #
-# EXCEPT when the counts are on disk (BPCells). The object is on disk precisely
-# because the whole cohort has more than 2^31-1 non-zeros, so it can never be
-# brought into memory for inferCNV: with no cap the task stopped ~6 min in, on
-# every attempt (Cirro, 2026-12-19, 106 GBM libraries). Sampling is then the only
-# way inferCNV runs at all, so it is switched on and the report says so.
-.infercnv_auto_cap <- 5000L
+# Safety net for a cap switched off (-1) on an object whose counts are on disk
+# (BPCells): such an object holds more than 2^31-1 non-zeros, so it can never be
+# brought into memory whole -- with no cap the task stopped ~6 min in, on every
+# attempt (Cirro, 2026-12-19, 106 GBM libraries). Sampling is then the only way
+# inferCNV runs at all, so it is switched on and the report says so.
+.infercnv_auto_cap <- 7500L
 infercnv_capped_automatically <- FALSE
 infercnv_sampling <- NULL
 if ((is.na(max_cells_per_group) || max_cells_per_group <= 0L) && scratch_has_bpcells(seurat_object)) {
@@ -246,25 +251,6 @@ if ((is.na(max_cells_per_group) || max_cells_per_group <= 0L) && scratch_has_bpc
                         "annotation group is sampled to at most %s cells, spread evenly across",
                         "samples. Set --cnv_infercnv_max_cells_per_group to choose the number."),
                   format(max_cells_per_group, big.mark = ",")))
-}
-
-# Spread a group's quota evenly over its samples, so a sampled group still
-# represents every library instead of mostly the largest ones: each sample gets
-# an equal share, and what small samples cannot use goes to the others.
-.infercnv_sample_group <- function(bc, smp, cap) {
-  if (length(bc) <= cap) return(bc)
-  if (is.null(smp)) return(sample(bc, cap))
-  by   <- split(bc, smp)
-  left <- vapply(by, length, integer(1))
-  take <- integer(length(by)); rem <- cap
-  while (rem > 0L && any(left > 0L)) {
-    idx <- which(left > 0L)
-    # Fewer cells left to hand out than samples: one more each to `rem` of them.
-    if (rem < length(idx)) idx <- idx[sample.int(length(idx), rem)]
-    add <- pmin(left[idx], max(1L, rem %/% length(idx)))
-    take[idx] <- take[idx] + add; left[idx] <- left[idx] - add; rem <- rem - sum(add)
-  }
-  unlist(Map(function(x, k) if (k > 0L) sample(x, k) else character(0), by, take), use.names = FALSE)
 }
 
 if (!is.na(max_cells_per_group) && max_cells_per_group > 0L) {
@@ -279,7 +265,7 @@ if (!is.na(max_cells_per_group) && max_cells_per_group > 0L) {
     .smp_all <- if (is.na(.smp_cap_col)) NULL else
                   setNames(as.character(seurat_object@meta.data[[.smp_cap_col]]), colnames(seurat_object))
     .keep <- unlist(lapply(.by, function(bc)
-                 .infercnv_sample_group(bc, if (is.null(.smp_all)) NULL else .smp_all[bc], max_cells_per_group)),
+                 scratch_sample_even(bc, if (is.null(.smp_all)) NULL else .smp_all[bc], max_cells_per_group)),
                use.names = FALSE)
     message(sprintf(
       "[inferCNV] capping %d group(s) at %s cells: %s cells -> %s cells. %s",
@@ -766,6 +752,27 @@ if (!is.na(.col_ct) && "genomwide_cnv_proportion" %in% names(.md)) {
 ```{r infercnv-sampling-finding, results = 'asis'}
 # Say up front when inferCNV saw a sample of the cells: every number below
 # describes the sampled cells, and unsampled cells carry no inferCNV score.
+# Per-patient run: what the split step did for this patient.
+.split_info <- seurat_object@misc$scratch_infercnv
+if (!is.null(.split_info)) {
+  scratch_finding(sprintf(paste(
+    "This is the inferCNV run for **%s**: %s of the patient's %s cells%s, compared",
+    "against %s reference cells%s."),
+    .split_info$patient, format(.split_info$n_kept, big.mark = ","),
+    format(.split_info$n_patient, big.mark = ","),
+    if (.split_info$n_kept < .split_info$n_patient)
+      sprintf(" (groups over %s cells sampled evenly across samples: %s)",
+              format(.split_info$cap, big.mark = ","), paste(.split_info$capped_groups, collapse = ", ")) else "",
+    format(.split_info$n_ref_own + .split_info$n_ref_borrowed, big.mark = ","),
+    if (.split_info$n_ref_borrowed > 0)
+      sprintf(paste(" -- only **%s are this patient's own**; %s were borrowed from other patients",
+                    "because the patient has fewer than %s, so the baseline is partly another",
+                    "individual's. Borrowed cells are dropped from the merged calls (they are scored in their own patient's run)"),
+              format(.split_info$n_ref_own, big.mark = ","), format(.split_info$n_ref_borrowed, big.mark = ","),
+              format(.split_info$min_ref, big.mark = ",")) else ", all from this patient"),
+    type = if (.split_info$n_ref_borrowed > 0) "caution" else "note",
+    title = sprintf("Patient %s", .split_info$patient))
+}
 if (!is.null(infercnv_sampling)) {
   scratch_finding(sprintf(paste(
     "inferCNV ran on **%s of %s cells**: %s sampled to at most **%s cells per group**%s",

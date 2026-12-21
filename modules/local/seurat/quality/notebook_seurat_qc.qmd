@@ -1,24 +1,24 @@
 ---
-title: "Module - Single-cell quality control"
-description: | 
-  Description
+title: "Per-library quality control"
+subtitle: "SCRATCH · QC stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
+    code-fold: true
+    code-summary: "Show code"
     df-print: paged
     fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    html-table-processing: none
 params:
   project_name: 'Project'
   sample_name: 'Sample_001'
@@ -42,13 +42,12 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
+# House theme and palette (scratch_viz.R), report components (scratch_report.R)
+# and the publication report system (scratch_pub.R). Guarded: a missing file is
+# skipped rather than stopping the render.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -57,75 +56,41 @@ local({
 })
 ```
 
-# Sample ID: `r params$sample_name`
-
-```{r setup, message = FALSE, warning = FALSE, echo = TRUE}
-#| include: false
-
-# Project parameters
+```{r setup, include = FALSE}
 project_name <- params$project_name
-sample_name <- params$sample_name
-
+sample_name  <- params$sample_name
 input_gex_matrices <- params$input_gex_matrices
-csv_metrics <- params$csv_metrics
+csv_metrics  <- params$csv_metrics
 
-# Filter and thresholds
-thr_estimate_n_cells <- params$thr_estimate_n_cells
-thr_mean_reads_per_cells <- params$thr_mean_reads_per_cells
+thr_estimate_n_cells      <- params$thr_estimate_n_cells
+thr_mean_reads_per_cells  <- params$thr_mean_reads_per_cells
 thr_median_genes_per_cell <- params$thr_median_genes_per_cell
-thr_median_umi_per_cell <- params$thr_median_umi_per_cell
-thr_n_feature_rna_min <- params$thr_n_feature_rna_min
-thr_n_feature_rna_max <- params$thr_n_feature_rna_max
-thr_percent_mito <- params$thr_percent_mito
-thr_n_observed_cells <- params$thr_n_observed_cells
+thr_median_umi_per_cell   <- params$thr_median_umi_per_cell
+thr_n_feature_rna_min     <- params$thr_n_feature_rna_min
+thr_n_feature_rna_max     <- params$thr_n_feature_rna_max
+thr_percent_mito          <- params$thr_percent_mito
+thr_n_observed_cells      <- params$thr_n_observed_cells
 
-# Dataflow/Computational parameters
 n_threads <- params$n_threads
-n_memory <- params$n_memory
-
-# Output parameters
+n_memory  <- params$n_memory
 work_directory <- params$work_directory
 auto_save <- params$auto_save
+knitr::opts_knit$set(root.dir = work_directory)
 
-# Rmarkdown options
-knitr::opts_knit$set(
-  root.dir = work_directory
-  )
-
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(ggplot2); library(Seurat); library(data.table)
+})
+if (!dir.exists(work_directory)) dir.create(work_directory, recursive = TRUE)
+for (d in c("figures", "objects", "log")) dir.create(file.path(work_directory, d), showWarnings = FALSE)
+set.seed(022003)
 ```
 
-## Loading library
-
-```{r library}
-#| output: false
-
-library(readr)
-library(dplyr)
-library(ggplot2)
-library(Seurat)
-
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-## Folder structure
-
-```{r outdir}
-#| output: false
-
-if(!dir.exists(work_directory)) {
-  dir.create(work_directory, recursive = T)
-}
-
-for(sub_directory in c('figures', 'objects', 'log')) {
-  dir.create(paste0(work_directory, '/', sub_directory))
-}
-
-```
-
-## Sample-level Quality-Control
-
-```{r sample_level}
-#| echo: false
-
+```{r sample-level}
+# ---- Cell Ranger's library metrics -------------------------------------------
 raw_metrics <- read_csv(file = csv_metrics, show_col_types = FALSE)
 
 # Normalise a metric value to numeric: drop thousands separators, percent
@@ -138,105 +103,59 @@ clean_numeric <- function(x) {
   as.numeric(x)
 }
 
-if (all(c("Metric Name", "Metric Value") %in% colnames(raw_metrics))) {
-
+is_multi <- all(c("Metric Name", "Metric Value") %in% colnames(raw_metrics))
+if (is_multi) {
   # cellranger multi: long/tidy metrics_summary.csv. Per-sample cell metrics
-  # live under Category == "Cells"; metrics not reported per demultiplexed
-  # sample (mean reads per cell, sequencing saturation are pool-level and
-  # shared across samples) are taken from Category == "Library".
+  # live under Category == "Cells"; pool-level ones (mean reads per cell,
+  # sequencing saturation) under Category == "Library".
   gex <- raw_metrics %>% dplyr::filter(`Library Type` == "Gene Expression")
-
   pick <- function(category, metric) {
-    v <- gex %>%
-      dplyr::filter(Category == category, `Metric Name` == metric) %>%
-      dplyr::pull(`Metric Value`)
+    v <- gex %>% dplyr::filter(Category == category, `Metric Name` == metric) %>% dplyr::pull(`Metric Value`)
     if (length(v) == 0) NA_real_ else clean_numeric(v[[1]])
   }
-
   sample_metrics <- tibble::tibble(
     `Estimated Number of Cells`  = pick("Cells",   "Cells"),
     `Mean Reads per Cell`        = pick("Library", "Mean reads per cell"),
     `Median Genes per Cell`      = pick("Cells",   "Median genes per cell"),
     `Median UMI Counts per Cell` = pick("Cells",   "Median UMI counts per cell"),
-    `Sequencing Saturation`      = pick("Library", "Sequencing saturation")
-  )
-
+    `Sequencing Saturation`      = pick("Library", "Sequencing saturation"))
+  # Every GEX metric by name, for the sequencing section.
+  cr_all <- setNames(as.list(clean_numeric(gex$`Metric Value`)),
+                     paste(gex$Category, gex$`Metric Name`, sep = ": "))
 } else {
-
-  # cellranger count: wide, single-row metrics_summary.csv. Coerce the
-  # character measure columns (percentages, comma-grouped counts) to numeric.
-  sample_metrics <- raw_metrics %>%
-    mutate_if(is.character, clean_numeric)
-
+  # cellranger count: wide, single-row metrics_summary.csv.
+  sample_metrics <- raw_metrics %>% mutate_if(is.character, clean_numeric)
+  cr_all <- as.list(sample_metrics[1, , drop = TRUE])
+}
+cr_get <- function(pattern) {
+  k <- grep(pattern, names(cr_all), ignore.case = TRUE, value = TRUE)
+  if (length(k)) as.numeric(cr_all[[k[1]]]) else NA_real_
 }
 
-#
+check_list <- c(
+  isTRUE(sample_metrics$`Estimated Number of Cells`  >= thr_estimate_n_cells),
+  isTRUE(sample_metrics$`Mean Reads per Cell`        >= thr_mean_reads_per_cells),
+  isTRUE(sample_metrics$`Median Genes per Cell`      >= thr_median_genes_per_cell),
+  isTRUE(sample_metrics$`Median UMI Counts per Cell` >= thr_median_umi_per_cell))
 
-check_list <- c(FALSE, FALSE, FALSE, FALSE)
-
-#
-
-if(isTRUE(sample_metrics$`Estimated Number of Cells` >= thr_estimate_n_cells)) {
-  check_list[1] <- TRUE #300
-
-}
-
-if(isTRUE(sample_metrics$`Mean Reads per Cell` >= thr_mean_reads_per_cells)) {
-  check_list[2] <- TRUE #25000
-
-}
-
-if(isTRUE(sample_metrics$`Median Genes per Cell` >= thr_median_genes_per_cell)) {
-  check_list[3] <- TRUE #900
-
-}
-
-if(isTRUE(sample_metrics$`Median UMI Counts per Cell` >= thr_median_umi_per_cell)) {
-  check_list[4] <- TRUE #1000
-
-}
-
-#
-
-status_flag <- NA
-
-#
-
-if(all(check_list)) {
-
+if (all(check_list)) {
   status_flag <- "SAMPLE:SUCCESS"
-
+} else if (isTRUE(sample_metrics$`Sequencing Saturation` <= 70)) {
+  status_flag <- "SAMPLE:FIXABLE"
 } else {
-
-  if(isTRUE(sample_metrics$`Sequencing Saturation` <= 70)) {
-
-    status_flag <- "SAMPLE:FIXABLE"
-
-  } else {
-
-    status_flag <- "SAMPLE:FAILURE"
-
-  }
-
+  status_flag <- "SAMPLE:FAILURE"
 }
-
+sample_status_flag <- status_flag
 ```
 
-:::{.callout-important}
-This sample has been flag as <strong>`r status_flag`</strong>
-:::
-
-## Cell-level Quality-Control
-
-```{r seurat_object}
-
+```{r load-cells}
+# ---- Cells -------------------------------------------------------------------
 expression_matrix <- Read10X_h5(filename = input_gex_matrices)
 
 # A library with feature barcoding (CITE-seq antibodies, or hashtags from
 # cellranger multi) makes Read10X_h5 return a LIST with one matrix per feature
-# type, and CreateSeuratObject cannot take a list. RNA QC runs on "Gene
-# Expression" exactly as before; "Antibody Capture" is carried as an ADT assay
-# for the same cells. ADT never filters cells here -- it is reported, not used.
+# type. RNA QC runs on "Gene Expression"; "Antibody Capture" is carried as an
+# ADT assay for the same cells. ADT never filters cells here.
 adt_matrix <- NULL
 if (is.list(expression_matrix)) {
   .types <- names(expression_matrix)
@@ -250,404 +169,309 @@ if (is.list(expression_matrix)) {
   expression_matrix <- expression_matrix[["Gene Expression"]]
 }
 
-seurat_object = CreateSeuratObject(
-  counts = expression_matrix,
-  project = sample_name
-)
+seurat_object <- CreateSeuratObject(counts = expression_matrix, project = sample_name)
 
 has_adt <- !is.null(adt_matrix) && nrow(adt_matrix) > 0
 if (has_adt) {
-  # Seurat turns "_" into "-" in feature names (CD3_TotalSeqB -> CD3-TotalSeqB)
-  # and warns once per name; the rename is harmless, the warnings are noise.
   rownames(adt_matrix) <- gsub("_", "-", rownames(adt_matrix), fixed = TRUE)
-  seurat_object[["ADT"]] <- CreateAssayObject(
-    counts = adt_matrix[, colnames(seurat_object), drop = FALSE])
+  seurat_object[["ADT"]] <- CreateAssayObject(counts = adt_matrix[, colnames(seurat_object), drop = FALSE])
   DefaultAssay(seurat_object) <- "RNA"
 }
 
-# Calculating mitochondrial content
+seurat_object[["percent_mito"]] <- PercentageFeatureSet(seurat_object, pattern = "^MT-")
+# Reported, never filtered on: ribosomal share and complexity describe the
+# library and explain outliers the mitochondrial filter does not.
+seurat_object[["percent_ribo"]] <- PercentageFeatureSet(seurat_object, pattern = "^RP[SL]")
 
-seurat_object[["percent_mito"]] <-
-  PercentageFeatureSet(seurat_object, pattern = "^MT-")
-
-gpdat <- tidyr::gather(
-  data.frame(
-      rname = rownames(seurat_object@meta.data),
-      seurat_object@meta.data
-    ),
-  key = type,
-  value = value,
-  -rname,
-  -orig.ident
-  )
-
-ggplot(data = gpdat, aes(x = orig.ident, y = value)) +
-  geom_boxplot(color = '#f8766d', outlier.shape = NA) +
-  facet_wrap(~ type, scales = 'free') +
-  labs(x = NULL, y = NULL) +
-  scale_y_continuous(trans = 'log10') +
-  theme_classic() +
-  theme(
-    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 0.9),
-    legend.position = 'none'
-  )
-
-
-```
-
-```{r cell_filtering}
-
-# The subset() calls below overwrite seurat_object, so the pre-filter metadata
-# has to be kept now or the QC diagnostics have nothing to plot: every figure
-# in this notebook would otherwise describe only the cells that survived, which
-# is precisely the population that cannot tell you whether the cut was right.
-# sc-best-practices uses "percent counts in the top 20 genes" as a third MAD
-# filtering axis alongside counts and genes. A library where a handful of genes
-# (MALAT1, mitochondrial, ribosomal) dominate is low-complexity even when its
-# total count looks healthy, and neither nCount nor nFeature catches that.
+# Pre-filter metadata: every QC figure must show the cells that were REMOVED
+# as well as those kept, or it cannot tell you whether the cut was right.
 .topn <- 20L
 qc_pre <- seurat_object@meta.data
-.pct_top <- tryCatch({
-  .m <- SeuratObject::LayerData(seurat_object, layer = "counts")
-  .tot <- Matrix::colSums(.m)
-  # Walk the sparse column pointers directly rather than apply() over columns:
-  # a dense per-cell sort would materialise a 30k x 18k matrix.
-  .pp <- .m@p; .xx <- .m@x
-  .ts <- vapply(seq_len(ncol(.m)), function(j) {
+.counts <- SeuratObject::LayerData(seurat_object, layer = "counts")
+qc_pre$pct_counts_top20 <- tryCatch({
+  .tot <- Matrix::colSums(.counts); .pp <- .counts@p; .xx <- .counts@x
+  # Walk the sparse column pointers: a dense per-cell sort would materialise
+  # the whole matrix.
+  .ts <- vapply(seq_len(ncol(.counts)), function(j) {
     if (.pp[j + 1] <= .pp[j]) return(0)
     v <- .xx[(.pp[j] + 1):.pp[j + 1]]
     sum(sort(v, decreasing = TRUE)[seq_len(min(.topn, length(v)))])
   }, numeric(1))
   100 * .ts / pmax(1, .tot)
-}, error = function(e) NULL)
-if (!is.null(.pct_top) && length(.pct_top) == nrow(qc_pre)) {
-  qc_pre[[paste0("pct_counts_top", .topn)]] <- .pct_top
-}
+}, error = function(e) rep(NA_real_, nrow(qc_pre)))
+qc_pre$log10_genes_per_umi <- log10(pmax(1, qc_pre$nFeature_RNA)) / log10(pmax(2, qc_pre$nCount_RNA))
 
-# Which genes dominate the library overall (scater's "top expressed features").
+# Genes taking the largest share of all counts (scater's "top expressed features").
 .top_genes <- tryCatch({
-  .m <- SeuratObject::LayerData(seurat_object, layer = "counts")
-  .gs <- Matrix::rowSums(.m); .gt <- sum(.gs)
-  .o <- head(order(.gs, decreasing = TRUE), 20)
-  data.frame(gene = rownames(.m)[.o], pct = 100 * .gs[.o] / max(1, .gt))
+  .gs <- Matrix::rowSums(.counts); .gt <- sum(.gs)
+  .o <- head(order(.gs, decreasing = TRUE), 25)
+  .per_cell <- Matrix::t(Matrix::t(.counts[.o, , drop = FALSE]) / pmax(1, Matrix::colSums(.counts)))
+  data.frame(gene = rownames(.counts)[.o], pct = 100 * .gs[.o] / max(1, .gt),
+             cells_pct = 100 * Matrix::rowSums(.counts[.o, , drop = FALSE] > 0) / ncol(.counts),
+             median_cell_pct = 100 * apply(as.matrix(.per_cell), 1, stats::median))
 }, error = function(e) NULL)
+n_genes_detected <- sum(Matrix::rowSums(.counts > 0) > 0)
+rm(.counts)
 
-n_total_cells <- dim(seurat_object)[2]
+# ---- The filter (unchanged rule) --------------------------------------------
+fail_genes_low  <- qc_pre$nFeature_RNA <  thr_n_feature_rna_min
+fail_genes_high <- qc_pre$nFeature_RNA >= thr_n_feature_rna_max
+fail_mito       <- qc_pre$percent_mito >= thr_percent_mito
+n_total_cells <- ncol(seurat_object)
 
-seurat_object <- subset(
-  x = seurat_object,
-  subset = (nFeature_RNA >= thr_n_feature_rna_min & nFeature_RNA < thr_n_feature_rna_max)
-  )
-
-#
-
-n_thr_features_cells <- dim(seurat_object)[2]
-
-#
-
-seurat_object <- subset(
-  x = seurat_object,
-  subset = percent_mito < thr_percent_mito
-  )
-
-#
-
-n_observed_cells <- dim(seurat_object)[2]
-# Inline `r n_observed_cells` printed as "1.0365^{4}" -- knitr renders a
-# scientific-notation number as LaTeX. Format it once, here.
+seurat_object <- subset(seurat_object,
+  subset = (nFeature_RNA >= thr_n_feature_rna_min & nFeature_RNA < thr_n_feature_rna_max))
+n_thr_features_cells <- ncol(seurat_object)
+seurat_object <- subset(seurat_object, subset = percent_mito < thr_percent_mito)
+n_observed_cells <- ncol(seurat_object)
 n_observed_fmt <- format(n_observed_cells, big.mark = ",", scientific = FALSE)
 
-#
-
-# FIXABLE (under-sequenced but saturation <= 70%, i.e. more reads would help)
-# goes through the same cell-count check as SUCCESS: its cells are judged on
-# their own metrics below. It keeps the FIXABLE label so qc.nf can warn about it.
-if(status_flag == 'SAMPLE:FIXABLE' && n_observed_cells < thr_n_observed_cells) {
-
-  status_flag <- "CELL:FAILURE"
-
-}
-
-if(status_flag == 'SAMPLE:SUCCESS') {
-
-  if(n_observed_cells >= thr_n_observed_cells) {
-
-    status_flag <- "CELL:SUCCESS"
-
-  } else {
-
-    status_flag <- "CELL:FAILURE"
-
-  }
-
-}
-
+# FIXABLE (under-sequenced, saturation <= 70%) goes through the same cell-count
+# check as SUCCESS. It keeps the FIXABLE label so qc.nf can warn about it.
+if (status_flag == 'SAMPLE:FIXABLE' && n_observed_cells < thr_n_observed_cells) status_flag <- "CELL:FAILURE"
+if (status_flag == 'SAMPLE:SUCCESS')
+  status_flag <- if (n_observed_cells >= thr_n_observed_cells) "CELL:SUCCESS" else "CELL:FAILURE"
 write_lines(status_flag, file = paste0('log/', sub('\\w+:', '', status_flag), '.txt'))
 
-```
+qcd <- as.data.table(qc_pre, keep.rownames = "barcode")
+qcd[, kept := !(fail_genes_low | fail_genes_high | fail_mito)]
 
-## QC diagnostics {#qc-diagnostics}
-
-```{r qc-thresholds, include = FALSE}
-suppressPackageStartupMessages({library(ggplot2); library(data.table)})
-qcd <- as.data.table(qc_pre)
-setnames(qcd, old = intersect(c("percent.mt","percent.mito"), names(qcd)),
-              new = rep("percent_mito", length(intersect(c("percent.mt","percent.mito"), names(qcd)))),
-         skip_absent = TRUE)
-
-# --- MAD-based thresholds, computed for COMPARISON only ---------------------
-# sc-best-practices recommends 5 MADs on log1p(counts) and log1p(genes) and
-# 3 MADs on mitochondrial percent, on the grounds that a fixed cutoff applied
-# to every sample biases against samples with genuinely smaller cells. This
-# notebook does NOT act on them -- changing what gets filtered would silently
-# move every downstream result. It reports what MADs would have chosen so the
-# decision can be made on evidence rather than on a default.
+# ---- Adaptive (MAD) thresholds, for comparison only -------------------------
+# sc-best-practices: 5 MADs on log1p(counts/genes), 3 MADs on mito %. Reported,
+# never acted on: changing the filter would silently move every later result.
 mad_bounds <- function(x, n_mad = 5, log = TRUE) {
   v <- if (log) log1p(x) else x
   m <- median(v, na.rm = TRUE); d <- mad(v, na.rm = TRUE)
   b <- c(m - n_mad * d, m + n_mad * d)
   if (log) expm1(b) else b
 }
-# geom_hex() silently requires the `hexbin` package, which is NOT a ggplot2
-# dependency; if it is missing the chunk aborts and takes the whole render with
-# it. geom_bin2d() is core ggplot2 and needs nothing extra, so fall back to it.
-.binlayer <- function(bins = 95) {
-  if (requireNamespace("hexbin", quietly = TRUE)) ggplot2::geom_hex(bins = bins)
-  else ggplot2::geom_bin2d(bins = bins)
-}
-
-mad_feat <- mad_bounds(qcd$nFeature_RNA, 5, TRUE)
-# A 5-MAD bound in log space is deliberately lenient and its UPPER end routinely
-# lands past the number of genes that exist (the first real run reported
-# "9-186452 genes"). Cap it at the transcriptome and record whether either end
-# actually binds, so the advisory does not quote an impossible number.
 n_genes_total <- nrow(seurat_object)
-mad_feat[2] <- min(mad_feat[2], n_genes_total)
-mad_feat[1] <- max(mad_feat[1], 0)
+mad_feat <- mad_bounds(qcd$nFeature_RNA, 5, TRUE)
+mad_feat <- c(max(mad_feat[1], 0), min(mad_feat[2], n_genes_total))
 mad_hi_binds <- mad_feat[2] < n_genes_total
 mad_lo_binds <- mad_feat[1] > min(qcd$nFeature_RNA, na.rm = TRUE)
 mad_mito <- mad_bounds(qcd$percent_mito, 3, FALSE)[2]
-# Third MAD axis recommended by sc-best-practices: percent counts in top N.
-.topn_report <- if (exists('.topn')) .topn else 20L
-.topcol <- grep("^pct_counts_top", names(qcd), value = TRUE)[1]
-mad_top <- if (!is.na(.topcol)) mad_bounds(qcd[[.topcol]], 5, FALSE)[2] else NA_real_
+mad_umi  <- mad_bounds(qcd$nCount_RNA, 5, TRUE)
+mad_top  <- if (all(is.na(qcd$pct_counts_top20))) NA_real_ else mad_bounds(qcd$pct_counts_top20, 5, FALSE)[2]
+keep_mad <- qcd$nFeature_RNA >= mad_feat[1] & qcd$nFeature_RNA < mad_feat[2] & qcd$percent_mito < mad_mito
+n_disagree <- sum(qcd$kept != keep_mad, na.rm = TRUE)
 
-keep_fixed <- qcd$nFeature_RNA >= thr_n_feature_rna_min &
-              qcd$nFeature_RNA <  thr_n_feature_rna_max &
-              qcd$percent_mito <  thr_percent_mito
-keep_mad   <- qcd$nFeature_RNA >= mad_feat[1] & qcd$nFeature_RNA < mad_feat[2] &
-              qcd$percent_mito < mad_mito
-n_disagree <- sum(keep_fixed != keep_mad, na.rm = TRUE)
+# Per-cell QC table for the cohort QC summary (every barcode, kept or not).
+fwrite(qcd[, .(barcode, sample_id = sample_name, nCount_RNA, nFeature_RNA,
+               percent_mito = round(percent_mito, 3), percent_ribo = round(percent_ribo, 3),
+               pct_counts_top20 = round(pct_counts_top20, 3),
+               log10_genes_per_umi = round(log10_genes_per_umi, 4),
+               fail_genes_low = fail_genes_low, fail_genes_high = fail_genes_high,
+               fail_mito = fail_mito, kept)],
+       paste0(sample_name, "_qc_cells.csv.gz"))
+
+amb <- if (is.null(params$ambient_correction)) "cellbender" else as.character(params$ambient_correction)
 ```
 
-```{r ambient-finding, results = 'asis'}
-# Stated on every sample's page, because a run can now mix CellBender-corrected
-# and uncorrected samples, and that difference would otherwise surface later as
-# something that looks like a batch effect.
-.amb <- if (is.null(params$ambient_correction)) "cellbender" else as.character(params$ambient_correction)
-if (identical(.amb, "skipped_by_request")) {
-  scratch_finding(paste(
-    "**Not ambient-corrected: this sample was skipped by request**",
-    "(`--cellbender_skip_samples`). Its counts are cellranger's filtered matrix, so",
-    "ambient transcripts remain in every cell. Where other samples in this run were",
-    "corrected, part of any difference between them is the correction, not biology."),
-    type = "caution", title = "Ambient RNA")
-} else if (identical(.amb, "decontx")) {
-  scratch_finding(paste(
-    "Ambient RNA was removed with **DecontX**, not CellBender (`--ambient_method",
-    "decontx`). DecontX is variational EM over the cell matrix and needs no GPU;",
-    "benchmarks place the two in the same performing band but they are not identical,",
-    "so do not compare this sample's counts directly with a CellBender-corrected run.",
-    "Per-cell contamination estimates are published under `qc/decontx/`."),
-    type = "note", title = "Ambient RNA")
-} else if (identical(.amb, "decontx_failed")) {
-  scratch_finding(paste(
-    "**Not ambient-corrected: DecontX did not finish for this sample** after all its",
-    "attempts, so the pipeline fell back to cellranger's filtered matrix instead of",
-    "stopping the run. Ambient transcripts remain in every cell; compare it with",
-    "corrected samples with that in mind, and see the DecontX task log for why."),
-    type = "caution", title = "Ambient RNA")
-} else if (identical(.amb, "cellbender_failed")) {
-  scratch_finding(paste(
-    "**Not ambient-corrected: CellBender did not finish for this sample** after all",
-    "its attempts, so the pipeline fell back to cellranger's filtered matrix instead",
-    "of stopping the run. Ambient transcripts remain in every cell; compare it with",
-    "corrected samples with that in mind, and see the CellBender task log for why."),
-    type = "caution", title = "Ambient RNA")
-} else if (identical(.amb, "disabled")) {
-  scratch_finding(paste(
-    "Ambient-RNA correction is off for this run (`--skip_cellbender`). Ambient",
-    "transcripts remain in every cell, which inflates the share of cells carrying",
-    "lineage-foreign transcripts and, downstream, weakens CNV-caller agreement."),
-    type = "note", title = "Ambient RNA")
+```{r verdict, results = 'asis'}
+pct_kept <- 100 * n_observed_cells / max(1, n_total_cells)
+.failed_lib <- c("cells called" = !check_list[1], "mean reads per cell" = !check_list[2],
+                 "median genes per cell" = !check_list[3], "median UMIs per cell" = !check_list[4])
+.failed_lib <- names(.failed_lib)[.failed_lib]
+verdict <- switch(status_flag,
+  "CELL:SUCCESS" = list("good", "PASS",
+    sprintf("Every library metric meets its cutoff and <b>%s cells</b> (%.1f%% of those called) pass the per-cell filters. The library goes forward.",
+            n_observed_fmt, pct_kept)),
+  "SAMPLE:FIXABLE" = list("warning", "FIXABLE",
+    sprintf("Below cutoff: <b>%s</b>. Sequencing saturation is %.1f%%, so <b>more sequencing would recover it</b>. Its <b>%s cells</b> passed the per-cell filters and are kept.",
+            paste(.failed_lib, collapse = ", "), sample_metrics$`Sequencing Saturation`, n_observed_fmt)),
+  "SAMPLE:FAILURE" = list("critical", "FAIL",
+    sprintf("Below cutoff: <b>%s</b>, while sequencing saturation is %s, so more reads would not fix it. <b>This library is dropped</b> and none of its cells reach later stages.",
+            if (length(.failed_lib)) paste(.failed_lib, collapse = ", ") else "a metric missing from metrics_summary.csv",
+            if (is.na(sample_metrics$`Sequencing Saturation`)) "not reported" else sprintf("%.1f%%", sample_metrics$`Sequencing Saturation`))),
+  "CELL:FAILURE" = list("critical", "FAIL",
+    sprintf("Only <b>%s cells</b> pass the per-cell filters, fewer than the %s required. <b>This library is dropped</b>.",
+            n_observed_fmt, pub_fmt(thr_n_observed_cells))))
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Library <b>%s</b> · project %s</p>\n\n", htmltools::htmlEscape(sample_name), htmltools::htmlEscape(project_name)))
+pub_verdict(verdict[[1]], verdict[[2]], verdict[[3]])
+
+med <- function(x) stats::median(x, na.rm = TRUE)
+pub_tiles(list(
+  list(value = pub_fmt(sample_metrics$`Estimated Number of Cells`), label = "cells called by Cell Ranger",
+       state = if (check_list[1]) "good" else "critical", sub = sprintf("cutoff ≥ %s", pub_fmt(thr_estimate_n_cells))),
+  list(value = n_observed_fmt, label = "cells after QC", sub = sprintf("%.1f%% of called", pct_kept),
+       state = if (n_observed_cells >= thr_n_observed_cells) "good" else "critical"),
+  list(value = pub_fmt(med(qcd[kept == TRUE]$nCount_RNA)), label = "median UMIs per kept cell", state = "info"),
+  list(value = pub_fmt(med(qcd[kept == TRUE]$nFeature_RNA)), label = "median genes per kept cell", state = "info"),
+  list(value = pub_pct(med(qcd[kept == TRUE]$percent_mito)), label = "median mitochondrial %", state = "info"),
+  list(value = pub_fmt(sample_metrics$`Mean Reads per Cell`), label = "mean reads per cell",
+       state = if (check_list[2]) "good" else "warning", sub = sprintf("cutoff ≥ %s", pub_fmt(thr_mean_reads_per_cells))),
+  list(value = pub_pct(sample_metrics$`Sequencing Saturation`), label = "sequencing saturation", state = "info",
+       sub = "≤ 70% means more reads would add UMIs")))
+```
+
+# The library: sequencing and Cell Ranger metrics {#sec-library}
+
+```{r library-text, results = 'asis'}
+pub_step(
+  what = "Cell Ranger aligned the reads, counted UMIs per gene and called which barcodes are cells. These are its library-level numbers, checked against the pipeline's four library cutoffs.",
+  how = "Each bar is the value divided by its cutoff, so the dashed line at 1 is the pass mark for every metric at once. A library below cutoff with saturation at or under 70% is <b>FIXABLE</b> (more sequencing helps); above 70% the reads are already exhausted and it <b>FAILS</b>.")
+```
+
+```{r library-bullet}
+bl <- data.frame(
+  metric = c("Cells called", "Mean reads per cell", "Median genes per cell", "Median UMIs per cell"),
+  value  = c(sample_metrics$`Estimated Number of Cells`, sample_metrics$`Mean Reads per Cell`,
+             sample_metrics$`Median Genes per Cell`, sample_metrics$`Median UMI Counts per Cell`),
+  threshold = c(thr_estimate_n_cells, thr_mean_reads_per_cells, thr_median_genes_per_cell, thr_median_umi_per_cell),
+  direction = "min", unit = c("cells", "reads", "genes", "UMIs"))
+pub_fig(pub_bullet(bl), "Library metrics against their cutoffs",
+        sprintf("Green passes, red is below cutoff. Sequencing saturation is <b>%s</b>%s.",
+                pub_pct(sample_metrics$`Sequencing Saturation`),
+                if (isTRUE(sample_metrics$`Sequencing Saturation` <= 70)) ", so deeper sequencing would still add new UMIs" else
+                  ", so the library is close to fully sequenced"))
+```
+
+```{r library-mapping}
+# Where the reads went. Cell Ranger count names these columns directly; multi
+# prefixes them with a category, which cr_get() matches by pattern.
+map_parts <- c(
+  "Exonic"     = cr_get("Confidently to Exonic"),
+  "Intronic"   = cr_get("Confidently to Intronic"),
+  "Intergenic" = cr_get("Confidently to Intergenic"),
+  "Antisense"  = cr_get("Antisense"))
+genome  <- cr_get("Reads Mapped to Genome$|Mapped to genome$")
+q30 <- c("Barcode" = cr_get("Q30 Bases in Barcode"), "RNA read" = cr_get("Q30 Bases in RNA Read$|Q30 bases in RNA read$"),
+         "UMI" = cr_get("Q30 Bases in UMI"), "Sample index" = cr_get("Q30 Bases in Sample Index"))
+other <- c("Valid barcodes" = cr_get("Valid Barcodes"), "Reads in cells" = cr_get("Fraction Reads in Cells|reads in cells"),
+           "Mapped to transcriptome" = cr_get("Confidently to Transcriptome"))
+have_map <- sum(!is.na(map_parts)) >= 2
+if (have_map) {
+  mp <- map_parts[!is.na(map_parts)]
+  if (!is.na(genome)) mp <- c(mp, "Unmapped / multi" = max(0, 100 - genome))
+  d <- data.frame(cat = "reads", grp = names(mp), val = as.numeric(mp) / 100)
+  q <- c(q30, other); q <- q[!is.na(q)]
+  w1 <- pub_sbar(d, xlab = "share of reads", height = 200,
+                 colours = setNames(c("#2a78d6", "#8fb7e6", "#eda100", "#e87ba4", "#cfcfcf")[seq_along(mp)], names(mp)))
+  w2 <- pub_hbar(data.frame(label = names(q), value = as.numeric(q),
+                            colour = ifelse(as.numeric(q) >= 80, "#2a78d6", "#eda100")),
+                 xlab = "%", height = 260, suffix = "%")
+  pub_fig(htmltools::tagList(w1, w2), "Where the reads went, and read quality",
+          "Top: how reads mapped. A high intronic share is expected for nuclei and is a warning sign in whole cells (cytoplasmic loss). Bottom: base quality (Q30) and capture metrics; values under 80% are shaded amber.")
 }
 ```
 
-```{r qc-finding, results = 'asis'}
-pct_kept <- 100 * sum(keep_fixed, na.rm = TRUE) / nrow(qcd)
-msg <- sprintf(paste("Of **%s barcodes**, **%s (%.1f%%)** pass the fixed thresholds",
-                     "(genes %s-%s, mitochondrial <%s%%). Median depth is **%s UMIs**",
-                     "and **%s genes** per cell."),
-               format(nrow(qcd), big.mark = ","),
-               format(sum(keep_fixed, na.rm = TRUE), big.mark = ","), pct_kept,
-               format(thr_n_feature_rna_min, big.mark = ","),
-               format(thr_n_feature_rna_max, big.mark = ","), thr_percent_mito,
-               format(round(median(qcd$nCount_RNA, na.rm = TRUE)), big.mark = ","),
-               format(round(median(qcd$nFeature_RNA, na.rm = TRUE)), big.mark = ","))
-if (pct_kept < 50) msg <- paste(msg,
-  "**Fewer than half the barcodes survive QC**, which usually means the thresholds",
-  "are too aggressive for this sample rather than that the sample is bad.")
-scratch_finding(msg, type = if (pct_kept < 50) "caution" else "note",
-                title = "Filtering outcome")
+```{r library-table}
+.cr_tab <- data.frame(metric = names(cr_all), value = vapply(cr_all, function(v) pub_fmt(as.numeric(v), 1), character(1)))
+pub_table(.cr_tab, "Every Cell Ranger metric for this library",
+          "As reported in metrics_summary.csv; percentages without the % sign.", page = 8)
+```
 
-pct_dis <- 100 * n_disagree / nrow(qcd)
-# Braces are load-bearing: at top level R closes `if (cond) expr` at the
-# newline and then fails on a bare `else`.
-gene_txt <- {
-  if (!mad_hi_binds && !mad_lo_binds) {
-    sprintf("**no effective gene limit** (the 5-MAD range spans the whole observed range, %d-%d)",
-            round(mad_feat[1]), round(mad_feat[2]))
-  } else {
-    sprintf("**%s-%s genes**", format(round(mad_feat[1]), big.mark = ","),
-            format(round(mad_feat[2]), big.mark = ","))
-  }
+# Cells: what the per-cell filter kept {#sec-cells}
+
+```{r cells-text, results = 'asis'}
+pub_step(
+  what = sprintf("Every barcode Cell Ranger called as a cell was tested against three fixed cutoffs: at least <b>%s genes</b> (empty or broken droplets), fewer than <b>%s genes</b> (likely doublets) and under <b>%s%% mitochondrial</b> reads (damaged or dying cells).",
+                 pub_fmt(thr_n_feature_rna_min), pub_fmt(thr_n_feature_rna_max), thr_percent_mito),
+  how = "The waterfall gives the count each filter removed; the overlap chart shows whether removed cells failed one filter or several (a cell failing both the gene and the mitochondrial filter is almost certainly damaged). The distributions below show where the cutoffs sit relative to the data: a cutoff cutting through the middle of a peak is removing real cells.")
+```
+
+```{r cells-attrition}
+st <- data.frame(step = c(sprintf("fewer than %s genes", pub_fmt(thr_n_feature_rna_min)),
+                          sprintf("%s genes or more", pub_fmt(thr_n_feature_rna_max)),
+                          sprintf("mitochondrial ≥ %s%%", thr_percent_mito)),
+                 removed = c(sum(fail_genes_low), sum(!fail_genes_low & fail_genes_high),
+                             sum(!fail_genes_low & !fail_genes_high & fail_mito)))
+pub_fig(pub_attrition(n_total_cells, st), "From called barcodes to kept cells",
+        "Filters are applied in this order, so each bar counts cells removed by that filter that the earlier ones had not already removed.")
+ov <- pub_fail_overlap(data.frame(`low genes` = fail_genes_low, `high genes` = fail_genes_high,
+                                  `high mito` = fail_mito, check.names = FALSE))
+if (!is.null(ov))
+  pub_fig(ov, "Which filters the removed cells failed",
+          "Each bar is one combination. Cells failing several filters at once are the clearest low-quality cells; a large single-filter bar is the one to check against its distribution below.")
+```
+
+```{r cells-distributions}
+grp <- factor(ifelse(qcd$kept, "kept", "removed"), levels = c("kept", "removed"))
+vcols <- c(kept = "#2a78d6", removed = "#e34948")
+panel <- function(v, ylab, thr, log) pub_violin(data.frame(group = grp, value = v), ylab = ylab,
+                                               thresholds = thr, log = log, colours = vcols, height = 380)
+g1 <- panel(qcd$nFeature_RNA, "genes per cell",
+            c("min" = thr_n_feature_rna_min, "max" = thr_n_feature_rna_max,
+              "5-MAD low" = if (mad_lo_binds) mad_feat[1] else NA, "5-MAD high" = if (mad_hi_binds) mad_feat[2] else NA), TRUE)
+g2 <- panel(qcd$nCount_RNA, "UMIs per cell", c("5-MAD low" = mad_umi[1], "5-MAD high" = mad_umi[2]), TRUE)
+g3 <- panel(qcd$percent_mito, "mitochondrial reads (%)", c("cutoff" = thr_percent_mito, "3-MAD" = mad_mito), FALSE)
+g4 <- panel(qcd$pct_counts_top20, "% of counts in top 20 genes", c("5-MAD" = mad_top), FALSE)
+grid <- htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:8px;",
+                       g1, g2, g3, g4)
+pub_fig(grid, "Per-cell QC metrics, kept against removed cells",
+        "Red dashed lines are the cutoffs actually applied; purple dotted lines are adaptive 5-MAD (3-MAD for mitochondrial) bounds computed from this library, shown for comparison only. Genes and UMIs are on a log scale.")
+```
+
+```{r cells-joint}
+jd <- data.frame(x = qcd$nCount_RNA, y = qcd$nFeature_RNA, colour = pmin(qcd$percent_mito, 50), kept = qcd$kept)
+j1 <- pub_scatter_qc(jd, "UMIs per cell", "genes per cell", "mito %",
+                     hlines = c(thr_n_feature_rna_min, thr_n_feature_rna_max), height = 470, cmax = 50)
+md <- data.frame(x = qcd$nCount_RNA, y = qcd$percent_mito, colour = qcd$log10_genes_per_umi, kept = qcd$kept,
+                 hover = sprintf("UMIs: %s<br>mito: %.1f%%<br>complexity: %.2f<br>%s", pub_fmt(qcd$nCount_RNA),
+                                 qcd$percent_mito, qcd$log10_genes_per_umi, ifelse(qcd$kept, "kept", "removed")))
+j2 <- pub_scatter_qc(md, "UMIs per cell", "mitochondrial reads (%)", "complexity", logy = FALSE,
+                     hlines = thr_percent_mito, height = 470)
+pub_fig(htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(440px,1fr));gap:8px;", j1, j2),
+        "The metrics read jointly",
+        sprintf("Left: library size against genes detected, coloured by mitochondrial share; damaged cells sit low and red, doublets high on both axes. Right: mitochondrial share against library size, coloured by complexity (log10 genes / log10 UMIs). Circles were kept, crosses removed; dashed lines are the cutoffs.%s",
+                if (nrow(qcd) > 30000) sprintf(" A random 30,000 of %s barcodes are drawn.", pub_fmt(nrow(qcd))) else ""))
+```
+
+```{r cells-findings, results = 'asis'}
+pct_dis <- 100 * n_disagree / max(1, nrow(qcd))
+gene_txt <- if (!mad_hi_binds && !mad_lo_binds) "no effective gene limit (the 5-MAD range spans every observed value)" else
+  sprintf("%s–%s genes", pub_fmt(mad_feat[1]), pub_fmt(mad_feat[2]))
+pub_note(sprintf(paste("Adaptive thresholds from this library would be <b>%s</b> and <b>mitochondrial under %.1f%%</b>,",
+                       "against the fixed %s–%s genes and under %s%% actually applied. The two rules disagree on",
+                       "<b>%s cells (%.1f%%)</b>.%s %s"),
+                 gene_txt, mad_mito, pub_fmt(thr_n_feature_rna_min), pub_fmt(thr_n_feature_rna_max), thr_percent_mito,
+                 pub_fmt(n_disagree), pct_dis,
+                 if (!is.na(mad_top)) sprintf(" %s cells exceed the 5-MAD bound on top-20-gene share (%.1f%%), an axis not filtered on.",
+                                              pub_fmt(sum(qcd$pct_counts_top20 > mad_top, na.rm = TRUE)), mad_top) else "",
+                 if (pct_dis > 10) "<b>Above 10%, the threshold choice is shaping this dataset, not trimming its edges.</b>" else
+                   "<i>Advisory only: filtering used the fixed thresholds.</i>"),
+         type = if (pct_dis > 10) "caution" else "note", title = "Fixed against adaptive thresholds")
+if (pct_kept < 50)
+  pub_note(sprintf("Only %.1f%% of called barcodes pass. That usually means the cutoffs are too strict for this library (small cells, nuclei, a tissue with high mitochondrial content), not that the library is bad: compare the red lines with the distributions in the figure above.", pct_kept),
+           type = "caution", title = "Low yield")
+amb_txt <- switch(amb,
+  skipped_by_request = list("caution", "<b>Not ambient-corrected</b>: skipped by request (<code>--cellbender_skip_samples</code>). Counts are Cell Ranger's filtered matrix; where other libraries were corrected, part of any difference is the correction."),
+  decontx = list("note", "Ambient RNA was removed with <b>DecontX</b>. It and CellBender perform in the same band but are not identical; do not compare counts directly with a CellBender-corrected run."),
+  decontx_failed = list("caution", "<b>Not ambient-corrected</b>: DecontX did not finish, so the pipeline used Cell Ranger's filtered matrix instead of stopping."),
+  cellbender_failed = list("caution", "<b>Not ambient-corrected</b>: CellBender did not finish, so the pipeline used Cell Ranger's filtered matrix instead of stopping."),
+  disabled = list("note", "Ambient-RNA correction is off for this run (<code>--skip_cellbender</code>). Ambient transcripts remain in every cell."),
+  NULL)
+if (!is.null(amb_txt)) pub_note(amb_txt[[2]], type = amb_txt[[1]], title = "Ambient RNA")
+```
+
+# Library complexity {#sec-complexity}
+
+```{r complexity-text, results = 'asis'}
+pub_step(
+  what = sprintf("Measured how the counts are spread across genes: %s genes were detected in at least one cell.", pub_fmt(n_genes_detected)),
+  how = "If a handful of genes hold a large share of every cell's counts, the library carries less biological signal than its cell count suggests. MALAT1 and mitochondrial genes at the top are the usual sign of stressed or damaged cells; ribosomal genes at the top are common and mostly benign.")
+```
+
+```{r complexity-genes}
+if (!is.null(.top_genes) && nrow(.top_genes)) {
+  tg <- .top_genes
+  tg$colour <- ifelse(grepl("^MT-", tg$gene), "#e34948", ifelse(grepl("^RP[SL]", tg$gene), "#eda100",
+                      ifelse(tg$gene == "MALAT1", "#6250d6", "#2a78d6")))
+  tg$hover <- sprintf("<b>%s</b><br>%.2f%% of all counts<br>median %.2f%% of a cell's counts<br>detected in %.1f%% of cells",
+                      tg$gene, tg$pct, tg$median_cell_pct, tg$cells_pct)
+  w <- pub_hbar(data.frame(label = tg$gene, value = tg$pct, colour = tg$colour, hover = tg$hover),
+                xlab = "% of all counts in the library", suffix = "%")
+  pub_fig(w, "Genes taking the largest share of all counts",
+          sprintf("The top 25 genes hold <b>%.1f%%</b> of every count. Red: mitochondrial; amber: ribosomal; purple: MALAT1; blue: other.", sum(tg$pct)))
 }
-m2 <- sprintf(paste("Adaptive (MAD) thresholds derived from this sample would be",
-                    "%s and **mitochondrial <%.1f%%**, versus the fixed",
-                    "**%s-%s** and **<%s%%** actually applied. The two rules disagree on",
-                    "**%s cells (%.1f%%)**."),
-              gene_txt, mad_mito,
-              format(thr_n_feature_rna_min, big.mark = ","),
-              format(thr_n_feature_rna_max, big.mark = ","), thr_percent_mito,
-              format(n_disagree, big.mark = ","), pct_dis)
-if (!is.na(mad_top)) m2 <- paste(m2, sprintf(
-  paste("A third axis best practice recommends -- percent of counts in the top %d genes --",
-        "has a 5-MAD upper bound of **%.1f%%** here (median **%.1f%%**); **%s cells** exceed it.",
-        "This is not filtered on at all at present."),
-  .topn_report, mad_top, median(qcd[[.topcol]], na.rm = TRUE),
-  format(sum(qcd[[.topcol]] > mad_top, na.rm = TRUE), big.mark = ",")))
-m2 <- paste(m2, "_Advisory only -- filtering used the fixed thresholds._")
-if (pct_dis > 10) m2 <- paste(m2,
-  "**A disagreement above 10% means the threshold choice is materially shaping this",
-  "dataset**, not just trimming its edges. Worth deciding deliberately.")
-scratch_finding(m2, type = if (pct_dis > 10) "caution" else "note",
-                title = "Fixed vs adaptive thresholds")
-```
-
-```{r qc-joint, message = FALSE, warning = FALSE}
-#| fig-width: 8
-#| fig-height: 5
-# The chapter is explicit that QC metrics must be read JOINTLY: a low-count cell
-# with low mitochondrial content is a small cell, while the same count with high
-# mitochondrial content is a dying one, and no single-metric histogram separates
-# them. Hexbin rather than points because 10k+ overplotted dots hide the density
-# that matters -- and it also keeps the figure under the interactive-widget
-# size guard, so it stays hoverable.
-# Colour each bin by MEAN mitochondrial content rather than by cell count.
-# Density alone cannot separate small cells from dying ones; this recovers the
-# mito dimension that a coloured scatter would show, without the overplotting
-# that makes a scatter unreadable at this cell count.
-.summlayer <- function(bins = 95) {
-  if (requireNamespace("hexbin", quietly = TRUE))
-    ggplot2::stat_summary_hex(ggplot2::aes(z = percent_mito), fun = mean, bins = bins)
-  else
-    ggplot2::stat_summary_2d(ggplot2::aes(z = percent_mito), fun = mean, bins = bins)
-}
-ggplot(qcd, aes(nCount_RNA, nFeature_RNA)) +
-  .summlayer() +
-  scale_x_log10() + scale_y_log10() +
-  scale_fill_gradient(low = "#dbe8fa", high = "#8c1d18",
-                      name = "mean\nmito %") +
-  geom_hline(yintercept = c(thr_n_feature_rna_min, thr_n_feature_rna_max),
-             linetype = "dashed", colour = "#8a5a00") +
-  labs(title = "Library size vs genes detected",
-       subtitle = "dashed = applied gene thresholds; log-log; colour = mean mitochondrial % per bin",
-       x = "UMIs per cell", y = "genes per cell") +
-  theme_scratch()
-```
-
-```{r qc-mito-vs-depth, message = FALSE, warning = FALSE}
-#| fig-width: 8
-#| fig-height: 4.5
-.mito_top <- max(as.numeric(thr_percent_mito) * 1.2,
-                 quantile(qcd$percent_mito, 0.995, na.rm = TRUE))
-.mito_hidden <- sum(qcd$percent_mito > .mito_top, na.rm = TRUE)
-ggplot(qcd, aes(nCount_RNA, percent_mito)) +
-  .binlayer() +
-  scale_x_log10() +
-  scale_fill_gradient(low = "#f7e2d8", high = "#8c1d18", trans = "log10", name = "cells") +
-  geom_hline(yintercept = thr_percent_mito, linetype = "dashed", colour = "#8a5a00") +
-  geom_hline(yintercept = mad_mito, linetype = "dotted", colour = "#0d366b") +
-  # Most cells sit below ~20% while a handful of dying cells reach 70%, so a
-  # linear axis spends half the panel on near-empty space. Clip the view to the
-  # 99.5th percentile (or just above the applied cutoff, whichever is higher)
-  # and say how many points that hides -- clipping silently would misrepresent
-  # the tail that the cutoff exists to remove.
-  coord_cartesian(ylim = c(0, .mito_top)) +
-  labs(title = "Mitochondrial content vs library size",
-       subtitle = sprintf("dashed = applied cutoff (%s%%); dotted = 3-MAD adaptive cutoff (%.1f%%)%s",
-                          thr_percent_mito, mad_mito,
-                          if (.mito_hidden > 0)
-                            sprintf("; %s cells above %.0f%% not shown",
-                                    format(.mito_hidden, big.mark = ","), .mito_top) else ""),
-       x = "UMIs per cell", y = "mitochondrial reads (%)") +
-  theme_scratch()
-```
-
-```{r qc-top-genes, message = FALSE, warning = FALSE}
-#| fig-width: 8
-#| fig-height: 4.5
-# scater's "top expressed features": if a handful of genes hold a large share of
-# every library, the dataset carries less biological signal than its cell count
-# suggests. MALAT1 and MT- genes at the top of this list are the usual sign.
-if (exists(".top_genes") && !is.null(.top_genes) && nrow(.top_genes)) {
-  .tg <- .top_genes
-  .tg$tip <- sprintf("%s\n%.2f%% of all counts", .tg$gene, .tg$pct)
-  # A logical fill renders its legend as FALSE/TRUE; `labels=` on the scale is
-  # dropped by ggplotly. Map to a factor with the wanted levels up front so the
-  # legend text survives the conversion to a widget.
-  .tg$origin <- factor(ifelse(grepl("^MT-", .tg$gene), "mitochondrial", "nuclear"),
-                       levels = c("nuclear", "mitochondrial"))
-  ggplot(.tg, aes(reorder(gene, pct), pct, fill = origin, text = tip)) +
-    geom_col(width = .7) +
-    scale_fill_manual(values = c(nuclear = "#3f6fa8", mitochondrial = "#8c1d18"),
-                      name = NULL, drop = FALSE) +
-    scale_y_continuous(expand = expansion(mult = c(0, .12))) +
-    coord_flip() +
-    labs(title = "Genes taking the largest share of all counts",
-         subtitle = sprintf("top 20 account for %.1f%% of every count in this sample",
-                            sum(.tg$pct)),
-         x = NULL, y = "% of total counts") +
-    theme_scratch()
-}
-```
-
-```{r qc-waterfall, message = FALSE, warning = FALSE}
-#| fig-width: 8
-#| fig-height: 3.4
-# Which filter removed what. A single "n cells retained" number cannot tell you
-# whether a low yield came from the gene filter or the mitochondrial one, and
-# those have opposite remedies.
-wf <- data.table(
-  step  = factor(c("input", "after gene filter", "after mito filter"),
-                 levels = c("input", "after gene filter", "after mito filter")),
-  cells = c(n_total_cells, n_thr_features_cells, n_observed_cells))
-wf[, removed := c(0L, diff(cells)) * -1L]
-wf[, tip := sprintf("%s\n%s cells%s", step, format(cells, big.mark = ","),
-                    ifelse(removed > 0, sprintf("\n%s removed at this step",
-                                                format(removed, big.mark = ",")), ""))]
-ggplot(wf, aes(step, cells, fill = step, text = tip)) +
-  geom_col(width = .6, show.legend = FALSE) +
-  geom_text(aes(label = format(cells, big.mark = ",")), vjust = -.5, size = 3.3) +
-  scale_fill_manual(values = c("#0d366b", "#3f6fa8", "#8fb4dd")) +
-  scale_y_continuous(expand = expansion(mult = c(0, .15))) +
-  labs(title = "Cells remaining after each filter",
-       subtitle = sprintf("%s of %s barcodes retained (%.1f%%)",
-                          format(n_observed_cells, big.mark = ","),
-                          format(n_total_cells, big.mark = ","),
-                          100 * n_observed_cells / max(1, n_total_cells)),
-       x = NULL, y = "cells") +
-  theme_scratch()
+cx <- pub_violin(data.frame(group = grp, value = qcd$log10_genes_per_umi), ylab = "log10 genes / log10 UMIs",
+                 colours = vcols, height = 340, thresholds = c("low-complexity line" = 0.80))
+rb <- pub_violin(data.frame(group = grp, value = qcd$percent_ribo), ylab = "ribosomal reads (%)",
+                 colours = vcols, height = 340)
+pub_fig(htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:8px;", cx, rb),
+        "Complexity and ribosomal share",
+        "Left: genes detected per UMI on a log scale; values under about 0.80 mean few genes captured many UMIs (low complexity, e.g. red blood cells or dying cells). Right: ribosomal share. Neither is filtered on; they explain outliers.")
 ```
 
 ```{r adt-qc, results = 'asis', message = FALSE, warning = FALSE}
@@ -657,7 +481,7 @@ ggplot(wf, aes(step, cells, fill = step, text = tip)) +
 # nothing here removes a cell. Written to <sample>_adt_qc.csv (one row per
 # antibody) and <sample>_adt_summary.csv (one row for the library).
 if (has_adt) {
-  cat("\n\n## Antibody (ADT) QC {#adt-qc}\n\n")
+  cat("\n\n# Antibody (ADT) QC {#adt-qc}\n\n")
 
   .adt <- SeuratObject::GetAssayData(seurat_object, assay = "ADT", layer = "counts")
   .rna_umi <- seurat_object$nCount_RNA
@@ -736,11 +560,11 @@ if (has_adt) {
     "**The median cell has no antibody counts**: check the feature reference (barcode sequences, read, pattern) against the panel actually used." else ""),
     type = if (.bad) "caution" else "note", title = "Antibody capture")
 
-  scratch_table(adt_summary %>% tidyr::pivot_longer(-sample_id, names_to = "metric",
-                                                    values_to = "value",
-                                                    values_transform = as.character) %>%
-                  dplyr::select(-sample_id),
-                caption = "ADT library summary (cr_* = cellranger's antibody metrics)")
+  .adt_tab <- pub_table(adt_summary %>% tidyr::pivot_longer(-sample_id, names_to = "metric",
+                                                            values_to = "value",
+                                                            values_transform = as.character) %>%
+                          dplyr::select(-sample_id),
+                        "Antibody library summary", "cr_* rows are Cell Ranger's own antibody metrics.")
 
   .pa <- adt_per_antibody
   .pa$kind <- factor(ifelse(.pa$isotype_control, "isotype control", "antibody"),
@@ -749,106 +573,79 @@ if (has_adt) {
                      .pa$antibody, format(.pa$total_umi, big.mark = ","),
                      .pa$pct_of_adt_umi, .pa$pct_cells_detected)
   .show <- head(.pa, 40)
-  print(
-    ggplot(.show, aes(reorder(antibody, total_umi), total_umi, fill = kind, text = tip)) +
-      geom_col(width = .7) +
-      scale_y_log10() +
-      scale_fill_manual(values = c(antibody = "#3f6fa8", `isotype control` = "#8a5a00"),
-                        name = NULL, drop = FALSE) +
-      coord_flip() +
-      labs(title = "Total counts per antibody",
-           subtitle = sprintf("%s%s; log scale", if (nrow(.pa) > 40) "top 40 of " else "",
-                              paste(nrow(.pa), "antibodies")),
-           x = NULL, y = "ADT UMIs (all cells)") +
-      theme_scratch())
-
-  .qa <- data.frame(rna = as.numeric(.rna_umi), adt = as.numeric(.adt_umi) + 1)
-  print(
-    ggplot(.qa, aes(rna, adt)) +
-      .binlayer() +
-      scale_x_log10() + scale_y_log10() +
-      scale_fill_gradient(low = "#dbe8fa", high = "#0d366b", trans = "log10", name = "cells") +
-      labs(title = "ADT counts vs RNA counts per cell",
-           subtitle = "log-log; ADT + 1 so cells with no ADT counts sit on the bottom edge",
-           x = "RNA UMIs per cell", y = "ADT UMIs per cell (+1)") +
-      theme_scratch())
+  # Built here, printed by the next (non-asis) chunk: an htmlwidget printed from
+  # a results='asis' chunk loses its JavaScript dependencies.
+  .adt_fig1 <- (pub_fig(pub_hbar(data.frame(label = .show$antibody, value = .show$total_umi,
+                                    colour = ifelse(.show$isotype_control, "#eda100", "#2a78d6"), hover = .show$tip),
+                         xlab = "ADT UMIs across all cells") |> plotly::layout(xaxis = list(type = "log", tickformat = "~s")),
+                sprintf("Total counts per antibody%s", if (nrow(.pa) > 40) " (top 40)" else ""),
+                "Amber bars are isotype controls, which bind nothing specific and so measure background. An antibody with fewer counts than the isotype controls is not detecting its target."))
+  .qa <- data.frame(x = as.numeric(.rna_umi), y = as.numeric(.adt_umi) + 1,
+                    colour = as.numeric(.adt_det), kept = TRUE)
+  .adt_fig2 <- (pub_fig(pub_scatter_qc(.qa, "RNA UMIs per cell", "ADT UMIs per cell (+1)", "antibodies detected", height = 440),
+                "Antibody counts against RNA counts, per cell",
+                "Cells with no antibody counts sit on the bottom edge. Antibody and RNA counts should rise together; a cloud of cells with RNA but no ADT points to a capture or barcode problem."))
 }
 ```
 
-```{r compile_csv}
+```{r adt-figures}
+if (has_adt) htmltools::tagList(.adt_tab, .adt_fig1, .adt_fig2)
+```
 
+```{r compile-csv}
 sample_metrics_upgrade <- sample_metrics %>%
-  select(`Estimated Number of Cells`, `Mean Reads per Cell`, `Median Genes per Cell`, `Median UMI Counts per Cell`, `Sequencing Saturation`) %>%
-  rename(
-    estimate_n_cells = `Estimated Number of Cells`,
-    mean_reads_per_cell = `Mean Reads per Cell`,
-    median_genes_per_cell = `Median Genes per Cell`,
-    median_umi_per_cell = `Median UMI Counts per Cell`,
-    seq_saturation = `Sequencing Saturation`
-
-  ) %>%
-  mutate(
-    sample_id = sample_name,
-    n_total_cells = n_total_cells,
-    n_thr_features_cells = n_total_cells,
-    n_observed_cells = n_observed_cells,
-    status_flag = status_flag
-  )
-
-sample_metrics_upgrade <- sample_metrics_upgrade %>%
-    select(sample_id, status_flag, estimate_n_cells, mean_reads_per_cell, median_genes_per_cell, median_genes_per_cell, median_umi_per_cell, seq_saturation, n_total_cells, n_thr_features_cells, n_observed_cells)
-
+  select(`Estimated Number of Cells`, `Mean Reads per Cell`, `Median Genes per Cell`,
+         `Median UMI Counts per Cell`, `Sequencing Saturation`) %>%
+  rename(estimate_n_cells = `Estimated Number of Cells`, mean_reads_per_cell = `Mean Reads per Cell`,
+         median_genes_per_cell = `Median Genes per Cell`, median_umi_per_cell = `Median UMI Counts per Cell`,
+         seq_saturation = `Sequencing Saturation`) %>%
+  mutate(sample_id = sample_name, n_total_cells = n_total_cells,
+         n_thr_features_cells = n_thr_features_cells, n_observed_cells = n_observed_cells,
+         status_flag = status_flag,
+         n_fail_genes_low = sum(fail_genes_low), n_fail_genes_high = sum(fail_genes_high),
+         n_fail_mito = sum(fail_mito),
+         median_umi_kept = med(qcd[kept == TRUE]$nCount_RNA),
+         median_genes_kept = med(qcd[kept == TRUE]$nFeature_RNA),
+         median_mito_kept = med(qcd[kept == TRUE]$percent_mito),
+         median_ribo_kept = med(qcd[kept == TRUE]$percent_ribo),
+         median_top20_kept = med(qcd[kept == TRUE]$pct_counts_top20),
+         mad_mito_cutoff = mad_mito, n_mad_disagree = n_disagree,
+         pct_exonic = map_parts[["Exonic"]], pct_intronic = map_parts[["Intronic"]],
+         pct_mapped_genome = genome, pct_valid_barcodes = other[["Valid barcodes"]],
+         pct_reads_in_cells = other[["Reads in cells"]],
+         ambient_correction = amb) %>%
+  select(sample_id, status_flag, estimate_n_cells, mean_reads_per_cell, median_genes_per_cell,
+         median_umi_per_cell, seq_saturation, n_total_cells, n_thr_features_cells, n_observed_cells,
+         everything())
 write_csv(sample_metrics_upgrade, file = paste0(sample_name, '_metrics_upgrade.csv'))
-
+if (auto_save) saveRDS(seurat_object, file = paste0('objects/', sample_name, '_seurat_object.RDS'))
 ```
 
-## Saving Seurat object
+# Outputs and parameters {#sec-outputs}
 
-```{r object_dump}
-
-if(auto_save) {
-
-  saveRDS(seurat_object, file = paste0('objects/', sample_name, '_seurat_object.RDS'))
-
-}
-
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list(sprintf("qc/data/%s_seurat_object.RDS", sample_name), "The filtered cells as a Seurat object (counts only); what the merge step reads."),
+  list(sprintf("%s_metrics_upgrade.csv", sample_name), "One row: Cell Ranger metrics, the QC status and per-filter counts. Collected into the cohort QC summary."),
+  list(sprintf("%s_qc_cells.csv.gz", sample_name), "One row per called barcode: every QC metric, which filter it failed, and whether it was kept."),
+  list("figures/", "Every figure in this report, as interactive HTML and static image."))
 ```
 
-:::{.callout-important}
-The number of observed high-quality cells is equal to `r n_observed_fmt`. This sample has been flag as <strong>`r status_flag`</strong>
-:::
-
-## Parameters log
-
-```{r params_log, message = FALSE, warning = FALSE, echo = TRUE}
-#| code-fold: true
-
-print(
-  list(
-      project_name = project_name,
-      sample_name = sample_name,
-      input_gex_matrices = input_gex_matrices,
-      csv_metrics = csv_metrics,
-      thr_estimate_n_cells = thr_estimate_n_cells,
-      thr_mean_reads_per_cells = thr_mean_reads_per_cells,
-      thr_median_genes_per_cell = thr_median_genes_per_cell,
-      thr_median_umi_per_cell = thr_median_umi_per_cell,
-      thr_n_feature_rna_min = thr_n_feature_rna_min,
-      thr_n_feature_rna_max = thr_n_feature_rna_max,
-      thr_percent_mito = thr_percent_mito,
-      thr_n_observed_cells = thr_n_observed_cells,
-      work_directory = work_directory,
-      auto_save = auto_save
-  )
-)
-
+```{r params-table}
+pr <- data.frame(parameter = c("sample", "minimum genes per cell", "maximum genes per cell", "maximum mitochondrial %",
+                               "minimum cells after QC", "cells called (library cutoff)", "mean reads per cell (library cutoff)",
+                               "median genes per cell (library cutoff)", "median UMIs per cell (library cutoff)", "ambient correction",
+                               "status written"),
+                 value = c(sample_name, pub_fmt(thr_n_feature_rna_min), pub_fmt(thr_n_feature_rna_max), thr_percent_mito,
+                           pub_fmt(thr_n_observed_cells), pub_fmt(thr_estimate_n_cells), pub_fmt(thr_mean_reads_per_cells),
+                           pub_fmt(thr_median_genes_per_cell), pub_fmt(thr_median_umi_per_cell), amb, status_flag))
+pub_table(pr, "Parameters this library was judged with")
 ```
 
-## Session info
+<details><summary>Session info</summary>
 
-```{r session_info, message = FALSE, warning = FALSE, echo = TRUE}
-#| code-fold: true
-
+```{r session-info, echo = FALSE}
 sessionInfo()
-
 ```
+
+</details>

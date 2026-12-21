@@ -1,27 +1,38 @@
 ---
-title: "Module - Rendering quality report"
-description: | 
-  Description
+title: "Quality control: every library"
+subtitle: "SCRATCH · QC stage summary"
 execute:
   freeze: auto
   cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
+    code-fold: true
+    code-summary: "Show code"
     fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    html-table-processing: none
 params:
   project_name: 'Test'
+  # ';'-separated per-library files from SEURAT_QUALITY
   input_metrics_report: './data/Test_metrics_report.csv'
+  input_qc_cells: ''
+  input_exp_table: ''
+  thr_estimate_n_cells: 300
+  thr_mean_reads_per_cells: 25000
+  thr_median_genes_per_cell: 900
+  thr_median_umi_per_cell: 1000
+  thr_n_feature_rna_min: 300
+  thr_n_feature_rna_max: 7500
+  thr_percent_mito: 25
+  thr_n_observed_cells: 300
+  keep_fixable: true
   n_threads: 8
   n_memory: 16
   work_directory: !expr here::here()
@@ -29,13 +40,9 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -44,274 +51,366 @@ local({
 })
 ```
 
+```{r setup, include = FALSE}
+suppressPackageStartupMessages({ library(data.table); library(htmltools) })
+set.seed(022003)
+dir.create("data", showWarnings = FALSE)
+P <- params
+splitp <- function(x) { x <- trimws(unlist(strsplit(as.character(x), ";"))); x[nzchar(x) & file.exists(x)] }
+f_metrics <- splitp(P$input_metrics_report)
+f_cells   <- splitp(P$input_qc_cells)
+thr <- list(cells = as.numeric(P$thr_estimate_n_cells), reads = as.numeric(P$thr_mean_reads_per_cells),
+            genes = as.numeric(P$thr_median_genes_per_cell), umi = as.numeric(P$thr_median_umi_per_cell),
+            fmin = as.numeric(P$thr_n_feature_rna_min), fmax = as.numeric(P$thr_n_feature_rna_max),
+            mito = as.numeric(P$thr_percent_mito), nobs = as.numeric(P$thr_n_observed_cells))
+keep_fixable <- tolower(as.character(P$keep_fixable)) %in% c("true", "t", "1", "yes")
 
-# Project Name: `r params$project_name`
+m <- rbindlist(lapply(f_metrics, fread), fill = TRUE)
+if (!nrow(m)) stop("No per-library QC metrics were staged.")
+m[, sample_id := as.character(sample_id)]
+# Status in words. FIXABLE libraries are kept unless --qc_keep_fixable false.
+m[, status := fcase(grepl("SUCCESS", status_flag), "PASS",
+                    grepl("FIXABLE", status_flag), "FIXABLE",
+                    default = "FAIL")]
+m[, kept_forward := status == "PASS" | (status == "FIXABLE" & keep_fixable)]
+m[, reason := fcase(
+  status_flag == "CELL:FAILURE", sprintf("only %s cells passed the per-cell filters (needs %s)", pub_fmt(n_observed_cells), pub_fmt(thr$nobs)),
+  status_flag == "SAMPLE:FAILURE", "library metric below cutoff with saturation > 70% (or a metric missing from Cell Ranger)",
+  status_flag == "SAMPLE:FIXABLE", sprintf("under-sequenced (saturation %.0f%%); more reads would help", seq_saturation),
+  default = "")]
 
-```{r setup, message = FALSE, warning = FALSE, echo = TRUE}
-#| include: false
-
-# Project parameters 
-project_name <- params$project_name
-input_metrics_report <- strsplit(
-  params$input_metrics_report, split = ';')[[1]]
-
-# Dataflow/Computational parameters
-n_threads <- params$n_threads
-n_memory <- params$n_memory
-
-# Output parameters
-work_directory <- params$workdir
-timestamp <- params$timestamp
-auto_save <- params$auto_save
-
-knitr::opts_chunk$set(echo = TRUE)
-knitr::opts_knit$set(
-  root.dir = work_directory,
-  error = TRUE
-  )
-
-```
-
-## Loading library
-
-```{r library, message = FALSE, warning = FALSE, echo = TRUE}
-#| output: false
-#| code-fold: true
-
-library(readr)
-library(dplyr)
-library(ggplot2)
-library(DT)
-
-```
-
-## Report interactive table
-
-```{r merging_report, message = FALSE, warning = FALSE, echo = TRUE}
-#| code-fold: true
-
-metric_report_db <- data.frame()
-
-for (sample_metric in input_metrics_report) {
-  metric_report_tmp <- read_csv(file = sample_metric)
-  metric_report_db <- rbind(
-        metric_report_db,
-        metric_report_tmp
-    )
-
+# Optional sample metadata: patient grouping makes every per-library view
+# readable at cohort scale.
+meta <- NULL
+if (nzchar(P$input_exp_table) && file.exists(P$input_exp_table)) {
+  meta <- tryCatch(unique(fread(P$input_exp_table), by = "sample"), error = function(e) NULL)
 }
+if (!is.null(meta) && "sample" %in% names(meta)) {
+  keepc <- intersect(c("sample", "patient_id", "timepoint", "batch", "origin", "sample_type", "condition"), names(meta))
+  m <- merge(m, meta[, ..keepc], by.x = "sample_id", by.y = "sample", all.x = TRUE)
+}
+has_patient <- "patient_id" %in% names(m) && any(!is.na(m$patient_id) & nzchar(as.character(m$patient_id)))
+if (has_patient) m[is.na(patient_id) | !nzchar(as.character(patient_id)), patient_id := "(no patient_id)"]
+m[, group := if (has_patient) as.character(patient_id) else "all libraries"]
+# Library order used by every per-library figure: by patient, then by cells kept.
+setorder(m, group, -n_observed_cells)
+lib_order <- m$sample_id
 
+# Per-cell table (one row per called barcode), when the QC step wrote it.
+cells <- if (length(f_cells)) rbindlist(lapply(f_cells, fread), fill = TRUE) else NULL
+has_cells <- !is.null(cells) && nrow(cells) > 0
+if (has_cells) cells[, sample_id := factor(as.character(sample_id), levels = lib_order)]
+
+state_col <- c(PASS = PUB_STATE[["good"]], FIXABLE = PUB_STATE[["warning"]], FAIL = PUB_STATE[["critical"]])
 ```
 
-```{r}
-#| column: screen-inset-shaded
-
-# scratch_table(), not DT::datatable() directly: it renders the same searchable
-# table AND registers it, which is what puts the numbers in front of the in-page
-# agent. A raw DT call is invisible to the agent, so this report could be
-# summarised but not queried — the cohort metrics table is the one thing a reader
-# is most likely to ask about.
-scratch_table(metric_report_db, caption = "Per-sample cohort metrics", page = 15)
-
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-## Cohort QC summary {#cohort-summary}
-
-```{r cohort-compute, include = FALSE}
-# This report previously rendered one interactive table and drew no conclusion
-# from it. It is the ONLY place that sees every sample at once, so it is the
-# only place that can say which samples are outliers, whether sequencing was
-# deep enough, and which filter is actually removing cells.
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
-.m <- as.data.table(metric_report_db)
-.num <- function(x) suppressWarnings(as.numeric(x))
-for (cc in setdiff(names(.m), c("sample_id", "status_flag")))
-  if (!is.numeric(.m[[cc]])) .m[[cc]] <- .num(.m[[cc]])
-.has <- function(x) x %in% names(.m)
-.n_samp <- nrow(.m)
-
-# Outliers judged against the OTHER samples, not an absolute cutoff: what counts
-# as shallow depends on the assay and the cohort.
-.flag_outlier <- function(v) {
-  if (length(v) < 3 || all(is.na(v))) return(rep(FALSE, length(v)))
-  md <- median(v, na.rm = TRUE); dv <- mad(v, na.rm = TRUE)
-  if (!is.finite(dv) || dv == 0) return(rep(FALSE, length(v)))
-  abs(v - md) > 3 * dv
+```{r headline, results = 'asis'}
+n_lib <- nrow(m); n_pass <- sum(m$status == "PASS"); n_fix <- sum(m$status == "FIXABLE"); n_fail <- sum(m$status == "FAIL")
+n_called <- sum(m$n_total_cells, na.rm = TRUE); n_kept <- sum(m[kept_forward == TRUE]$n_observed_cells, na.rm = TRUE)
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %d libraries%s</p>\n\n",
+            htmlEscape(P$project_name), n_lib,
+            if (has_patient) sprintf(" from %d individuals", uniqueN(m$patient_id)) else ""))
+pub_verdict(if (n_fail == 0 && n_fix == 0) "good" else if (n_fail == 0) "warning" else "critical",
+            if (n_fail == 0 && n_fix == 0) "ALL PASS" else sprintf("%d FAIL · %d FIXABLE", n_fail, n_fix),
+            sprintf("<b>%s cells</b> from %d libraries go forward to the merge (%.1f%% of the %s barcodes Cell Ranger called).%s%s",
+                    pub_fmt(n_kept), sum(m$kept_forward), 100 * n_kept / max(1, n_called), pub_fmt(n_called),
+                    if (n_fail) sprintf(" <b>%d dropped</b>: %s.", n_fail, paste(m[status == "FAIL"]$sample_id, collapse = ", ")) else "",
+                    if (n_fix) sprintf(" %d under-sequenced libraries are %s.", n_fix, if (keep_fixable) "kept" else "dropped") else ""))
+med <- function(x) stats::median(x, na.rm = TRUE)
+pub_tiles(list(
+  list(value = n_lib, label = "libraries", state = "info"),
+  list(value = n_pass, label = "pass", state = "good"),
+  list(value = n_fix, label = "fixable (under-sequenced)", state = if (n_fix) "warning" else "good",
+       sub = if (keep_fixable) "kept" else "dropped"),
+  list(value = n_fail, label = "fail (dropped)", state = if (n_fail) "critical" else "good"),
+  list(value = pub_fmt(n_kept), label = "cells going forward", sub = sprintf("%.1f%% of called", 100 * n_kept / max(1, n_called)), state = "info"),
+  list(value = pub_fmt(med(m$median_umi_per_cell)), label = "median UMIs per cell", sub = "median across libraries", state = "info"),
+  list(value = pub_fmt(med(m$median_genes_per_cell)), label = "median genes per cell", sub = "median across libraries", state = "info"),
+  list(value = pub_fmt(med(m$mean_reads_per_cell)), label = "mean reads per cell", sub = "median across libraries", state = "info")))
+if (n_fail) {
+  ft <- m[status == "FAIL", .(library = sample_id, patient = if (has_patient) patient_id else NA, why = reason)]
+  pub_note(paste0("<b>Dropped at QC</b> (none of their cells reach later stages):<ul>",
+                  paste(sprintf("<li><b>%s</b>%s: %s</li>", ft$library,
+                                ifelse(is.na(ft$patient), "", sprintf(" (%s)", ft$patient)), ft$why), collapse = ""),
+                  "</ul>Each library's own QC report shows its distributions and the cutoff it missed."),
+           type = "caution", title = sprintf("%d %s dropped", n_fail, if (n_fail == 1) "library" else "libraries"))
 }
 ```
 
-```{r cohort-findings, results = 'asis'}
-.fixable <- if (.has("status_flag")) .m[grepl("FIXABLE", status_flag)]$sample_id else character(0)
-.failed <- if (.has("status_flag")) .m[!grepl("SUCCESS|FIXABLE", status_flag)]$sample_id else character(0)
-.tot <- if (.has("n_observed_cells")) sum(.m$n_observed_cells, na.rm = TRUE) else NA
+# Scorecard: every library against every cutoff {#sec-scorecard}
 
-msg <- sprintf("**%d sample%s** processed%s.", .n_samp, ifelse(.n_samp == 1, "", "s"),
-               if (!is.na(.tot)) sprintf(", yielding **%s cells** after QC",
-                                         format(.tot, big.mark = ",")) else "")
-# Braced deliberately: at top level R terminates `if (cond) expr` at the
-# newline and then fails on a bare `else`. (Inside {} it would parse fine.)
-if (length(.failed)) {
-  msg <- paste(msg, sprintf(
-    "**Sample(s) %s did not pass** and are excluded from everything downstream.",
-    paste(.failed, collapse = ", ")))
+```{r score-text, results = 'asis'}
+pub_step(
+  what = "Each library was judged on four Cell Ranger metrics (cells called, mean reads per cell, median genes and median UMIs per cell) and then on how many cells survived the per-cell filters. Under-sequenced libraries (saturation 70% or less) are FIXABLE; others that miss a cutoff FAIL.",
+  how = "One row per library, one column per check. Colour is the value relative to its cutoff (on a log scale), so every column reads the same way: blue passes comfortably, white sits at the cutoff, red is below it. Hover for the exact value. Rows are grouped by individual where the metadata names one.")
+```
+
+```{r scorecard}
+chk <- list(
+  "cells called"        = list(v = m$estimate_n_cells,      t = thr$cells),
+  "mean reads / cell"   = list(v = m$mean_reads_per_cell,   t = thr$reads),
+  "median genes / cell" = list(v = m$median_genes_per_cell, t = thr$genes),
+  "median UMIs / cell"  = list(v = m$median_umi_per_cell,   t = thr$umi),
+  "cells after QC"      = list(v = m$n_observed_cells,      t = thr$nobs))
+ratio <- sapply(chk, function(x) log2(pmax(1e-3, x$v) / x$t))
+raw   <- sapply(chk, function(x) x$v)
+rn <- sprintf("%s%s  [%s]", m$sample_id, if (has_patient) sprintf(" · %s", m$patient_id) else "", m$status)
+rownames(ratio) <- rownames(raw) <- rn
+z <- ratio; z[] <- pmax(-3, pmin(3, ratio))   # pmax(scalar, m) drops dim()
+# Reversed diverging scale: above the cutoff is blue (good), below is red.
+w <- pub_heatmap(z, raw, colourbar = "log2(value / cutoff)", diverging = TRUE, zmid = 0, reverse = TRUE,
+                 text_fmt = function(v) pub_fmt(v), height = max(360, 16 * nrow(z) + 170))
+w <- plotly::layout(w, yaxis = list(tickfont = list(size = 9)), margin = list(l = 330))
+pub_fig(w, "QC scorecard",
+        sprintf("%d libraries × 5 checks. A red cell is a check the library failed; a column with many reds points to the cutoff rather than the libraries. Cutoffs: cells called ≥ %s, mean reads ≥ %s, median genes ≥ %s, median UMIs ≥ %s, cells after QC ≥ %s.",
+                nrow(m), pub_fmt(thr$cells), pub_fmt(thr$reads), pub_fmt(thr$genes), pub_fmt(thr$umi), pub_fmt(thr$nobs)))
+```
+
+```{r status-table}
+tb <- m[, .(library = sample_id, individual = if (has_patient) patient_id else NA_character_, status, reason,
+            `cells called` = estimate_n_cells, `cells kept` = n_observed_cells,
+            `% kept` = round(100 * n_observed_cells / pmax(1, n_total_cells), 1),
+            `mean reads/cell` = mean_reads_per_cell, `median genes` = median_genes_per_cell,
+            `median UMIs` = median_umi_per_cell, `saturation %` = seq_saturation)]
+if (!has_patient) tb[, individual := NULL]
+pub_table(tb, "Every library: status and the numbers behind it",
+          "Sort any column; the CSV button exports the full table.", page = 15, digits = 1)
+```
+
+# Sequencing depth {#sec-depth}
+
+```{r depth-text, results = 'asis'}
+pub_step(
+  what = "Compared how deeply each library was sequenced with how saturated it is: the fraction of reads that were duplicates of a UMI already seen.",
+  how = sprintf("Libraries left of the dashed line have fewer than %s reads per cell. Below 70%% saturation (horizontal line) more sequencing still finds new molecules, which is what makes an under-sequenced library FIXABLE rather than a failure. Point size is the number of cells kept.", pub_fmt(thr$reads)))
+```
+
+```{r depth-scatter}
+d <- m[is.finite(mean_reads_per_cell) & is.finite(seq_saturation)]
+p <- plotly::plot_ly()
+for (st in c("PASS", "FIXABLE", "FAIL")) {
+  dd <- d[status == st]; if (!nrow(dd)) next
+  p <- plotly::add_trace(p, data = dd, x = ~mean_reads_per_cell, y = ~seq_saturation, type = "scatter", mode = "markers",
+                         name = st, marker = list(color = state_col[[st]], opacity = 0.85, line = list(color = "white", width = 1),
+                                                  size = ~pmax(7, pmin(26, sqrt(pmax(1, n_observed_cells)) / 4))),
+                         text = sprintf("<b>%s</b>%s<br>%s reads/cell<br>saturation %.1f%%<br>%s cells kept<br>%s",
+                                        dd$sample_id, if (has_patient) paste0(" · ", dd$patient_id) else "",
+                                        pub_fmt(dd$mean_reads_per_cell), dd$seq_saturation, pub_fmt(dd$n_observed_cells), dd$status),
+                         hoverinfo = "text")
+}
+p <- plotly::layout(p, shapes = list(
+  list(type = "line", x0 = thr$reads, x1 = thr$reads, yref = "paper", y0 = 0, y1 = 1, line = list(dash = "dash", color = PUB_INK)),
+  list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = 70, y1 = 70, line = list(dash = "dot", color = PUB_MUTED))))
+pub_fig(pub_layout(p, xlab = "mean reads per cell", ylab = "sequencing saturation (%)", height = 480,
+                   xaxis = list(type = "log", tickformat = "~s")),
+        "Depth against saturation, one point per library",
+        "Bottom-left is the FIXABLE corner: shallow and unsaturated, so another sequencing run would recover it. Top-left (shallow but saturated) means the library has little complexity to sequence, and more reads will not help.")
+```
+
+```{r depth-mapping}
+mc <- intersect(c("pct_exonic", "pct_intronic", "pct_mapped_genome"), names(m))
+if (length(mc) == 3 && any(is.finite(m$pct_exonic))) {
+  mm <- m[, .(cat = sample_id, Exonic = pct_exonic, Intronic = pct_intronic,
+              `Intergenic / other` = pmax(0, pct_mapped_genome - pct_exonic - pct_intronic),
+              `Unmapped / multi` = pmax(0, 100 - pct_mapped_genome))]
+  long <- melt(mm, id.vars = "cat", variable.name = "grp", value.name = "val")
+  long[, val := val / 100]
+  pub_fig(pub_sbar(long, xlab = "share of reads", order = lib_order,
+                   colours = c(Exonic = "#2a78d6", Intronic = "#8fb7e6", `Intergenic / other` = "#eda100", `Unmapped / multi` = "#cfcfcf"),
+                   height = max(320, 15 * nrow(mm) + 150)) |>
+            plotly::layout(yaxis = list(tickfont = list(size = 9))),
+          "Where each library's reads went",
+          "A library with a much higher intronic share than its neighbours was likely prepared differently (nuclei rather than whole cells) or lost cytoplasm; that shows up later as a batch effect.")
+}
+```
+
+# Cell yield: what the per-cell filter removed {#sec-yield}
+
+```{r yield-text, results = 'asis'}
+pub_step(
+  what = sprintf("Every called barcode was filtered at %s–%s genes and under %s%% mitochondrial reads. This section counts, per library, what each filter removed.",
+                 pub_fmt(thr$fmin), pub_fmt(thr$fmax), thr$mito),
+  how = "The bars split each library's called barcodes into kept cells and the filter that removed the rest, so a library losing most cells to one filter stands out. A cohort-wide red (mitochondrial) band usually means the tissue has high mitochondrial content and the cutoff deserves a second look, not that every library is damaged.")
+```
+
+```{r yield-bars}
+yc <- intersect(c("n_fail_genes_low", "n_fail_genes_high", "n_fail_mito"), names(m))
+if (length(yc) == 3) {
+  # Sequential attribution, matching the per-library waterfall.
+  y <- m[, .(cat = sample_id, kept = n_observed_cells, tot = pmax(1, n_total_cells),
+             low = n_fail_genes_low, high = n_total_cells - n_thr_features_cells - n_fail_genes_low,
+             mito = n_thr_features_cells - n_observed_cells)]
+  long <- rbind(y[, .(cat, grp = "kept", val = kept / tot)],
+                y[, .(cat, grp = sprintf("removed: < %s genes", pub_fmt(thr$fmin)), val = low / tot)],
+                y[, .(cat, grp = sprintf("removed: ≥ %s genes", pub_fmt(thr$fmax)), val = pmax(0, high) / tot)],
+                y[, .(cat, grp = sprintf("removed: mito ≥ %s%%", thr$mito), val = pmax(0, mito) / tot)])
+  cols <- setNames(c("#1baf7a", "#eda100", "#6250d6", "#e34948"), unique(long$grp))
+  pub_fig(pub_sbar(long, xlab = "share of called barcodes", order = lib_order, colours = cols,
+                   height = max(320, 15 * nrow(y) + 150)) |> plotly::layout(yaxis = list(tickfont = list(size = 9))),
+          "Kept cells and the filter that removed the rest, per library",
+          sprintf("Across the cohort the filters removed %s barcodes for too few genes, %s for too many and %s for mitochondrial content.",
+                  pub_fmt(sum(y$low)), pub_fmt(sum(pmax(0, y$high))), pub_fmt(sum(pmax(0, y$mito)))))
 } else {
-  msg <- paste(msg, "All samples passed the QC gate.")
+  y <- m[, .(cat = sample_id, kept = n_observed_cells / pmax(1, n_total_cells))]
+  pub_fig(pub_hbar(data.frame(label = y$cat, value = 100 * y$kept), xlab = "% of called barcodes kept", suffix = "%"),
+          "Share of called barcodes kept, per library")
 }
-if (length(.fixable)) {
-  msg <- paste(msg, sprintf(paste(
-    "**Sample(s) %s are FIXABLE**: the library is under-sequenced (a sample-level",
-    "depth metric is below its cutoff), but its cells passed the per-cell filters",
-    "and are kept unless the run set `--qc_keep_fixable false`. Expect lower gene",
-    "counts per cell in these libraries than in the rest."),
-    paste(.fixable, collapse = ", ")))
-}
-scratch_finding(msg, type = if (length(.failed) || length(.fixable)) "caution" else "note",
-                title = "Cohort status")
+```
 
-# --- which filter is doing the work -----------------------------------------
-if (all(c("n_total_cells","n_thr_features_cells","n_observed_cells") %in% names(.m))) {
-  .lost_gene <- sum(.m$n_total_cells - .m$n_thr_features_cells, na.rm = TRUE)
-  .lost_mito <- sum(.m$n_thr_features_cells - .m$n_observed_cells, na.rm = TRUE)
-  .lost_all  <- .lost_gene + .lost_mito
-  .kept <- 100 * sum(.m$n_observed_cells, na.rm = TRUE) / max(1, sum(.m$n_total_cells, na.rm = TRUE))
-  m2 <- sprintf(paste("Across the cohort **%.1f%%** of barcodes were retained.",
-                      "Of the **%s** cells removed, **%s (%.0f%%)** went to the gene-count",
-                      "filter and **%s (%.0f%%)** to the mitochondrial filter."),
-                .kept, format(.lost_all, big.mark = ","),
-                format(.lost_gene, big.mark = ","), 100 * .lost_gene / max(1, .lost_all),
-                format(.lost_mito, big.mark = ","), 100 * .lost_mito / max(1, .lost_all))
-  if (.lost_gene == 0) m2 <- paste(m2,
-    "**The gene-count filter removed nothing**, so it is not currently constraining this",
-    "cohort -- every cell lost was lost to mitochondrial content. Tightening the gene",
-    "threshold would have no effect; the mitochondrial cutoff is the one that matters here.")
-  if (.lost_mito == 0) m2 <- paste(m2,
-    "**The mitochondrial filter removed nothing** -- worth confirming the `MT-` gene",
-    "prefix matches this reference, since a prefix mismatch produces exactly this result.")
-  scratch_finding(m2, type = "note", title = "Which filter is removing cells")
-}
+# Per-cell distributions across libraries {#sec-dist}
 
-# --- sequencing depth / saturation ------------------------------------------
-if (.has("seq_saturation")) {
-  .st <- .m$seq_saturation[is.finite(.m$seq_saturation)]
-  if (length(.st)) {
-    .low <- .m[is.finite(seq_saturation) & seq_saturation < 50]$sample_id
-    m3 <- sprintf("Sequencing saturation ranges **%.1f%% to %.1f%%** (median %.1f%%).",
-                  min(.st), max(.st), median(.st))
-    if (length(.low)) m3 <- paste(m3, sprintf(paste(
-      "**Sample(s) %s are below 50%%**, meaning a substantial fraction of transcripts",
-      "remain unsampled -- deeper sequencing would still recover new genes, and these",
-      "samples will show artificially low gene counts relative to the rest."),
-      paste(.low, collapse = ", ")))
-    else m3 <- paste(m3, "All samples are adequately saturated, so gene-count differences",
-                     "between them reflect biology rather than sequencing depth.")
-    scratch_finding(m3, type = if (length(.low)) "caution" else "note",
-                    title = "Sequencing saturation")
+```{r dist-text, results = 'asis'}
+pub_step(
+  what = "Plotted the full per-cell distribution of each QC metric for every library, before filtering, so the cutoffs can be judged against the data they cut.",
+  how = "Each row is one library (a random 1,500 barcodes where it has more); the line inside marks its mean. Red dashed lines are the cutoffs. A library whose whole distribution is shifted against its neighbours differs in quality or in cell composition; a cutoff that slices through the body of many distributions is too strict for this tissue.")
+```
+
+::: {.panel-tabset}
+
+## Genes per cell
+
+```{r dist-genes}
+if (has_cells) {
+  pub_fig(pub_ridges(cells[, .(group = sample_id, value = nFeature_RNA)], "genes per cell (log)", log = TRUE,
+                     vlines = c(thr$fmin, thr$fmax), max_per_group = 1500) |>
+            plotly::layout(xaxis = list(dtick = 1, tickformat = "~s")),
+          "Genes detected per cell, every library", "Dashed lines: the minimum and maximum gene cutoffs.")
+} else cat("Per-cell tables were not staged for this run.")
+```
+
+## UMIs per cell
+
+```{r dist-umi}
+if (has_cells) {
+  pub_fig(pub_ridges(cells[, .(group = sample_id, value = nCount_RNA)], "UMIs per cell (log)", log = TRUE, max_per_group = 1500) |>
+            plotly::layout(xaxis = list(dtick = 1, tickformat = "~s")),
+          "UMIs per cell, every library", "Library size is not filtered on directly; it moves with genes per cell.")
+}
+```
+
+## Mitochondrial %
+
+```{r dist-mito}
+if (has_cells) {
+  pub_fig(pub_ridges(cells[, .(group = sample_id, value = pmin(percent_mito, 100))], "mitochondrial reads (%)",
+                     vlines = thr$mito, max_per_group = 1500),
+          "Mitochondrial share per cell, every library", "Dashed line: the mitochondrial cutoff.")
+}
+```
+
+## Complexity
+
+```{r dist-cx}
+if (has_cells && "log10_genes_per_umi" %in% names(cells)) {
+  pub_fig(pub_ridges(cells[, .(group = sample_id, value = log10_genes_per_umi)], "log10 genes / log10 UMIs",
+                     vlines = 0.8, max_per_group = 1500),
+          "Library complexity per cell", "Below about 0.80 (dashed), few genes account for many UMIs: low-complexity cells such as red blood cells or dying cells.")
+}
+```
+
+:::
+
+# Outlier libraries {#sec-outliers}
+
+```{r out-text, results = 'asis'}
+pub_step(
+  what = "Summarised each library by the medians of its kept cells and compared every library with the rest of the cohort.",
+  how = "Colour is how many standard deviations a library sits from the cohort for that metric (computed on robust scales: median and MAD). Rows are clustered so libraries with a similar profile sit together; a block of libraries sharing a profile is often a batch. Values beyond ±2.5 are outlined in the table below.")
+```
+
+```{r outliers}
+oc <- c("median UMIs" = "median_umi_kept", "median genes" = "median_genes_kept", "median mito %" = "median_mito_kept",
+        "median ribo %" = "median_ribo_kept", "top-20 genes %" = "median_top20_kept",
+        "mean reads/cell" = "mean_reads_per_cell", "saturation %" = "seq_saturation",
+        "% kept" = "pct_kept", "intronic %" = "pct_intronic")
+m[, pct_kept := 100 * n_observed_cells / pmax(1, n_total_cells)]
+oc <- oc[oc %in% names(m)]
+X <- as.matrix(m[, ..oc]); colnames(X) <- names(oc); rownames(X) <- m$sample_id
+X <- X[, colSums(is.finite(X)) >= 2, drop = FALSE]
+if (nrow(X) >= 3 && ncol(X) >= 2) {
+  # Robust z with a floor on the spread (10% of the median): when libraries
+  # are near-identical on a metric, a tiny MAD turns trivial differences into
+  # "outliers" of 20+ SD.
+  Z <- apply(X, 2, function(v) { md <- stats::median(v, na.rm = TRUE)
+                                 s <- max(stats::mad(v, na.rm = TRUE), 0.1 * abs(md), na.rm = TRUE)
+                                 if (!is.finite(s) || s == 0) s <- 1; (v - md) / s })
+  Z[!is.finite(Z)] <- 0
+  ord <- if (nrow(Z) > 2) stats::hclust(stats::dist(Z))$order else seq_len(nrow(Z))
+  Zc <- Z[ord, , drop = FALSE]; Zc[] <- pmax(-4, pmin(4, Zc))
+  # Collected and returned together: inside an if-block only the LAST value
+  # prints, which is how this heatmap went missing.
+  out_fig <- pub_fig(pub_heatmap(Zc, X[ord, , drop = FALSE], colourbar = "robust z", diverging = TRUE, zmid = 0,
+                      height = max(360, 15 * nrow(Zc) + 170)) |> plotly::layout(yaxis = list(tickfont = list(size = 9))),
+          "Each library against the cohort",
+          "Red is above the cohort's typical value, blue below. Mitochondrial % and top-20-gene % in red, or genes and UMIs in blue, mark a library of lower quality than its peers.")
+  fl <- which(abs(Z) > 2.5, arr.ind = TRUE)
+  if (nrow(fl)) {
+    ft <- data.table(library = rownames(Z)[fl[, 1]], metric = colnames(Z)[fl[, 2]],
+                     value = round(X[cbind(fl[, 1], fl[, 2])], 2), `robust z` = round(Z[fl], 1))
+    setorder(ft, -`robust z`)
+    out_tab <- pub_table(ft, "Library metrics more than 2.5 robust SDs from the cohort", page = 10)
+  } else out_tab <- NULL
+  htmltools::tagList(out_fig, out_tab)
+}
+```
+
+```{r by-patient, results = 'asis'}
+if (has_patient && uniqueN(m$patient_id) >= 2) {
+  cat("\n\n# Quality by individual {#sec-patient}\n\n")
+  pub_step(
+    what = "Grouped the libraries by the individual they came from.",
+    how = "Each point is one library. An individual whose libraries all sit low on genes or high on mitochondrial share differs in tissue handling or composition, which later analysis should account for rather than mistake for biology.")
+}
+```
+
+```{r by-patient-fig}
+if (has_patient && uniqueN(m$patient_id) >= 2) {
+  pts <- function(col, ylab, logy = FALSE) {
+    p <- plotly::plot_ly(m, x = ~patient_id, y = m[[col]], type = "box", boxpoints = "all", jitter = 0.4, pointpos = 0,
+                         marker = list(size = 6, color = unname(state_col[m$status]), line = list(color = "white", width = 0.5)),
+                         line = list(color = "#9a9a9a"), fillcolor = "rgba(42,120,214,0.06)",
+                         text = sprintf("%s<br>%s", m$sample_id, m$status), hoverinfo = "text+y", showlegend = FALSE)
+    pub_layout(p, ylab = ylab, height = 360, legend = FALSE,
+               yaxis = if (logy) list(type = "log", tickformat = "~s") else list(),
+               xaxis = list(title = list(text = ""), tickangle = -30))
   }
-}
-
-# --- per-metric outliers -----------------------------------------------------
-.checkcols <- intersect(c("median_genes_per_cell","median_umi_per_cell",
-                          "mean_reads_per_cell","seq_saturation","n_observed_cells"),
-                        names(.m))
-if (.n_samp >= 3 && length(.checkcols)) {
-  .out <- rbindlist(lapply(.checkcols, function(cc) {
-    f <- .flag_outlier(.m[[cc]])
-    if (!any(f)) return(NULL)
-    data.table(metric = cc, sample = .m$sample_id[f], value = .m[[cc]][f],
-               cohort_median = median(.m[[cc]], na.rm = TRUE))
-  }))
-  if (length(.out) && nrow(.out)) {
-    scratch_finding(sprintf(paste("**%d sample-metric combination(s)** sit more than 3 MADs",
-                                  "from the cohort median (%s). These are the samples most",
-                                  "likely to drive batch effects downstream."),
-                            nrow(.out), paste(unique(.out$sample), collapse = ", ")),
-                    type = "caution", title = "Outlying samples")
-    scratch_table(.out, caption = "Metrics more than 3 MADs from the cohort median")
-  } else {
-    scratch_finding("No sample deviates more than 3 MADs from the cohort median on any QC metric.",
-                    type = "note", title = "Outlying samples")
-  }
-} else if (.n_samp < 3) {
-  scratch_finding(sprintf(paste("With only %d sample%s, outlier detection across samples is",
-                                "not meaningful -- a median and MAD need at least three points."),
-                          .n_samp, ifelse(.n_samp == 1, "", "s")),
-                  type = "note", title = "Outlying samples")
+  g <- htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:8px;",
+                      pts("n_observed_cells", "cells kept", TRUE), pts("median_genes_per_cell", "median genes per cell"),
+                      pts(if ("median_mito_kept" %in% names(m)) "median_mito_kept" else "seq_saturation",
+                          if ("median_mito_kept" %in% names(m)) "median mitochondrial %" else "saturation %"),
+                      pts("mean_reads_per_cell", "mean reads per cell", TRUE))
+  pub_fig(g, "Library quality by individual", "Point colour is the library's QC status (green pass, amber fixable, red fail).")
 }
 ```
 
-```{r cohort-retention-figure, message = FALSE, warning = FALSE}
-#| fig-width: 9
-#| fig-height: 4
-if (all(c("n_total_cells","n_thr_features_cells","n_observed_cells") %in% names(.m))) {
-  .r <- rbindlist(list(
-    .m[, .(sample_id, stage = "removed: low gene count",
-           cells = n_total_cells - n_thr_features_cells)],
-    .m[, .(sample_id, stage = "removed: high mitochondrial",
-           cells = n_thr_features_cells - n_observed_cells)],
-    .m[, .(sample_id, stage = "retained", cells = n_observed_cells)]))
-  .r[, stage := factor(stage, levels = c("retained", "removed: low gene count",
-                                         "removed: high mitochondrial"))]
-  .r[, tip := sprintf("%s\n%s\n%s cells", sample_id, stage, format(cells, big.mark = ","))]
-  ggplot(.r, aes(sample_id, cells, fill = stage, text = tip)) +
-    geom_col(width = .7) +
-    scale_fill_manual(values = c("retained" = "#0d366b",
-                                 "removed: low gene count" = "#8fb4dd",
-                                 "removed: high mitochondrial" = "#8c1d18"), name = NULL) +
-    scale_y_continuous(labels = scales::comma, expand = expansion(mult = c(0, .08))) +
-    coord_flip() +
-    labs(title = "Barcode fate per sample",
-         subtitle = "a tall red segment means the mitochondrial cutoff is doing the filtering",
-         x = NULL, y = "barcodes") +
-    theme_scratch()
-}
+# Outputs and parameters {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+fwrite(m, file.path("data", paste0(P$project_name, "_qc_library_summary.csv")))
+pub_outputs(
+  list(sprintf("qc/data/%s_qc_library_summary.csv", P$project_name), "One row per library: status, reason, Cell Ranger metrics, per-filter counts and medians of kept cells."),
+  list("qc/data/<library>_qc_cells.csv.gz", "One row per called barcode, per library: every QC metric and which filter removed it."),
+  list("qc/report/notebook_<library>.html", "Each library's own QC report."),
+  list("qc/data/bpcells_counts/ , qc/data/*_object.RDS", "The merged, doublet-filtered object the clustering stage reads."))
+pr <- data.frame(cutoff = c("cells called (library)", "mean reads per cell (library)", "median genes per cell (library)",
+                            "median UMIs per cell (library)", "minimum genes per cell", "maximum genes per cell",
+                            "maximum mitochondrial %", "minimum cells after QC", "FIXABLE libraries"),
+                 value = c(pub_fmt(thr$cells), pub_fmt(thr$reads), pub_fmt(thr$genes), pub_fmt(thr$umi), pub_fmt(thr$fmin),
+                           pub_fmt(thr$fmax), thr$mito, pub_fmt(thr$nobs), if (keep_fixable) "kept" else "dropped"))
 ```
 
-```{r cohort-depth-figure, message = FALSE, warning = FALSE}
-#| fig-width: 8.5
-#| fig-height: 4.5
-if (all(c("mean_reads_per_cell","median_genes_per_cell") %in% names(.m))) {
-  .d <- copy(.m)
-  .d[, tip := sprintf("%s\n%s reads/cell\n%s genes/cell%s", sample_id,
-                      format(round(mean_reads_per_cell), big.mark = ","),
-                      format(round(median_genes_per_cell), big.mark = ","),
-                      if ("seq_saturation" %in% names(.d))
-                        sprintf("\n%.1f%% saturation", seq_saturation) else "")]
-  .aes <- if ("seq_saturation" %in% names(.d))
-    aes(mean_reads_per_cell, median_genes_per_cell, colour = seq_saturation, text = tip)
-  else aes(mean_reads_per_cell, median_genes_per_cell, text = tip)
-  ggplot(.d, .aes) +
-    geom_point(size = 3.2) +
-    { if ("seq_saturation" %in% names(.d))
-        scale_colour_gradient(low = "#8c1d18", high = "#0d366b", name = "saturation %") } +
-    scale_x_log10(labels = scales::comma) +
-    labs(title = "Sequencing depth against library complexity",
-         subtitle = "a sample low and left is undersequenced; low and right is genuinely low-complexity",
-         x = "mean reads per cell", y = "median genes per cell") +
-    theme_scratch()
-}
+```{r params-table}
+pub_table(pr, "Cutoffs this run used", "Set with the --qc_thr_* parameters.")
 ```
 
-## Parameters log
+<details><summary>Session info</summary>
 
-```{r params_log, message = FALSE, warning = FALSE, echo = TRUE}
-#| code-fold: true
-
-print(
-  list(
-      project_name = project_name,
-      input_metrics_report = input_metrics_report,
-      work_directory = work_directory,
-      auto_save = auto_save
-  )
-)
-
-```
-
-## Session info
-
-```{r session_info, message = FALSE, warning = FALSE, echo = TRUE}
-#| code-fold: true
-
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>
