@@ -18,7 +18,8 @@ process SCYTPE_AGGREGATE_ANNOTATION {
         path("_freeze/${notebook_aggregate.baseName}")                          , emit: cache
         path("data/${params.project_name}_sctype_agg_annotation_object.RDS")   , emit: seurat_rds
         path("report/${notebook_aggregate.baseName}.html")                      , emit: html
-        path("figures/**")                                                      , emit: figures
+        path("figures/**")                                                      , emit: figures, optional: true
+        path("data/${params.project_name}_sctype_final_annotation.csv")       , emit: final_csv, optional: true
 
     when:
         task.ext.when == null || task.ext.when
