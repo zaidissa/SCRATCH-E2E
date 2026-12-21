@@ -230,7 +230,21 @@ workflow QC {
                         log.warn "QC: ${sample} is FIXABLE and is DROPPED (--qc_keep_fixable false)."
                     return keep_fixable
                 }
-                s.endsWith('SUCCESS.txt')
+                if (s.endsWith('SUCCESS.txt')) return true
+                // Anything else is DROPPED. This used to happen in silence: a
+                // 106-library GBM run lost 7 libraries at QC and the only trace
+                // was Numbat later reporting "No post-QC cells" for their BAMs.
+                // The file's content says which rule failed (the notebook
+                // writes it); reading it costs nothing and keeps QC cached.
+                def why = ''
+                try { why = status.text.trim() } catch (ignored) { }
+                def reason = why == 'CELL:FAILURE'
+                    ? "fewer than ${params.qc_thr_n_observed_cells} cells passed the per-cell filters (qc_thr_n_observed_cells)"
+                    : why == 'SAMPLE:FAILURE'
+                    ? "a cellranger library metric (cells, reads, genes or UMIs per cell) is below its qc_thr_* cutoff while sequencing saturation is above 70%, so more sequencing would not fix it -- or the metric is missing from metrics_summary.csv"
+                    : "status '${why ?: status.name}'"
+                log.warn "QC: ${sample} FAILED and is DROPPED: ${reason}. Its cells are not in any later stage. See its QC report and the QC summary table."
+                return false
             }
             .map    { sample, object, status -> object }
             .collect()

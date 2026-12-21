@@ -230,16 +230,56 @@ seurat_object$reference_label[is.na(seurat_object$reference_label) |
 #
 # Off unless --cnv_infercnv_max_cells_per_group is set; see that parameter in
 # nextflow.config for why this is opt-in rather than a default.
+#
+# EXCEPT when the counts are on disk (BPCells). The object is on disk precisely
+# because the whole cohort has more than 2^31-1 non-zeros, so it can never be
+# brought into memory for inferCNV: with no cap the task stopped ~6 min in, on
+# every attempt (Cirro, 2026-12-19, 106 GBM libraries). Sampling is then the only
+# way inferCNV runs at all, so it is switched on and the report says so.
+.infercnv_auto_cap <- 5000L
+infercnv_capped_automatically <- FALSE
+infercnv_sampling <- NULL
+if ((is.na(max_cells_per_group) || max_cells_per_group <= 0L) && scratch_has_bpcells(seurat_object)) {
+  max_cells_per_group <- .infercnv_auto_cap
+  infercnv_capped_automatically <- TRUE
+  message(sprintf(paste("[inferCNV] counts are on disk (cohort over the in-memory limit), so each",
+                        "annotation group is sampled to at most %s cells, spread evenly across",
+                        "samples. Set --cnv_infercnv_max_cells_per_group to choose the number."),
+                  format(max_cells_per_group, big.mark = ",")))
+}
+
+# Spread a group's quota evenly over its samples, so a sampled group still
+# represents every library instead of mostly the largest ones: each sample gets
+# an equal share, and what small samples cannot use goes to the others.
+.infercnv_sample_group <- function(bc, smp, cap) {
+  if (length(bc) <= cap) return(bc)
+  if (is.null(smp)) return(sample(bc, cap))
+  by   <- split(bc, smp)
+  left <- vapply(by, length, integer(1))
+  take <- integer(length(by)); rem <- cap
+  while (rem > 0L && any(left > 0L)) {
+    idx <- which(left > 0L)
+    # Fewer cells left to hand out than samples: one more each to `rem` of them.
+    if (rem < length(idx)) idx <- idx[sample.int(length(idx), rem)]
+    add <- pmin(left[idx], max(1L, rem %/% length(idx)))
+    take[idx] <- take[idx] + add; left[idx] <- left[idx] - add; rem <- rem - sum(add)
+  }
+  unlist(Map(function(x, k) if (k > 0L) sample(x, k) else character(0), by, take), use.names = FALSE)
+}
+
 if (!is.na(max_cells_per_group) && max_cells_per_group > 0L) {
   .by   <- split(colnames(seurat_object), seurat_object$reference_label)
   .size <- vapply(.by, length, integer(1))
+  .smp_cap_col <- c("sample_id", "orig.ident", "sample")[
+                    c("sample_id", "orig.ident", "sample") %in% colnames(seurat_object@meta.data)][1]
   if (any(.size > max_cells_per_group)) {
     # Fixed seed: the same object must give the same subsample on a retry, or a
     # resumed run would silently call CNV on different cells.
     set.seed(022003)
+    .smp_all <- if (is.na(.smp_cap_col)) NULL else
+                  setNames(as.character(seurat_object@meta.data[[.smp_cap_col]]), colnames(seurat_object))
     .keep <- unlist(lapply(.by, function(bc)
-                 if (length(bc) > max_cells_per_group)
-                     sample(bc, max_cells_per_group) else bc),
+                 .infercnv_sample_group(bc, if (is.null(.smp_all)) NULL else .smp_all[bc], max_cells_per_group)),
                use.names = FALSE)
     message(sprintf(
       "[inferCNV] capping %d group(s) at %s cells: %s cells -> %s cells. %s",
@@ -249,6 +289,10 @@ if (!is.na(max_cells_per_group) && max_cells_per_group > 0L) {
                     .size[.size > max_cells_per_group], max_cells_per_group),
             collapse = "; ")))
     message("[inferCNV] cells not sampled receive NO inferCNV score.")
+    infercnv_sampling <- list(cap = max_cells_per_group, auto = infercnv_capped_automatically,
+                              before = ncol(seurat_object), after = length(.keep),
+                              groups = names(.size)[.size > max_cells_per_group],
+                              by_sample = !is.null(.smp_all))
     seurat_object <- seurat_object[, .keep]
   }
 }
@@ -716,6 +760,28 @@ if (!is.na(.col_ct) && "genomwide_cnv_proportion" %in% names(.md)) {
          x = "genome-wide CNV proportion (log1p)", y = NULL) +
     theme_scratch() +
     theme(panel.grid.major.y = element_line(colour = "grey93", linewidth = .3))
+}
+```
+
+```{r infercnv-sampling-finding, results = 'asis'}
+# Say up front when inferCNV saw a sample of the cells: every number below
+# describes the sampled cells, and unsampled cells carry no inferCNV score.
+if (!is.null(infercnv_sampling)) {
+  scratch_finding(sprintf(paste(
+    "inferCNV ran on **%s of %s cells**: %s sampled to at most **%s cells per group**%s",
+    "(%s). Cells that were not sampled have **no inferCNV score**; CNV_CONCORDANCE and",
+    "STRATIFY use the other callers (Numbat) or the annotation label for them.%s"),
+    format(infercnv_sampling$after, big.mark = ","), format(infercnv_sampling$before, big.mark = ","),
+    if (length(infercnv_sampling$groups) == 1) "one group was" else
+      sprintf("%d groups were", length(infercnv_sampling$groups)),
+    format(infercnv_sampling$cap, big.mark = ","),
+    if (infercnv_sampling$by_sample) ", spread evenly across samples" else "",
+    paste(infercnv_sampling$groups, collapse = ", "),
+    if (infercnv_sampling$auto)
+      paste(" This was switched on **automatically** because the counts are kept on disk:",
+            "the full cohort is over the in-memory limit and inferCNV cannot run on it whole.",
+            "Set `--cnv_infercnv_max_cells_per_group` to choose the number.") else ""),
+    type = "caution", title = "inferCNV ran on a sample of cells")
 }
 ```
 

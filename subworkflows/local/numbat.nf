@@ -215,7 +215,9 @@ workflow NUMBAT {
                     if (bam_only || obj_only) {
                         println "WARNING: Numbat will phase ${matched.size()} of " +
                             "${bam_keys.size()} BAM librar(ies). " +
-                            (bam_only ? "No post-QC cells for: ${bam_only.join(', ')}. " : '') +
+                            (bam_only ? "No post-QC cells for: ${bam_only.join(', ')} -- dropped at QC " +
+                                        "(see the 'QC: ... FAILED and is DROPPED' warnings) or a BAM folder " +
+                                        "named differently from its sample. " : '') +
                             (obj_only ? "No BAM for: ${obj_only.join(', ')}. " : '') +
                             "Those libraries get NO Numbat call, and STRATIFY falls back to " +
                             "the other callers or the annotation label for their cells. " +

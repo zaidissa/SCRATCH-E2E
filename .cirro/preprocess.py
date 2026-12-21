@@ -277,6 +277,43 @@ def merge_exp_tables(tables: dict) -> pd.DataFrame:
     return merged
 
 
+# Cirro bookkeeping columns: never sample metadata.
+_SAMPLESHEET_SKIP = {"sample", "readgroup", "fastq_1", "fastq_2", "sampleIndex"}
+
+
+def add_samplesheet_columns(merged: pd.DataFrame, samplesheet) -> tuple:
+    """Carry the launch samplesheet's extra columns into the merged table.
+
+    The merged table is stacked from each input dataset's OWN metadata table,
+    written when that dataset was aligned. Columns added to the samples in
+    Cirro afterwards (here `origin` and `subject_id`) lived only in this run's
+    samplesheet and were dropped, so no later stage could see them -- Numbat
+    reported "no sample-type column" although the samplesheet had one.
+
+    Only columns the merged table LACKS are added, joined by sample name: the
+    per-dataset tables stay the source of truth for every column they have.
+    Pure, so it can be tested off-platform. Returns (table, added column names).
+    """
+    if samplesheet is None or len(samplesheet) == 0 or "sample" not in samplesheet.columns:
+        return merged, []
+    extra = [c for c in samplesheet.columns
+             if c not in _SAMPLESHEET_SKIP and c not in merged.columns]
+    if not extra:
+        return merged, []
+    sheet = samplesheet[["sample"] + extra].copy()
+    sheet["sample"] = sheet["sample"].astype(str)
+    # One row per sample (a samplesheet can carry one row per lane/readgroup).
+    sheet = sheet.groupby("sample", as_index=False).first()
+    out = merged.copy()
+    out["sample"] = out["sample"].astype(str)
+    out = out.merge(sheet, on="sample", how="left")
+    # A column that is blank for every sample adds nothing.
+    added = [c for c in extra if out[c].notna().any()
+             and out[c].astype(str).str.strip().replace("nan", "").ne("").any()]
+    out = out.drop(columns=[c for c in extra if c not in added])
+    return out, added
+
+
 def expand_to_all_inputs(ds: PreprocessDataset, start: str) -> None:
     """Use EVERY input dataset, not only the first.
 
@@ -389,6 +426,10 @@ def expand_to_all_inputs(ds: PreprocessDataset, start: str) -> None:
                     "Use the form's 'Sample metadata table' to supply one table for all inputs."
                 ) from exc
         merged = merge_exp_tables(tables)
+        merged, added = add_samplesheet_columns(merged, getattr(ds, "samplesheet", None))
+        if added:
+            ds.logger.info("  metadata: added from the launch samplesheet (absent from the "
+                           "input datasets' own tables): " + ", ".join(added))
         merged.to_csv("exp_table_all_inputs.csv", index=False)
         ds.add_param("input_exp_table", "${launchDir}/exp_table_all_inputs.csv", overwrite=True)
         n_smp = merged["sample"].nunique()
