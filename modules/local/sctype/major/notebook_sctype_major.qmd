@@ -704,11 +704,16 @@ pub_step(
 
 ```{r mk}
 am <- as.data.table(all_markers)
+# FindAllMarkers returns a frame with no columns when nothing passes (e.g. a
+# population that re-clusters into a single cluster has nothing to compare).
+has_markers <- nrow(am) > 0 && all(c("gene", "cluster", "avg_log2FC", "pct.1") %in% names(am))
+if (has_markers) {
 am[, cluster := as.character(cluster)]
 if (!"p_val_adj" %in% names(am)) am[, p_val_adj := p.adjust(p_val, "bonferroni")]
 # Ranked by fold change among genes expressed in at least 25% of the
 # cluster's cells: by fold change alone, genes seen in a few cells dominate.
 top <- am[p_val_adj < 0.05 & avg_log2FC > 0 & pct.1 >= 0.25][order(cluster, -avg_log2FC)][, head(.SD, 3), by = cluster]
+mk_out <- list()   # returned together at the end: inside an if-block only the last value prints
 if (nrow(top)) {
   genes <- unique(top$gene)
   dd <- am[gene %in% genes & cluster %in% clv]
@@ -724,7 +729,7 @@ if (nrow(top)) {
                        text = sprintf("<b>%s</b> · cluster %s<br>log2 FC %.2f<br>in %.0f%% of the cluster vs %.0f%% elsewhere<br>adjusted p %s",
                                       dd$gene, dd$cluster, dd$avg_log2FC, 100 * dd$pct.1, 100 * dd$pct.2, format.pval(dd$p_val_adj, digits = 2)),
                        hoverinfo = "text")
-  pub_fig(pub_layout(p, height = max(380, 22 * K + 170), legend = FALSE,
+  mk_out$dot <- pub_fig(pub_layout(p, height = max(380, 22 * K + 170), legend = FALSE,
                      xaxis = list(title = list(text = ""), tickangle = -55, tickfont = list(size = 9), categoryorder = "array", categoryarray = genes),
                      yaxis = list(title = list(text = ""), categoryorder = "array", categoryarray = rev(ylev), tickfont = list(size = 10)),
                      margin = list(l = 220, b = 110)),
@@ -733,10 +738,12 @@ if (nrow(top)) {
 }
 tt <- am[p_val_adj < 0.05 & avg_log2FC > 0 & pct.1 >= 0.25][order(cluster, -avg_log2FC)][, head(.SD, 10), by = cluster]
 tt[, label := ev$label[match(cluster, ev$cluster)]]
-pub_table(tt[, .(cluster, label, gene, `log2 FC` = round(avg_log2FC, 2), `% in cluster` = round(100 * pct.1, 1),
+mk_out$tab <- pub_table(tt[, .(cluster, label, gene, `log2 FC` = round(avg_log2FC, 2), `% in cluster` = round(100 * pct.1, 1),
                  `% elsewhere` = round(100 * pct.2, 1), `adjusted p` = format.pval(p_val_adj, digits = 2, eps = 1e-300))],
           "Top ten up-regulated genes per cluster", "Genes in at least 25% of the cluster's cells, ranked by fold change. Adjusted p: Bonferroni over all genes tested (Seurat).", page = 10)
 fwrite(am, file.path("data", paste0(project_name, "_", OUT_TAG, "_markers.csv")))
+htmltools::tagList(mk_out)
+} else htmltools::HTML("<div class='callout callout-style-default callout-note'><div class='callout-body'>No gene passed the marker thresholds: with a single cluster there is nothing to compare it with.</div></div>")
 ```
 
 
