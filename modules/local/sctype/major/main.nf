@@ -26,7 +26,10 @@ process SCYTPE_MAJOR_ANNOTATION {
         path("data/${params.project_name}_major_annotation.list.txt")    , emit: major_list
         path("report/${notebook_major.baseName}.html")                   , emit: html
         // path("_freeze/**/figure-html/*.png")                             , emit: figures
-        path ("figures/**")                                              , emit: figures
+        // Optional: figures are now interactive (inside the HTML report); a run
+        // that draws no static figure must not fail on an empty figures/ folder.
+        path ("figures/**")                                              , emit: figures, optional: true
+        path("data/${params.project_name}_major_markers.csv")            , emit: markers, optional: true
 
     when:
         task.ext.when == null || task.ext.when
