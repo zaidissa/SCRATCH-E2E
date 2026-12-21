@@ -21,6 +21,7 @@ process SEURAT_CLUSTER {
 
         path("figures/**"), emit: figure_files, optional: true
         path("data/${params.project_name}_cluster_object.RDS"), emit: seurat_rds
+        path("data/${params.project_name}_cluster_summary.csv"), emit: summary, optional: true
         // The loader for objects whose counts are on disk, published beside the
         // object so a researcher working from downloaded results has it.
         path("data/scratch_bpcells.R"), emit: loader, optional: true

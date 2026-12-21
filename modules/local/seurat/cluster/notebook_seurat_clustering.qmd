@@ -1,24 +1,22 @@
 ---
-title: "Module - Clustering"
-description: | 
-  Description
+title: "Clustering"
+subtitle: "SCRATCH · clustering stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
-    fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   project_name: 'Test'
   seurat_object: './data/project_reduction_object-5.RDS'
@@ -38,13 +36,9 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -53,28 +47,7 @@ local({
 })
 ```
 
-```{r scratch-table-save, include = FALSE}
-# Save every table shown in this report as a CSV, published under <stage>/figures/tables/.
-if (exists("scratch_table", mode = "function") && !exists(".scratch_table_shown")) {
-  .scratch_table_shown <- scratch_table
-  scratch_table <- function(df, caption = NULL, ...) {
-    try({
-      if (!is.null(df) && NROW(df)) {
-        dir.create("figures/tables", recursive = TRUE, showWarnings = FALSE)
-        stem <- if (!is.null(caption) && nzchar(caption)) caption else
-          paste0("table_", length(list.files("figures/tables")) + 1L)
-        stem <- substr(gsub("^_|_$", "", gsub("[^A-Za-z0-9]+", "_", stem)), 1, 80)
-        utils::write.csv(as.data.frame(df), file.path("figures/tables", paste0(stem, ".csv")),
-                         row.names = FALSE)
-      }
-    }, silent = TRUE)
-    .scratch_table_shown(df, caption = caption, ...)
-  }
-}
-```
-
-```{r setup, include = FALSE, message = FALSE, warning = FALSE, echo = FALSE}
-#| include: false
+```{r setup, include = FALSE}
 
 # Project parameters 
 project_name <- params$project_name
@@ -122,25 +95,13 @@ knitr::opts_knit$set(
 
 ```
 
-## Loading library
-
-```{r library}
-#| echo: false
-
-library(readr)
-library(dplyr)
-library(ggplot2)
-library(patchwork)
-library(Seurat)
-library(BPCells)
-library(ROGUE)
-library(SCP)
-
+```{r library, include = FALSE}
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(ggplot2); library(patchwork); library(Seurat); library(BPCells); library(data.table)
+})
 ```
 
-## Folder structure
-
-```{r project_directory}
+```{r project_directory, include = FALSE}
 
 if(!dir.exists(work_directory)) {
   dir.create(work_directory, recursive = T)
@@ -153,10 +114,7 @@ for(sub_directory in c('data', 'figures')) {
 
 ```
 
-## Loading Seurat object
-
-```{r loading_rds}
-#| code-fold: true
+```{r loading_rds, results = "hide"}
 
 # Reading the reduction object. It is BPCells-backed: its counts/data layers are
 # lazy transforms over the on-disk store staged at data/bpcells_counts, so
@@ -245,10 +203,7 @@ set.seed(random_seed)
 
 ```
 
-## Unifying sample layers
-
 ```{r seurat_rejoin}
-#| code-fold: true
 
 if(length(seurat_object@assays$RNA@layers) > 1) {
   
@@ -257,8 +212,6 @@ if(length(seurat_object@assays$RNA@layers) > 1) {
 }
 
 ```
-
-## Input validation
 
 ```{r basic_input_validation}
 
@@ -296,15 +249,7 @@ reduction_variable <- integration_method(method = input_integration_dimension)
 
 ```
 
-::: {.callout-warning}
-The clustering step will be performed over the **`r reduction_variable`** reduction.
-:::
-
-## Finding neighbors and clusters
-
-```{r finding_neighbors}
-#| code-fold: true
-#| warning: false
+```{r finding_neighbors, results = "hide"}
 
 # Finding clusters
 seurat_object <- FindNeighbors(
@@ -330,18 +275,7 @@ seurat_object <- RunUMAP(
 
 ```
 
-## Saving the clustered object
-
-The object is saved **here, straight after clustering and UMAP, before a single
-figure is drawn**. Nothing below this point modifies `seurat_object` -- every
-figure and table reads its metadata and UMAP coordinates -- so the file written
-here is identical to the one the notebook used to write at its very end. What
-changes is what a plotting failure can cost: on 2026-12-17 one sample-coloured
-UMAP killed a 5-hour, 240 GB clustering task three times over, and the clustered
-object went down with it each time.
-
-```{r materialise_layers}
-#| code-fold: true
+```{r materialise_layers, results = "hide"}
 
 # Objects that fit are realised into ordinary in-memory matrices, so they open
 # anywhere with plain readRDS() and no BPCells. A cohort past dgCMatrix's
@@ -405,41 +339,8 @@ if (length(.bp_layers)) {
 
 ```
 
-```{r materialise-finding, results = 'asis'}
-if (length(.bp_layers)) {
-  if (length(.kept_ondisk)) {
-    scratch_finding(sprintf(paste(
-      "This cohort has **%s** non-zero counts, more than the %s an in-memory",
-      "sparse matrix can index, so layer(s) **%s** stay as on-disk BPCells matrices.",
-      "The object is still ONE .RDS with the whole analysis; its counts live in the",
-      "`bpcells_counts` folder published at `<project>/qc/data/`. Later stages stage",
-      "that folder automatically. To open the object yourself, keep the two together",
-      "and load it with `source(\"scratch_bpcells.R\"); obj <- scratch_read_object(\"<file>.RDS\")`",
-      "(BPCells must be installed). `scratch_bpcells.R` is published next to this object, in",
-      "`<project>/cluster/data/`. The malignant and non-malignant compartments written by",
-      "stratification are normally small enough to be saved in memory and open with plain `readRDS()`."),
-      format(.nnz, big.mark = ",", scientific = FALSE),
-      format(.nnz_ceiling, big.mark = ",", scientific = FALSE), paste(.kept_ondisk, collapse = ', ')),
-      type = "note", title = "Counts kept on disk (large cohort)")
-  } else {
-    scratch_finding(sprintf(paste(
-      "Layer(s) **%s** were realised from the on-disk BPCells store into in-memory",
-      "sparse matrices, so the published object loads in the downstream containers",
-      "(none of which ship BPCells). The store itself is unchanged."),
-      paste(.materialised, collapse = ', ')),
-      type = "note", title = "Counts materialised for downstream stages")
-  }
-}
-```
-
 ```{r object_dump}
-
-if(auto_save) {
-
-  saveRDS(seurat_object, file = paste0('./data/', project_name, '_cluster_object.RDS'))
-
-}
-
+if (auto_save) saveRDS(seurat_object, file = paste0('./data/', project_name, '_cluster_object.RDS'))
 ```
 
 ```{r after-save-error-policy, include = FALSE}
@@ -450,937 +351,296 @@ if(auto_save) {
 knitr::opts_chunk$set(error = TRUE)
 ```
 
-## Cluster overview
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
 
-```{r cluster-metadata}
-#| code-fold: true
-
-# Everything from here on is read-only reporting. It works from ONE small table
-# (cluster, sample, patient, dataset, QC metrics, UMAP coordinates) pulled out of
-# the object once, so no figure touches the expression matrix except the
-# downsampled feature dot plot at the end.
-#
-# Every figure is built through .safe_gg(): construction AND layout run inside
-# tryCatch, so a figure that cannot be drawn becomes a printed note rather than a
-# failed task. Every plotting chunk is also `error: true` as a second net.
-suppressPackageStartupMessages({ library(data.table); library(ggplot2) })
-
-.safe_gg <- function(what, expr) {
-  p <- tryCatch(expr, error = function(e) {
-    message(what, ": figure not built (", conditionMessage(e), ")"); NULL })
-  if (is.null(p)) return(NULL)
-  ok <- tryCatch({
-    if (inherits(p, "patchwork")) patchwork::patchworkGrob(p) else ggplot2::ggplotGrob(p)
-    TRUE
-  }, error = function(e) {
-    message(what, ": figure could not be laid out (", conditionMessage(e), ")"); FALSE })
-  if (ok) p else NULL
-}
-
-.md_raw <- seurat_object@meta.data
-.pick <- function(cands) { hit <- intersect(cands, names(.md_raw)); if (length(hit)) hit[1] else NA_character_ }
-.col_sample  <- .pick(c("orig.ident", "sample_id", "sample", "Samples"))
-.col_patient <- .pick(c("patient_id", "patient", "donor_id", "donor", "individual"))
-.col_dataset <- .pick(c("dataset", "study", "dataset_id", "site", "batch"))
-.col_mt      <- .pick(c("percent.mt", "percent_mt", "percent_mito", "percent.mito", "pct_counts_mt", "subsets_Mito_percent", "mitoRatio"))
-.col_ncount  <- .pick(c("nCount_RNA", "nCount", "total_counts"))
-.col_nfeat   <- .pick(c("nFeature_RNA", "nFeature", "n_genes_by_counts"))
-
-# The samplesheet leaves patient_id blank for many libraries; read_csv turns a
-# blank into NA, a hand-edited sheet into "" or "NA". All of them mean "unknown".
-.blank_to_unknown <- function(x) {
-  x <- trimws(as.character(x))
-  x[is.na(x) | !nzchar(x) | toupper(x) %in% c("NA", "NAN", "NULL", "NONE", "N/A")] <- "unknown"
-  x
-}
-
-.cl <- droplevels(as.factor(.md_raw$seurat_clusters))
-.lv <- levels(.cl)
-if (!anyNA(suppressWarnings(as.numeric(.lv)))) .lv <- .lv[order(as.numeric(.lv))]
-
-.md <- data.table(
-  cell    = rownames(.md_raw),
-  cluster = factor(as.character(.cl), levels = .lv),
-  sample  = if (!is.na(.col_sample)) .blank_to_unknown(.md_raw[[.col_sample]]) else "all cells",
-  patient = if (!is.na(.col_patient)) .blank_to_unknown(.md_raw[[.col_patient]]) else "unknown"
-)
-# A dataset/site column is used only when it groups libraries: one level per
-# library (batch == sample) adds nothing the sample heatmap does not already say.
-# It is NOT derived from orig.ident prefixes -- library names in this cohort do
-# not follow one convention, so a prefix rule would invent groupings.
-.use_dataset <- FALSE
-if (!is.na(.col_dataset)) {
-  .md[, dataset := .blank_to_unknown(.md_raw[[.col_dataset]])]
-  .n_ds <- uniqueN(.md$dataset)
-  .use_dataset <- .n_ds >= 2 && .n_ds < uniqueN(.md$sample)
-}
-if (!is.na(.col_ncount)) .md[, nCount := as.numeric(.md_raw[[.col_ncount]])]
-if (!is.na(.col_nfeat))  .md[, nFeature := as.numeric(.md_raw[[.col_nfeat]])]
-if (!is.na(.col_mt))     .md[, pct_mt := as.numeric(.md_raw[[.col_mt]])]
-
-.emb <- tryCatch(Embeddings(seurat_object, reduction = "umap")[.md$cell, 1:2, drop = FALSE],
-                 error = function(e) NULL)
-if (!is.null(.emb)) { .md[, UMAP_1 := .emb[, 1]]; .md[, UMAP_2 := .emb[, 2]] }
-rm(.emb, .md_raw)
-
-.n_cells <- nrow(.md)
-.K  <- nlevels(.md$cluster)
-.n_samples <- uniqueN(.md$sample)
-
-# Patient bookkeeping, reported in the finding below rather than silently filled.
-.pt_unknown_cells   <- .md[patient == "unknown", .N]
-.pt_unknown_samples <- uniqueN(.md[patient == "unknown", sample])
-.pt_known <- setdiff(unique(.md$patient), "unknown")
-
-# Stratified downsample for per-cell figures (violins, feature dot plot): at most
-# ~50k cells, every cluster represented, small clusters kept whole.
+```{r report-data}
+# Everything below is read-only reporting from ONE small per-cell table
+# (cluster, library, individual, QC, UMAP). No figure touches the expression
+# matrix except the marker panel, which reads a stratified downsample.
+md0 <- seurat_object@meta.data
+pick <- function(c) { h <- intersect(c, names(md0)); if (length(h)) h[1] else NA_character_ }
+blank <- function(x) { x <- trimws(as.character(x)); x[is.na(x) | !nzchar(x) | toupper(x) %in% c("NA", "NAN", "NULL", "NONE", "N/A")] <- "(no metadata)"; x }
+col_lib <- pick(c("orig.ident", "sample_id", "sample")); col_pt <- pick(c("patient_id", "patient", "donor_id", "donor", "individual"))
+col_mt <- pick(c("percent_mito", "percent.mt", "percent.mito"))
+cl <- droplevels(as.factor(md0$seurat_clusters)); lv <- levels(cl)
+if (!anyNA(suppressWarnings(as.numeric(lv)))) lv <- lv[order(as.numeric(lv))]
+D <- data.table(cell = rownames(md0), cluster = factor(as.character(cl), levels = lv),
+                library = if (!is.na(col_lib)) blank(md0[[col_lib]]) else "all",
+                individual = if (!is.na(col_pt)) blank(md0[[col_pt]]) else "(no metadata)",
+                umi = as.numeric(md0$nCount_RNA), genes = as.numeric(md0$nFeature_RNA),
+                mito = if (!is.na(col_mt)) as.numeric(md0[[col_mt]]) else NA_real_)
+U <- tryCatch(Embeddings(seurat_object, reduction = "umap")[D$cell, 1:2, drop = FALSE], error = function(e) NULL)
+if (!is.null(U)) { D[, u1 := U[, 1]]; D[, u2 := U[, 2]] }
+rm(md0, U)
+n_cells <- nrow(D); K <- nlevels(D$cluster)
+inds <- setdiff(unique(D$individual), "(no metadata)"); has_pt <- length(inds) >= 1
+n_lib <- uniqueN(D$library)
 set.seed(random_seed)
-.per_cluster_cap <- max(200L, ceiling(50000 / max(1L, .K)))
-.ds <- .md[, .I[if (.N > .per_cluster_cap) sample(.N, .per_cluster_cap) else seq_len(.N)], by = cluster]$V1
+# Stratified downsample for per-cell figures: every cluster represented, small
+# clusters kept whole, at most ~60k points per UMAP.
+cap <- max(300L, ceiling(60000 / max(1L, K)))
+ds <- D[, .I[if (.N > cap) sample(.N, cap) else seq_len(.N)], by = cluster]$V1
+cl_cols <- setNames(pub_cols(K), lv)
 
-# Figure dimensions that follow the data, so 40 clusters or 106 samples never get
-# crammed into a fixed canvas.
-.w_clusters <- min(24, max(7, 0.28 * .K + 3))
-.h_clusters <- min(24, max(4.5, 0.22 * .K + 2))
-.h_samples  <- min(40, max(5, 0.13 * .n_samples + 3))
-.h_patients <- min(30, max(4, 0.18 * max(1, length(.pt_known) + 1) + 2.5))
+# Per-cluster composition by individual: share, effective number of
+# individuals (exp of Shannon entropy) and enrichment of the top individual
+# relative to its share of the cohort.
+grp <- if (has_pt && length(inds) >= 2) "individual" else "library"
+cs <- D[, .N, by = c("cluster", grp)]; setnames(cs, grp, "g")
+cs[, share := N / sum(N), by = cluster]
+coh <- D[, .(coh = .N / n_cells), by = grp]; setnames(coh, grp, "g")
+pur <- cs[, .(cells = sum(N), top = g[which.max(share)], top_share = max(share),
+              eff = exp(-sum(share * log(share)))), by = cluster]
+pur <- merge(pur, coh, by.x = "top", by.y = "g")
+pur[, enrich := top_share / coh]
+pur[, flag := top_share >= 0.9 & enrich >= 1.25 & uniqueN(D[[grp]]) >= 2]
+setorder(pur, cluster)
 
-# Colour helpers: 8 validated hues, then everything else folded to grey.
-.fold_fill <- function(x, max_levels = 8L, other = "Other") {
-  x <- as.character(x)
-  real <- x[x != "unknown"]
-  keep <- names(sort(table(real), decreasing = TRUE))
-  keep <- keep[seq_len(min(max_levels, length(keep)))]
-  out <- ifelse(x == "unknown", "unknown", ifelse(x %in% keep, x, other))
-  factor(out, levels = c(keep, other, "unknown"))
-}
-.fold_values <- function(f, other = "Other") {
-  lv <- levels(f)
-  real <- setdiff(lv, c(other, "unknown"))
-  c(setNames(scratch_colours(length(real)), real), setNames("#b9bfc2", other),
-    unknown = "#6f7577")[lv]
+# QC per cluster against the cohort.
+qc <- D[, .(cells = .N, umi = median(umi), genes = median(genes), mito = median(mito)), by = cluster]
+med_all <- D[, .(umi = median(umi), genes = median(genes), mito = median(mito))]
+qc[, low_q := (genes < 0.5 * med_all$genes) | (!is.na(mito) & mito > 2 * med_all$mito & mito > 5)]
+setorder(qc, cluster)
+```
+
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells · %d libraries%s</p>\n\n",
+            htmltools::htmlEscape(project_name), pub_fmt(n_cells), n_lib, if (has_pt) sprintf(" · %d individuals", length(inds)) else ""))
+nflag <- sum(pur$flag); nlow <- sum(qc$low_q)
+pub_verdict(if (nflag > K / 3 || nlow) "warning" else "good", sprintf("%d CLUSTERS", K),
+            sprintf("Leiden clustering at resolution <b>%s</b> on the first <b>%s</b> dimensions of <code>%s</code> found %d clusters, from %s to %s cells.%s%s",
+                    thr_resolution, thr_npc, reduction_variable, K, pub_fmt(min(pur$cells)), pub_fmt(max(pur$cells)),
+                    if (nflag) sprintf(" <b>%d %s drawn almost entirely (≥ 90%%) from one %s</b>; in a tumour that is expected for malignant cells, elsewhere it points to batch.", nflag, if (nflag == 1) "cluster is" else "clusters are", grp) else "",
+                    if (nlow) sprintf(" <b>%d %s few genes or a high mitochondrial share</b> for the cohort: damaged cells, or naturally small cells such as platelets, red cells or neutrophils (check its marker genes before removing it).", nlow, if (nlow == 1) "cluster has" else "clusters have") else ""))
+pub_tiles(list(
+  list(value = K, label = "clusters", sub = sprintf("resolution %s", thr_resolution), state = "info"),
+  list(value = pub_fmt(n_cells), label = "cells clustered", state = "info"),
+  list(value = thr_npc, label = "dimensions used", sub = reduction_variable, state = "info"),
+  list(value = pub_fmt(median(pur$cells)), label = "median cluster size", state = "info"),
+  list(value = nflag, label = sprintf("single-%s clusters", grp), sub = "≥ 90% from one, enriched",
+       state = if (nflag) "warning" else "good"),
+  list(value = nlow, label = "low-complexity clusters", sub = "few genes or high mito", state = if (nlow) "warning" else "good"),
+  list(value = if (length(.kept_ondisk)) "on disk" else "in memory", label = "counts in the saved object",
+       sub = if (length(.kept_ondisk)) "open with scratch_read_object()" else "opens with readRDS()", state = "info")))
+if (length(.kept_ondisk))
+  pub_note(sprintf("This cohort has <b>%s</b> non-zero counts, more than the %s an in-memory sparse matrix can hold, so the saved object keeps its counts on disk in <code>&lt;project&gt;/qc/data/bpcells_counts</code>. Later stages stage that folder automatically. To open the object yourself keep the two together and use <code>source(\"scratch_bpcells.R\"); obj &lt;- scratch_read_object(\"&lt;file&gt;.RDS\")</code> (needs BPCells); <code>scratch_bpcells.R</code> is published next to the object in <code>&lt;project&gt;/cluster/data/</code>.",
+                   pub_fmt(.nnz), pub_fmt(.nnz_ceiling)), type = "note", title = "Counts kept on disk (large cohort)")
+```
+
+# The clusters {#sec-clusters}
+
+```{r umap-text, results = 'asis'}
+pub_step(
+  what = sprintf("Built a shared-nearest-neighbour graph on the first %s dimensions of <code>%s</code>, cut it into clusters with the Leiden algorithm at resolution %s, and drew a UMAP from the same dimensions.", thr_npc, reduction_variable, thr_resolution),
+  how = "UMAP places similar cells near each other, but distances between distant groups and the size of a cloud carry no meaning. Use it to see which clusters are distinct and which blend; read cluster sizes and compositions from the bar charts, not from the picture. Click a legend entry to hide a cluster; double-click to show only that one.")
+```
+
+```{r umap-cluster}
+if ("u1" %in% names(D)) {
+  d <- D[ds]
+  p <- plotly::plot_ly()
+  for (k in lv) {
+    dd <- d[cluster == k]
+    p <- plotly::add_trace(p, x = dd$u1, y = dd$u2, type = "scattergl", mode = "markers", name = k,
+                           marker = list(size = 3, color = cl_cols[[k]], opacity = 0.7),
+                           text = sprintf("cluster %s<br>%s<br>%s", k, dd$library, dd$individual), hoverinfo = "text")
+  }
+  ctr <- D[, .(x = median(u1), y = median(u2)), by = cluster]
+  p <- plotly::add_annotations(p, x = ctr$x, y = ctr$y, text = sprintf("<b>%s</b>", ctr$cluster), showarrow = FALSE,
+                               font = list(size = 12, color = PUB_INK), bgcolor = "rgba(255,255,255,0.75)")
+  p <- pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 640,
+                  legend = list(orientation = "v", x = 1.01, y = 1, font = list(size = 10), title = list(text = "cluster")),
+                  xaxis = list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = ""),
+                  yaxis = list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x"),
+                  margin = list(l = 40, r = 120, t = 20, b = 40))
+  pub_fig(p, "UMAP coloured by cluster",
+          sprintf("%d clusters; labels sit at each cluster's median position.%s", K,
+                  if (length(ds) < n_cells) sprintf(" Up to %s cells per cluster are drawn (%s of %s), so every cluster stays visible.", pub_fmt(cap), pub_fmt(length(ds)), pub_fmt(n_cells)) else ""))
 }
 ```
 
-```{r metadata-finding, results = 'asis'}
-if (is.na(.col_patient)) {
-  scratch_finding(paste(
-    "The object carries no patient column (looked for `patient_id`, `patient`, `donor_id`,",
-    "`donor`, `individual`), so every cell is treated as patient **unknown** and the",
-    "patient-level figures below are skipped. Add `patient_id` to the samplesheet to",
-    "separate donor effects from sample effects."),
-    type = "warning", title = "No patient information")
-} else if (.pt_unknown_cells > 0) {
-  scratch_finding(sprintf(paste(
-    "**%s of %s cells (%.1f%%) from %d of %d samples have a blank `%s`** in the",
-    "samplesheet. They are labelled **unknown** -- not dropped, and not guessed -- in",
-    "every figure and table below. Patient-level purity and the patient enrichment",
-    "heatmap therefore describe only the %d known patient(s); a cluster that looks",
-    "patient-specific may simply be one whose other donors are unlabelled."),
-    format(.pt_unknown_cells, big.mark = ","), format(.n_cells, big.mark = ","),
-    100 * .pt_unknown_cells / .n_cells, .pt_unknown_samples, .n_samples, .col_patient,
-    length(.pt_known)),
-    type = if (.pt_unknown_cells / .n_cells > 0.25) "warning" else "note",
-    title = "Patient identity is incomplete")
-} else {
-  scratch_finding(sprintf(
-    "Every cell has a `%s` (%d patients across %d samples).",
-    .col_patient, length(.pt_known), .n_samples),
-    type = "note", title = "Patient identity")
+::: {.panel-tabset}
+
+## By individual
+
+```{r umap-ind}
+umap_by <- function(col, title) {
+  d <- D[ds]; gv <- d[[col]]; levs <- names(sort(table(gv), decreasing = TRUE))
+  pal <- setNames(pub_cols(length(levs)), levs); pal[names(pal) == "(no metadata)"] <- "#b9bfc2"
+  p <- plotly::plot_ly()
+  for (g in levs) {
+    dd <- d[gv == g]
+    p <- plotly::add_trace(p, x = dd$u1, y = dd$u2, type = "scattergl", mode = "markers", name = g,
+                           marker = list(size = 3, color = pal[[g]], opacity = 0.65),
+                           text = sprintf("%s<br>cluster %s", g, dd$cluster), hoverinfo = "text")
+  }
+  pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 600, legend = if (length(levs) <= 40)
+               list(orientation = "v", x = 1.01, y = 1, font = list(size = 9)) else FALSE,
+             xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""),
+             yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x"),
+             margin = list(l = 40, r = if (length(levs) <= 40) 170 else 20, t = 20, b = 40))
 }
-cat("\n")
-scratch_finding(if (.use_dataset) sprintf(
-  "Dataset/site grouping is taken from the `%s` column (%d groups) and used as a sidebar below.",
-  .col_dataset, uniqueN(.md$dataset)) else paste(
-  "No metadata column groups libraries into datasets or sites (`dataset`, `study`,",
-  "`site`, `batch` were checked; a column with one value per library does not count),",
-  "so no dataset sidebar is drawn. It is not inferred from library-name prefixes."),
-  type = "note", title = "Dataset grouping")
+if ("u1" %in% names(D) && has_pt)
+  pub_fig(umap_by("individual"), "UMAP coloured by individual",
+          "Cells of one individual forming their own island are either that individual's unique biology (malignant cells in a tumour usually do this) or a batch effect; immune and stromal cells from different individuals should intermix.")
 ```
 
-```{r}
-#| label: fig-umap-plot
-#| fig-cap: !expr .opt_cap(sprintf("UMAP of %s cells coloured by Leiden cluster (resolution %s, %d clusters); each label sits at its cluster's median position. Points are rasterised.", format(.n_cells, big.mark = ","), thr_resolution, .K))
-#| fig-cap-location: top
-#| fig-height: 9
-#| fig-width: 9.5
-#| error: true
+## By library
 
-# The old figure (SCP::CellDimPlot, label_repel, one legend entry per cluster) is
-# the same construction that killed the task through the sample UMAP. Here the
-# legend is dropped -- the labels on the clusters ARE the legend -- and labels are
-# placed at cluster medians with no repel layout to fail.
-.p_umap <- .safe_gg("Cluster UMAP", {
-  stopifnot("UMAP_1" %in% names(.md))
-  .cent <- .md[, .(UMAP_1 = median(UMAP_1), UMAP_2 = median(UMAP_2)), by = cluster]
-  .pt_size <- if (.n_cells > 2e5) 0.05 else if (.n_cells > 5e4) 0.15 else if (.n_cells > 1e4) 0.35 else 0.7
-  .geom <- if (requireNamespace("ggrastr", quietly = TRUE))
-    ggrastr::rasterise(geom_point(size = .pt_size, stroke = 0, alpha = 0.7), dpi = 300)
-  else geom_point(size = .pt_size, stroke = 0, alpha = 0.7)
-  # Shuffle draw order so no cluster is systematically painted over.
-  ggplot(.md[sample(nrow(.md))], aes(UMAP_1, UMAP_2, colour = cluster)) +
-    .geom +
-    geom_label(data = .cent, aes(label = cluster), colour = "grey10", fill = "white",
-               alpha = 0.8, size = 3, linewidth = 0.15, label.padding = unit(0.12, "lines")) +
-    scale_colour_manual(values = suppressWarnings(scratch_colours(.K)), guide = "none") +
-    coord_equal() +
-    labs(title = sprintf("%d clusters at resolution %s", .K, thr_resolution),
-         subtitle = sprintf("%s cells, clustered on %s (%d dimensions)",
-                            format(.n_cells, big.mark = ","), reduction_variable, thr_npc),
-         x = "UMAP 1", y = "UMAP 2") +
-    theme_scratch(grid = "none") +
-    theme(axis.text = element_blank(), axis.ticks = element_blank())
-})
-if (!is.null(.p_umap)) .p_umap
+```{r umap-lib}
+if ("u1" %in% names(D))
+  pub_fig(umap_by("library"), "UMAP coloured by library",
+          sprintf("%d libraries.%s", n_lib, if (n_lib > 40) " Too many to tell apart by colour, so the legend is omitted; hover for the library, and read composition from the heatmap below." else ""))
 ```
 
-:::{.callout-tip}
-The @fig-umap-plot presents the overall clustering after running the Leiden algorithm.
 :::
 
-```{r cluster-summary-compute, include = FALSE}
-# Per-cluster summary, computed on ALL cells (metadata only -- cheap).
-.shannon_eff <- function(n) { p <- n / sum(n); p <- p[p > 0]; exp(-sum(p * log(p))) }
-
-.cs <- .md[, .(sample, patient, cluster)]
-.by_cs <- .cs[, .(n = .N), by = .(cluster, sample)]
-.by_cp <- .cs[, .(n = .N), by = .(cluster, patient)]
-
-.cluster_summary <- .md[, .(cells = .N), by = cluster]
-.cluster_summary[, pct_cohort := 100 * cells / .n_cells]
-.cluster_summary <- merge(.cluster_summary, .by_cs[, .(
-  samples = .N,
-  eff_samples = .shannon_eff(n),
-  top_sample = sample[which.max(n)],
-  top_sample_pct = 100 * max(n) / sum(n)), by = cluster], by = "cluster")
-.cluster_summary <- merge(.cluster_summary, .by_cp[patient != "unknown", .(
-  known_patients = .N,
-  top_patient = patient[which.max(n)],
-  top_patient_pct_of_known = 100 * max(n) / sum(n)), by = cluster], by = "cluster", all.x = TRUE)
-.cluster_summary <- merge(.cluster_summary, .by_cp[, .(
-  unknown_patient_pct = 100 * sum(n[patient == "unknown"]) / sum(n)), by = cluster], by = "cluster")
-.cluster_summary[is.na(known_patients), known_patients := 0L]
-if ("nCount" %in% names(.md))
-  .cluster_summary <- merge(.cluster_summary, .md[, .(median_UMI = as.numeric(median(nCount, na.rm = TRUE))), by = cluster], by = "cluster")
-if ("nFeature" %in% names(.md))
-  .cluster_summary <- merge(.cluster_summary, .md[, .(median_genes = as.numeric(median(nFeature, na.rm = TRUE))), by = cluster], by = "cluster")
-if ("pct_mt" %in% names(.md))
-  .cluster_summary <- merge(.cluster_summary, .md[, .(median_pct_mt = as.numeric(median(pct_mt, na.rm = TRUE))), by = cluster], by = "cluster")
-setorder(.cluster_summary, cluster)
-
-.tiny_thr <- 50L
-.tiny <- .cluster_summary[cells < .tiny_thr]
+```{r sizes}
+sz <- pur[, .(label = paste("cluster", cluster), value = cells, colour = cl_cols[as.character(cluster)],
+              hover = sprintf("cluster %s<br>%s cells (%.1f%% of all)", cluster, pub_fmt(cells), 100 * cells / n_cells))]
+pub_fig(pub_hbar(as.data.frame(sz), xlab = "cells") |> plotly::layout(xaxis = list(type = "log", tickformat = "~s")),
+        "Cells per cluster",
+        sprintf("Log scale. The largest cluster holds %.1f%% of cells, the smallest %s cells.", 100 * max(pur$cells) / n_cells, pub_fmt(min(pur$cells))))
 ```
 
-```{r cluster-overview-finding, results = 'asis'}
-.big <- .cluster_summary[which.max(cells)]
-.sml <- .cluster_summary[which.min(cells)]
-.msg <- sprintf(paste(
-  "Leiden clustering at resolution **%s** on **%s** (%d dimensions) gave **%d clusters**",
-  "over **%s cells**. The largest, cluster %s, holds %s cells (%.1f%%); the smallest,",
-  "cluster %s, holds %s (%.2f%%)."),
-  thr_resolution, reduction_variable, thr_npc, .K, format(.n_cells, big.mark = ","),
-  .big$cluster, format(.big$cells, big.mark = ","), .big$pct_cohort,
-  .sml$cluster, format(.sml$cells, big.mark = ","), .sml$pct_cohort)
-if (nrow(.tiny)) .msg <- paste(.msg, sprintf(paste(
-  "**%d cluster(s) (%s) have fewer than %d cells** -- too few for stable markers or",
-  "annotation; check them for doublets or debris before treating them as populations."),
-  nrow(.tiny), paste(.tiny$cluster, collapse = ", "), .tiny_thr))
-if (.big$pct_cohort > 40) .msg <- paste(.msg, sprintf(paste(
-  "One cluster holds %.0f%% of all cells: at this resolution it probably merges",
-  "several populations; a higher `thr_resolution` would split it."), .big$pct_cohort))
-scratch_finding(.msg, type = if (nrow(.tiny) || .big$pct_cohort > 40) "warning" else "note",
-                title = "Clustering result")
+# Composition: which samples each cluster is made of {#sec-composition}
+
+```{r comp-text, results = 'asis'}
+pub_step(
+  what = sprintf("Counted, for every cluster, the cells from each %s.", grp),
+  how = sprintf("The stacked bars give each cluster's make-up; a cluster that is one colour comes from one %s. The enrichment heatmap corrects for size: it compares the cells each %s contributes to a cluster with what it would contribute if it spread across clusters like everyone else (log2 observed / expected). Red is over-represented, blue depleted.", grp, grp))
 ```
 
-```{r}
-#| label: fig-cluster-size
-#| fig-cap: !expr .opt_cap(sprintf("Cells per cluster (%d clusters, %s cells). Bars are labelled with the cell count and the share of the cohort.", .K, format(.n_cells, big.mark = ",")))
-#| fig-width: 8
-#| fig-height: !expr .opt_num(.h_clusters, 6)
-#| error: true
-.p_size <- .safe_gg("Cluster sizes", {
-  d <- copy(.cluster_summary)
-  d[, lab := sprintf("%s (%.1f%%)", format(cells, big.mark = ","), pct_cohort)]
-  ggplot(d, aes(x = cells, y = factor(cluster, levels = rev(levels(cluster))))) +
-    geom_col(fill = SCRATCH_PAL$categorical[1], width = 0.75) +
-    geom_text(aes(label = lab), hjust = -0.08, size = 3, colour = SCRATCH_PAL$ink2) +
-    geom_vline(xintercept = .tiny_thr, linetype = "dashed", colour = "#e34948", linewidth = 0.3) +
-    scale_x_log10(labels = scales::label_comma(), expand = expansion(mult = c(0, 0.25))) +
-    labs(x = "cells (log scale)", y = "cluster",
-         title = "Cluster sizes",
-         subtitle = sprintf("dashed line: %d cells, below which a cluster is too small to annotate reliably", .tiny_thr)) +
-    theme_scratch(grid = "x")
-})
-if (!is.null(.p_size)) .p_size
+```{r comp-bars}
+lvg <- cs[, .(n = sum(N)), by = g][order(-n)]$g
+cols_g <- setNames(pub_cols(length(lvg)), lvg); cols_g[names(cols_g) == "(no metadata)"] <- "#b9bfc2"
+sb <- cs[, .(cat = paste("cluster", cluster), grp = g, val = share)]
+pub_fig(pub_sbar(sb, xlab = sprintf("share of the cluster's cells, by %s", grp), order = paste("cluster", lv), colours = cols_g,
+                 height = max(340, 22 * K + 160)),
+        sprintf("Make-up of each cluster by %s", grp),
+        sprintf("%d %ss. Hover for the exact share.", length(lvg), grp))
 ```
 
-```{r printing_cluster_table, message = FALSE, warning = FALSE}
-rogue_value <- "Skipped"
-
-.cst <- copy(.cluster_summary)
-.dbl_cols <- names(.cst)[vapply(.cst, is.double, logical(1))]
-for (.c in .dbl_cols) set(.cst, j = .c, value = signif(.cst[[.c]], 3))
-scratch_table(.cst, caption = "Cluster summary: size, sample and patient makeup, median QC")
-```
-
-## Cluster composition
-
-```{r}
-#| label: fig-bar-composition
-#| fig-cap: !expr .opt_cap(sprintf("Sample composition of each cluster (%% of the cluster's cells). The %d largest of %d samples have their own colour; the rest are pooled as 'Other' -- the heatmap below names every sample.", min(8L, .n_samples), .n_samples))
-#| fig-width: !expr .opt_num(.w_clusters, 8)
-#| fig-height: 5.5
-#| fig-align: center
-#| error: true
-
-# Replaces SCP::CellStatPlot(stat.by = "orig.ident"), which drew one legend
-# entry per library -- the same 106-entry legend that broke the sample UMAP.
-.stack_bar <- function(var, what) {
-  d <- .md[, .(cluster, grp = .fold_fill(get(var), other = paste("Other", what)))]
-  d <- d[, .(n = .N), by = .(cluster, grp)][, pct := 100 * n / sum(n), by = cluster]
-  ggplot(d, aes(cluster, pct, fill = grp)) +
-    geom_col(width = 0.85, colour = "white", linewidth = 0.15) +
-    scale_fill_manual(values = .fold_values(d$grp, other = paste("Other", what)), name = NULL,
-                      drop = FALSE) +
-    scale_y_continuous(expand = c(0, 0), labels = function(x) paste0(x, "%")) +
-    labs(x = "cluster", y = "share of cluster cells") +
-    theme_scratch(grid = "y")
+```{r comp-roe}
+if (length(lvg) >= 2) {
+  ob <- dcast(cs, g ~ cluster, value.var = "N", fill = 0)
+  M <- as.matrix(ob[, -1, with = FALSE]); rownames(M) <- ob$g
+  E <- outer(rowSums(M), colSums(M)) / sum(M)
+  R <- log2((M + 0.5) / (E + 0.5)); R[] <- pmax(-3, pmin(3, R))
+  raw <- matrix(sprintf("%s cells (expected %.0f)", pub_fmt(as.vector(M)), as.vector(E)), nrow(M))
+  w <- pub_heatmap(R, raw, colourbar = "log2 obs/exp", diverging = TRUE, zmid = 0,
+                   text_fmt = function(v) v, height = max(300, 20 * nrow(R) + 170))
+  w <- plotly::layout(w, xaxis = list(title = list(text = "cluster"), tickangle = 0), yaxis = list(tickfont = list(size = 10)))
+  pub_fig(w, sprintf("Enrichment of each %s in each cluster", grp),
+          "Capped at ±3 (8-fold). A row of red in one column and blue elsewhere is an individual whose cells sit almost only in that cluster.")
 }
-.p_bar_s <- if (.n_samples >= 2) .safe_gg("Sample composition", .stack_bar("sample", "samples") +
-  labs(title = "Which samples make up each cluster")) else NULL
-if (!is.null(.p_bar_s)) .p_bar_s
 ```
 
-:::{.callout-tip}
-The @fig-bar-composition provides an overall view of cell composition across distinct clusters on the dataset.
-:::
-
-```{r}
-#| label: fig-composition-patient
-#| fig-cap: !expr .opt_cap(sprintf("Patient composition of each cluster. %d known patients (largest 8 coloured, others pooled); cells with a blank patient_id are shown as 'unknown' (%.1f%% of cells).", length(.pt_known), 100 * .pt_unknown_cells / .n_cells))
-#| fig-width: !expr .opt_num(.w_clusters, 8)
-#| fig-height: 5.5
-#| error: true
-.p_bar_p <- if (length(.pt_known) >= 1) .safe_gg("Patient composition", .stack_bar("patient", "patients") +
-  labs(title = "Which patients make up each cluster")) else NULL
-if (!is.null(.p_bar_p)) .p_bar_p
+```{r purity}
+pp <- copy(pur)
+p <- plotly::plot_ly(pp, x = ~eff, y = ~100 * top_share, type = "scatter", mode = "markers+text",
+                     text = ~cluster, textposition = "top center", textfont = list(size = 10),
+                     marker = list(size = ~pmax(8, pmin(34, sqrt(cells) / 3)), color = ifelse(pp$flag, "#e34948", "#2a78d6"),
+                                   opacity = 0.8, line = list(color = "white", width = 1)),
+                     hovertext = sprintf("<b>cluster %s</b><br>%s cells<br>%.0f%% from %s (%.1f× its cohort share)<br>effective number of %ss: %.1f",
+                                         pp$cluster, pub_fmt(pp$cells), 100 * pp$top_share, pp$top, pp$enrich, grp, pp$eff), hoverinfo = "text")
+p <- plotly::layout(p, shapes = list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = 90, y1 = 90, line = list(dash = "dash", color = "#c4412c"))))
+pub_fig(pub_layout(p, xlab = sprintf("effective number of %ss in the cluster (log)", grp), ylab = sprintf("%% from its largest %s", grp),
+                   height = 460, legend = FALSE, xaxis = list(type = "log")),
+        sprintf("How many %ss each cluster draws on", grp),
+        sprintf("Top left: clusters from essentially one %s (red: ≥ 90%% and over-represented relative to that %s's size). Bottom right: clusters shared across the cohort. Point size is the number of cells.", grp, grp))
 ```
 
-```{r}
-#| label: fig-composition-dataset
-#| fig-cap: 'Dataset/site composition of each cluster (% of cluster cells). A cluster drawn from a single dataset is a candidate batch effect unless the biology is dataset-specific.'
-#| fig-width: !expr .opt_num(.w_clusters, 8)
-#| fig-height: 5.5
-#| error: true
-.p_bar_d <- if (.use_dataset) .safe_gg("Dataset composition", .stack_bar("dataset", "datasets") +
-  labs(title = "Which datasets make up each cluster")) else NULL
-if (!is.null(.p_bar_d)) .p_bar_d
+```{r purity-table}
+pt <- pur[, .(cluster, cells, `largest contributor` = top, `share %` = round(100 * top_share, 1),
+              `× cohort share` = round(enrich, 2), `effective number` = round(eff, 1), `single-source` = ifelse(flag, "yes", ""))]
+pub_table(pt, sprintf("Cluster composition by %s", grp), "Effective number = exp(Shannon entropy of the shares): 1 means one source, n means n sources contributing equally.", page = 15)
 ```
 
-```{r}
-#| label: fig-cluster-sample-heatmap
-#| fig-cap: !expr .opt_cap(sprintf("Share of each cluster contributed by each sample (column-normalised, %d samples x %d clusters). Rows are grouped by dataset and patient (left sidebars; blank patient_id = 'unknown'). A dark cell in an otherwise pale column is a cluster made of one sample.", .n_samples, .K))
-#| fig-width: !expr .opt_num(min(24, .w_clusters + 2.5), 8)
-#| fig-height: !expr .opt_num(.h_samples, 6)
-#| error: true
-.p_hm <- if (.n_samples >= 2) .safe_gg("Sample x cluster heatmap", {
-  ann <- unique(.md[, c("sample", "patient", if (.use_dataset) "dataset"), with = FALSE])
-  # A sample with cells under two patient labels (should not happen) keeps its first.
-  ann <- ann[!duplicated(sample)]
-  ord <- if (.use_dataset) ann[order(dataset, patient, sample)]$sample else ann[order(patient, sample)]$sample
-  hm <- CJ(cluster = factor(.lv, levels = .lv), sample = unique(.md$sample))
-  hm <- merge(hm, .by_cs, by = c("cluster", "sample"), all.x = TRUE)
-  hm[is.na(n), n := 0L]
-  hm[, pct := 100 * n / sum(n), by = cluster]
-  hm[, sample := factor(sample, levels = rev(ord))]
-  ytxt <- if (.n_samples > 60) 5.5 else if (.n_samples > 30) 7 else 9
+# Quality by cluster {#sec-quality}
 
-  core <- ggplot(hm, aes(cluster, sample, fill = pct)) +
-    geom_tile(colour = "white", linewidth = 0.2) +
-    # Scaled to the largest observed share, not 0-100: with ~100 samples a
-    # well-mixed cluster is ~1% per sample and a fixed 0-100 scale renders the
-    # whole matrix blank. The legend states the maximum.
-    scale_fill_gradientn(colours = c("#f4f7fb", "#9cc3e6", "#2a78d6", "#0d366b"),
-                         limits = c(0, max(5, max(hm$pct))), name = "% of\ncluster") +
-    labs(x = "cluster", y = NULL, title = "Sample composition of each cluster") +
-    theme_scratch(grid = "none") +
-    theme(axis.text.y = element_text(size = ytxt),
-          axis.text.x = element_text(size = 8))
-
-  side_vars <- c(if (.use_dataset) "dataset", "patient")
-  side <- rbindlist(lapply(side_vars, function(v) {
-    f <- .fold_fill(ann[[v]], max_levels = 8L, other = paste("Other", v))
-    data.table(sample = factor(ann$sample, levels = rev(ord)), var = v,
-               val = paste0(v, ": ", as.character(f)), col = .fold_values(f, other = paste("Other", v))[as.character(f)])
-  }))
-  pal <- unique(side[, .(val, col)])
-  sb <- ggplot(side, aes(factor(var, levels = side_vars), sample, fill = val)) +
-    geom_tile(colour = "white", linewidth = 0.2) +
-    scale_fill_manual(values = setNames(pal$col, pal$val), name = NULL) +
-    guides(fill = guide_legend(ncol = 1)) +
-    labs(x = NULL, y = NULL) +
-    theme_scratch(grid = "none", base_size = 9) +
-    theme(axis.text.y = element_blank(), axis.ticks = element_blank(),
-          axis.text.x = element_text(angle = 45, hjust = 1))
-  patchwork::wrap_plots(sb, core, widths = c(length(side_vars), max(6, .K))) +
-    patchwork::plot_layout(guides = "collect") & theme(legend.position = "left")
-}) else NULL
-if (!is.null(.p_hm)) .p_hm
+```{r qc-text, results = 'asis'}
+pub_step(
+  what = "Compared each cluster's cells with the whole cohort on the QC measures.",
+  how = "A cluster held together by quality rather than identity shows up as few genes, few UMIs or a high mitochondrial share relative to the rest (dashed lines: cohort medians). Two very different things look like that: damaged or empty-droplet cells that passed the fixed filters, and cell types that are naturally small or transcriptionally quiet (platelets, red cells, neutrophils, some granulocytes). The marker genes below and the annotation stage tell them apart; do not remove a flagged cluster on this figure alone.")
 ```
 
-```{r}
-#| label: fig-cluster-patient-roe
-#| fig-cap: !expr .opt_cap(sprintf("Patient enrichment per cluster - log2 of observed / expected cells (Ro/e), where expected assumes each patient spreads across clusters in proportion to its size. Red = over-represented, blue = depleted, capped at +/-3. %d known patients plus 'unknown'.", length(.pt_known)))
-#| fig-width: !expr .opt_num(min(24, .w_clusters + 1), 8)
-#| fig-height: !expr .opt_num(.h_patients, 6)
-#| error: true
-.p_roe <- if (length(.pt_known) >= 2) .safe_gg("Patient Ro/e heatmap", {
-  m <- CJ(cluster = factor(.lv, levels = .lv), patient = unique(.md$patient))
-  m <- merge(m, .by_cp, by = c("cluster", "patient"), all.x = TRUE)
-  m[is.na(n), n := 0L]
-  total <- sum(m$n)
-  m[, ctot := sum(n), by = cluster]                 # cells in the cluster
-  m[, ptot := sum(n), by = patient]                 # cells from the patient
-  m[, expected := ctot * ptot / total]
-  m[, roe := log2((n + 0.5) / (expected + 0.5))]
-  m[, roe_c := pmax(-3, pmin(3, roe))]
-  wide <- dcast(m, patient ~ cluster, value.var = "roe_c")
-  mat <- as.matrix(wide[, -1]); rownames(mat) <- wide$patient
-  ord <- if (nrow(mat) >= 3) rownames(mat)[stats::hclust(stats::dist(mat))$order] else rownames(mat)
-  m[, patient := factor(patient, levels = ord)]
-  ggplot(m, aes(cluster, patient, fill = roe_c)) +
-    geom_tile(colour = "white", linewidth = 0.2) +
-    scale_fill_gradient2(low = "#2c6fb0", mid = "#f7f7f7", high = "#b32020", midpoint = 0,
-                         limits = c(-3, 3), name = "log2\nRo/e") +
-    labs(x = "cluster", y = "patient", title = "Patient enrichment per cluster",
-         subtitle = "rows ordered by similarity of their enrichment profiles") +
-    theme_scratch(grid = "none") +
-    theme(axis.text.x = element_text(size = 8),
-          axis.text.y = element_text(size = if (length(.pt_known) > 40) 6 else 8))
-}) else NULL
-if (!is.null(.p_roe)) .p_roe
-```
-
-## Is clustering driven by sample or patient identity?
-
-```{r cluster-purity-compute, include = FALSE}
-# A cluster being mostly one sample is only suspicious relative to how big that
-# sample is overall: if a sample contributes 80% of all cells, an 80% cluster is
-# exactly what you would expect. Enrichment corrects for that. The effective
-# number of samples (exp of Shannon entropy) says how many samples a cluster
-# really draws on, independent of where the single largest one sits.
-.thr <- 90        # % of a cluster from one sample before it looks sample-driven
-.thr_pt <- 90     # same, for one KNOWN patient
-.cohort_share <- .md[, .(cohort_pct = 100 * .N / nrow(.md)), by = sample]
-.purity <- merge(.cluster_summary, .cohort_share, by.x = "top_sample", by.y = "sample", all.x = TRUE)
-.purity[, enrichment := top_sample_pct / pmax(1e-9, cohort_pct)]
-.purity[, flag := fifelse(top_sample_pct >= .thr & enrichment >= 1.25, "single-sample",
-                  fifelse(known_patients >= 1 & top_patient_pct_of_known >= .thr_pt &
-                          unknown_patient_pct < 50 & length(.pt_known) >= 2,
-                          "single-patient", "mixed"))]
-setorder(.purity, -top_sample_pct)
-.skewed  <- .purity[flag == "single-sample"]
-.pt_skew <- .purity[flag == "single-patient"]
-```
-
-```{r cluster-purity-finding, results = 'asis'}
-if (.n_samples < 2) {
-  scratch_finding(
-    "Only one sample is present, so cluster composition cannot distinguish biology from batch.",
-    type = "note", title = "Cluster composition")
-} else {
-  msg <- sprintf(paste("Across **%d clusters** from **%d samples**, the most",
-                       "sample-dominated cluster is **cluster %s** at **%.1f%%** from",
-                       "`%s` (%.2fx that sample's cohort-wide share). The median cluster",
-                       "draws on an effective **%.1f samples**."),
-                 nrow(.purity), .n_samples, as.character(.purity$cluster[1]),
-                 .purity$top_sample_pct[1], .purity$top_sample[1], .purity$enrichment[1],
-                 median(.purity$eff_samples))
-  if (nrow(.skewed)) {
-    msg <- paste(msg, sprintf(
-      paste("**%d cluster(s) (%s; %s cells) are at least %d%% single-sample and enriched",
-            "above that sample's share of the cohort.** Clusters like these reflect batch,",
-            "donor identity, or -- in tumour data -- patient-private malignant cells. Any",
-            "downstream result keyed on cluster identity inherits that; check them against",
-            "the CNV calls and the batch-corrected embedding before interpreting them."),
-      nrow(.skewed), paste(.skewed$cluster, collapse = ", "),
-      format(sum(.skewed$cells), big.mark = ","), .thr))
-  } else {
-    msg <- paste(msg, sprintf(
-      "No cluster exceeds %d%% single-sample membership with enrichment, so clustering does not appear to be driven by sample identity.",
-      .thr))
+```{r qc-figs}
+qbox <- function(col, ylab, log, cohort) {
+  d <- D[ds]
+  p <- plotly::plot_ly()
+  for (k in lv) {
+    v <- d[cluster == k][[col]]
+    p <- plotly::add_boxplot(p, y = v, name = k, marker = list(color = cl_cols[[k]], size = 2), line = list(color = cl_cols[[k]], width = 1),
+                             fillcolor = paste0(cl_cols[[k]], "40"), boxpoints = FALSE, hoverinfo = "y")
   }
-  if (nrow(.pt_skew)) msg <- paste(msg, sprintf(paste(
-    "A further **%d cluster(s) (%s) span several samples but come from one known patient**",
-    "(>= %d%% of their patient-labelled cells) -- the expected signature of tumour cells,",
-    "whose copy-number profile is private to each patient, rather than of a library batch."),
-    nrow(.pt_skew), paste(.pt_skew$cluster, collapse = ", "), .thr_pt))
-  scratch_finding(msg, type = if (nrow(.skewed)) "caution" else "note",
-                  title = "Is clustering driven by sample identity?")
+  p <- plotly::layout(p, shapes = list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = cohort, y1 = cohort,
+                                            line = list(color = PUB_INK, dash = "dash", width = 1))))
+  pub_layout(p, ylab = ylab, height = 300, legend = FALSE,
+             xaxis = list(title = list(text = "cluster"), tickfont = list(size = 9)),
+             yaxis = if (log) list(type = "log", dtick = 1, tickformat = "~s") else list())
 }
+pl <- list(qbox("genes", "genes per cell", TRUE, med_all$genes), qbox("umi", "UMIs per cell", TRUE, med_all$umi))
+if (!all(is.na(D$mito))) pl <- c(pl, list(qbox("mito", "mitochondrial %", FALSE, med_all$mito)))
+pub_fig(htmltools::tagList(pl), "QC measures per cluster",
+        sprintf("Boxes are the middle half of each cluster's cells; dashed lines the cohort medians (%s genes, %s UMIs%s).%s",
+                pub_fmt(med_all$genes), pub_fmt(med_all$umi), if (!is.na(med_all$mito)) sprintf(", %.1f%% mitochondrial", med_all$mito) else "",
+                if (nlow) sprintf(" Flagged as low-complexity (median genes under half the cohort, or mitochondrial share over twice it): cluster %s.", paste(qc[low_q == TRUE]$cluster, collapse = ", ")) else ""))
 ```
 
-```{r cluster-purity-table}
-if (.n_samples >= 2) {
-  scratch_table(.purity[, .(cluster, cells, flag,
-                            `top sample` = top_sample,
-                            `% from top sample` = round(top_sample_pct, 1),
-                            `sample's cohort share %` = round(cohort_pct, 2),
-                            enrichment = round(enrichment, 2),
-                            `effective samples` = round(eff_samples, 1),
-                            `samples contributing` = samples,
-                            `known patients` = known_patients,
-                            `top patient` = top_patient,
-                            `% of known-patient cells from top patient` = round(top_patient_pct_of_known, 1),
-                            `% cells with unknown patient` = round(unknown_patient_pct, 1))],
-                caption = "Cluster purity, most sample-dominated first")
-}
+# Marker genes {#sec-markers}
+
+```{r markers-text, results = 'asis'}
+pub_step(
+  what = sprintf("Measured the genes requested with <code>--cluster_input_features_plot</code> (%s) in every cluster.", paste(input_features_plot, collapse = ", ")),
+  how = "Dot size is the share of the cluster's cells expressing the gene; colour is its mean expression, scaled across clusters so each gene's highest cluster is darkest. Annotation (the next stage) names the clusters from full marker sets; this is a quick check that known lineages separate.")
 ```
 
-```{r, message = FALSE, warning = FALSE}
-#| label: fig-cluster-purity
-#| fig-cap: !expr .opt_cap(sprintf("Cluster purity - share of each cluster from its largest sample (y) against the effective number of samples it draws on (x, exp of Shannon entropy, log scale). Point size = cells. Dashed line = the %d%% single-sample flag.", .thr))
-#| fig-width: 8
-#| fig-height: 6
-#| error: true
-.p_pur <- if (.n_samples >= 2) .safe_gg("Purity scatter", {
-  d <- copy(.purity)
-  d[, flag := factor(flag, levels = c("single-sample", "single-patient", "mixed"))]
-  ggplot(d, aes(eff_samples, top_sample_pct)) +
-    geom_hline(yintercept = .thr, linetype = "dashed", colour = "grey55", linewidth = 0.3) +
-    geom_point(aes(size = cells, colour = flag), alpha = 0.8) +
-    geom_text(aes(label = cluster), size = 2.8, vjust = -1.1, colour = SCRATCH_PAL$ink2) +
-    scale_x_log10() +
-    scale_y_continuous(limits = c(0, 105), labels = function(x) paste0(x, "%")) +
-    scale_size_area(max_size = 9, labels = scales::label_comma(), name = "cells") +
-    scale_colour_manual(values = c(`single-sample` = "#e34948", `single-patient` = "#eda100",
-                                   mixed = "#2a78d6"), drop = FALSE, name = NULL) +
-    labs(x = "effective number of samples (log scale)", y = "% of cluster from top sample",
-         title = "Which clusters are made of one sample?",
-         subtitle = "top-left = one sample; bottom-right = well mixed") +
-    theme_scratch(grid = "xy")
-}) else NULL
-if (!is.null(.p_pur)) .p_pur
-```
-
-## Per-sample cluster distribution
-
-```{r per-sample-compute, include = FALSE}
-.ps <- .by_cs[, .(cells = sum(n),
-                  clusters_ge1pct = sum(100 * n / sum(n) >= 1),
-                  eff_clusters = .shannon_eff(n),
-                  top_cluster = as.character(cluster[which.max(n)]),
-                  top_cluster_pct = 100 * max(n) / sum(n)), by = sample]
-.ps_ann <- unique(.md[, c("sample", "patient", if (.use_dataset) "dataset"), with = FALSE])[!duplicated(sample)]
-.ps <- merge(.ps_ann, .ps, by = "sample")
-setorder(.ps, -top_cluster_pct)
-.ps_conc <- .ps[top_cluster_pct >= 80]
-.ps_long <- copy(.by_cs)[, pct := round(100 * n / sum(n), 2), by = sample]
-.ps_wide <- dcast(.ps_long, sample ~ cluster, value.var = "pct", fill = 0)
-.ps_wide <- merge(.ps_ann, .ps_wide, by = "sample")
-```
-
-```{r per-sample-finding, results = 'asis'}
-if (.n_samples >= 2) {
-  msg <- sprintf(paste(
-    "The median sample spreads over an effective **%.1f clusters** (%d clusters hold",
-    "at least 1%% of its cells)."),
-    median(.ps$eff_clusters), as.integer(median(.ps$clusters_ge1pct)))
-  if (nrow(.ps_conc)) msg <- paste(msg, sprintf(paste(
-    "**%d sample(s) put at least 80%% of their cells in one cluster**: %s. Such a",
-    "sample is either a sorted/single-population library or one whose cells did not",
-    "integrate with the rest."),
-    nrow(.ps_conc), paste(sprintf("`%s` (%.0f%% in cluster %s)", head(.ps_conc$sample, 10),
-                                  head(.ps_conc$top_cluster_pct, 10), head(.ps_conc$top_cluster, 10)),
-                          collapse = ", ")))
-  if (nrow(.ps_conc) > 10) msg <- paste(msg, sprintf("(first 10 of %d shown; all are in the table.)", nrow(.ps_conc)))
-  scratch_finding(msg, type = if (nrow(.ps_conc) > 0.1 * .n_samples) "warning" else "note",
-                  title = "How each sample spreads across clusters")
-}
-```
-
-```{r per-sample-tables}
-if (.n_samples >= 2) {
-  .pst <- copy(.ps)
-  for (.c in c("eff_clusters", "top_cluster_pct")) set(.pst, j = .c, value = round(.pst[[.c]], 1))
-  scratch_table(.pst, caption = "Per-sample cluster summary, most concentrated first")
-}
-```
-
-```{r per-sample-wide}
-if (.n_samples >= 2) {
-  scratch_table(.ps_wide, caption = "Per-sample cluster distribution, percent of each sample's cells per cluster")
-}
-```
-
-## QC metrics by cluster
-
-```{r qc-cluster-compute, include = FALSE}
-.qc_vars <- intersect(c("nCount", "nFeature", "pct_mt"), names(.md))
-.qc_flag <- data.table()
-if (length(.qc_vars)) {
-  .coh <- lapply(setNames(.qc_vars, .qc_vars), function(v) as.numeric(median(.md[[v]], na.rm = TRUE)))
-  .qc_flag <- copy(.cluster_summary)[, .(cluster, cells)]
-  if ("nFeature" %in% .qc_vars) .qc_flag[, low_genes := .cluster_summary$median_genes < 0.5 * .coh$nFeature]
-  if ("pct_mt" %in% .qc_vars) .qc_flag[, high_mt := .cluster_summary$median_pct_mt > max(2 * .coh$pct_mt, .coh$pct_mt + 5)]
-  .flag_cols <- intersect(c("low_genes", "high_mt"), names(.qc_flag))
-  .qc_bad <- if (length(.flag_cols)) .qc_flag[Reduce(`|`, .SD), .SDcols = .flag_cols] else .qc_flag[0]
-}
-```
-
-```{r qc-cluster-finding, results = 'asis'}
-if (!length(.qc_vars)) {
-  scratch_finding("No QC metric columns (nCount_RNA, nFeature_RNA, percent.mt) were found, so QC by cluster is skipped.",
-                  type = "note", title = "QC by cluster")
-} else {
-  msg <- sprintf("Cohort medians: %s.", paste(c(
-    if ("nCount" %in% .qc_vars) sprintf("%s UMIs", format(round(.coh$nCount), big.mark = ",")),
-    if ("nFeature" %in% .qc_vars) sprintf("%s genes", format(round(.coh$nFeature), big.mark = ",")),
-    if ("pct_mt" %in% .qc_vars) sprintf("%.1f%% mitochondrial", .coh$pct_mt)), collapse = ", "))
-  if (nrow(.qc_bad)) {
-    msg <- paste(msg, sprintf(paste(
-      "**%d cluster(s) (%s) look low-quality**: median genes below half the cohort median",
-      "and/or median mitochondrial fraction above max(2x, +5 points) of the cohort. These",
-      "often hold damaged or dying cells that passed per-cell QC; annotate them last and",
-      "consider removing them before CNV calling."),
-      nrow(.qc_bad), paste(.qc_bad$cluster, collapse = ", ")))
-  } else {
-    msg <- paste(msg, "No cluster stands out on gene count or mitochondrial fraction.")
-  }
-  if (!"pct_mt" %in% .qc_vars) msg <- paste(msg, "(No mitochondrial-fraction column was found.)")
-  scratch_finding(msg, type = if (nrow(.qc_bad)) "warning" else "note", title = "QC metrics by cluster")
-}
-```
-
-```{r}
-#| label: fig-cluster-qc
-#| fig-cap: !expr .opt_cap(sprintf("QC metrics per cluster - UMI count and genes detected (log10) and mitochondrial %%. Violins are drawn from a stratified downsample (%s shown of %s cells, up to %s per cluster); boxes show median and IQR; dashed lines are cohort medians.", format(length(.ds), big.mark = ","), format(.n_cells, big.mark = ","), format(.per_cluster_cap, big.mark = ",")))
-#| fig-width: !expr .opt_num(.w_clusters, 8)
-#| fig-height: 8.5
-#| error: true
-.p_qc <- if (length(.qc_vars)) .safe_gg("QC violins", {
-  lab <- c(nCount = "UMIs per cell (log10)", nFeature = "genes per cell (log10)", pct_mt = "mitochondrial %")
-  d <- melt(.md[.ds, c("cluster", .qc_vars), with = FALSE], id.vars = "cluster",
-            variable.name = "metric", value.name = "value", variable.factor = FALSE)
-  d <- d[is.finite(value)]
-  d[metric %in% c("nCount", "nFeature"), value := log10(pmax(1, value))]
-  ref <- data.table(metric = .qc_vars, med = vapply(.qc_vars, function(v) {
-    x <- as.numeric(median(.md[[v]], na.rm = TRUE)); if (v != "pct_mt") log10(max(1, x)) else x }, numeric(1)))
-  d[, metric := factor(lab[metric], levels = lab[.qc_vars])]
-  ref[, metric := factor(lab[metric], levels = lab[.qc_vars])]
-  ggplot(d, aes(cluster, value)) +
-    geom_violin(aes(fill = cluster), scale = "width", colour = NA, alpha = 0.6, width = 0.9) +
-    geom_boxplot(width = 0.18, outlier.shape = NA, linewidth = 0.3, fill = "white") +
-    geom_hline(data = ref, aes(yintercept = med), linetype = "dashed", colour = "grey35", linewidth = 0.3) +
-    facet_wrap(~ metric, ncol = 1, scales = "free_y", strip.position = "left") +
-    scale_fill_manual(values = suppressWarnings(scratch_colours(.K)), guide = "none") +
-    labs(x = "cluster", y = NULL, title = "QC metrics by cluster") +
-    theme_scratch(grid = "y") +
-    theme(strip.placement = "outside", axis.text.x = element_text(size = 8))
-}) else NULL
-if (!is.null(.p_qc)) .p_qc
-```
-
-## Feature expression per cluster
-
-```{r feature-dot-compute, include = FALSE}
-# Markers are NOT computed in this stage (FindAllMarkers over the full cohort is
-# too expensive here), so this dot plot shows the user-chosen
-# `input_features_plot` genes, on the same stratified downsample as the violins.
-.dot <- NULL
+```{r markers}
 if (length(input_features_plot)) {
-  .dot <- tryCatch({
-    ex <- FetchData(seurat_object, vars = input_features_plot, cells = .md$cell[.ds], layer = "data")
-    ex <- as.data.table(ex)[, cluster := .md$cluster[.ds]]
+  dot <- tryCatch({
+    ex <- FetchData(seurat_object, vars = input_features_plot, cells = D$cell[ds], layer = "data")
+    ex <- as.data.table(ex)[, cluster := D$cluster[ds]]
     long <- melt(ex, id.vars = "cluster", variable.name = "gene", value.name = "x", variable.factor = FALSE)
     s <- long[, .(pct = 100 * mean(x > 0), avg = log1p(mean(expm1(x)))), by = .(cluster, gene)]
     s[, z := { sd_ <- stats::sd(avg); if (is.na(sd_) || sd_ == 0) 0 else (avg - mean(avg)) / sd_ }, by = gene]
-    s[, z := pmax(-2.5, pmin(2.5, z))]
-    s[, gene := factor(gene, levels = input_features_plot)]
     s
-  }, error = function(e) { message("Feature dot plot skipped: ", conditionMessage(e)); NULL })
-}
-```
-
-```{r}
-#| label: fig-cluster-features
-#| fig-cap: !expr .opt_cap(sprintf("Expression of the requested features (%s) per cluster. Dot size = %% of cells expressing; colour = mean log-normalised expression, z-scored across clusters per gene. From the stratified downsample (%s of %s cells). These are user-chosen genes, not computed markers.", paste(input_features_plot, collapse = ", "), format(length(.ds), big.mark = ","), format(.n_cells, big.mark = ",")))
-#| fig-width: !expr .opt_num(min(14, max(5, 0.45 * length(input_features_plot) + 3)), 8)
-#| fig-height: !expr .opt_num(.h_clusters, 6)
-#| error: true
-.p_dot <- if (!is.null(.dot) && nrow(.dot)) .safe_gg("Feature dot plot", {
-  scratch_bubble(.dot[, .(gene, cluster = factor(cluster, levels = rev(.lv)), pct, z)],
-                 x = "gene", y = "cluster", size = "pct", colour = "z",
-                 size_name = "% expressing", colour_name = "scaled\nmean", diverging = TRUE,
-                 size_range = c(0.5, 6)) +
-    labs(title = "Requested features by cluster", x = NULL, y = "cluster")
-}) else NULL
-if (!is.null(.p_dot)) .p_dot
-```
-
-```{r feature-dot-table}
-if (!is.null(.dot) && nrow(.dot)) {
-  scratch_table(dcast(.dot[, .(cluster, gene, pct = round(pct, 1))], cluster ~ gene, value.var = "pct"),
-                caption = "Requested features, percent of cells expressing per cluster")
-}
-```
-
-
-## Clustering performance {.tabset}
-
-```{r clustering_performance}
-#| code-fold: true
-#| warning: false
-#| eval: false
-
-# Sampling cells per cluster
-sample_clusters_members <- seurat_object@meta.data %>%
-  mutate(barcode = row.names(seurat_object@meta.data)) %>%
-  group_by(seurat_clusters) %>%
-  slice_sample(prop = thr_proportion)
-
-sample_clusters_members <- sample_clusters_members %>%
-  dplyr::rename(
-    Patient = patient_id,
-    clusters = seurat_clusters
-  )
-
-# Extracting expression counts
-expression_counts <- GetAssayData(seurat_object, layer = "counts")
-
-# Sampling counts
-expression_counts <- expression_counts[, sample_clusters_members$barcode] %>%
-  as.matrix()
-
-expression_counts <- matr.filter(expression_counts, min.cells = 10, min.genes = 10)
-
-# Computing entropy background
-entropy_result <- SE_fun(expression_counts)
-
-# Avg. ROGUE score across clusters
-rogue_value <- CalculateRogue(entropy_result, platform = "UMI")
-
-# Calculating ROGUE score
-rogue_result <- rogue(expression_counts, 
-                      labels = sample_clusters_members$clusters,
-                      samples = sample_clusters_members$Patient,
-                      platform = "UMI",
-                      span = 0.6
-                      )
-
-rogue_result
-
-```
-
-::: {.callout-warning}
-The ROGUE score for the clustering composition (resolution = **`r thr_resolution`**) is
-**`r rogue_value`**: the block above is `eval: false`, so no purity score was computed
-for this run.
-
-ROGUE calls `as.matrix()` on the sampled counts, which materialises a dense matrix —
-the one thing the on-disk BPCells path exists to avoid. Re-enabling it needs a
-cluster-wise downsample small enough to densify safely, not a straight `eval: true`.
-:::
-
-```{r rogue_removed_note, include = FALSE}
-# The SEplot and ROGUE-boxplot sections were removed with the BPCells port. Their
-# chunks were `eval: false` alongside the block above, so they emitted no figure
-# while their prose still wrote @fig-se-plot / @fig-rogue-plot -- unresolvable
-# cross-references in every rendered clustering report. The plotting code lives
-# with ROGUE itself; restore both together.
-#
-# Kept as an include:FALSE chunk, not a markdown comment: an HTML comment in the
-# prose is passed through to the rendered page and shows up in its text.
-```
-
-## Data visualization {.tabset}
-
-### Sample-based UMAP
-
-```{r umap_sample_plot, fig.height = 12, fig.width = 14}
-#| label: fig-umap-sample
-#| fig-cap: 'UMAP'
-#| fig-width: 15
-#| fig-height: 10
-#| fig-align: center
-
-# One colour per group, with a legend and a repelled label for each. That works
-# for a handful of groups and breaks for a cohort: with 106 libraries the legend
-# alone was wider than the 15-inch figure, the UMAP panel was squeezed to zero
-# width, and ggrepel stopped with "Viewport has zero dimension(s)" -- killing a
-# 5-hour clustering job over one picture (2026-12-17). So:
-#   * past `.umap_max_legend` groups, drop the labels and the legend. 100 colours
-#     are not tellable apart anyway; the per-cluster composition heatmap above
-#     names every sample.
-#   * any error while drawing becomes a note, never a failed task. (The clustered
-#     object is now saved before any figure, and every chunk after the save is
-#     `error: true`, but this stays as the first line of defence.)
-.umap_max_legend <- 30
-.umap_by <- function(group_col) {
-  n_groups <- length(unique(seurat_object@meta.data[[group_col]]))
-  many <- n_groups > .umap_max_legend
-  if (many) {
-    message(sprintf(
-      "%d %s groups: drawing without labels or legend (more than %d).",
-      n_groups, group_col, .umap_max_legend))
+  }, error = function(e) NULL)
+  if (!is.null(dot)) {
+    dot[, gene := factor(gene, levels = input_features_plot)]
+    p <- plotly::plot_ly(dot, x = ~gene, y = ~cluster, type = "scatter", mode = "markers",
+                         marker = list(size = ~pmax(3, sqrt(pct) * 3.2), color = ~pmax(-2.5, pmin(2.5, z)), sizemode = "diameter",
+                                       colorscale = lapply(seq_along(PUB_SEQ), function(i) list((i - 1) / (length(PUB_SEQ) - 1), PUB_SEQ[i])),
+                                       line = list(color = "#9a9a9a", width = 0.5),
+                                       colorbar = list(title = list(text = "scaled mean"), thickness = 12, len = 0.7)),
+                         text = sprintf("<b>%s</b> in cluster %s<br>%.1f%% of cells express it<br>mean log-expression %.2f", dot$gene, dot$cluster, dot$pct, dot$avg),
+                         hoverinfo = "text")
+    pub_fig(pub_layout(p, height = max(360, 24 * K + 140), legend = FALSE,
+                       xaxis = list(title = list(text = ""), tickangle = -30, categoryorder = "array", categoryarray = input_features_plot),
+                       yaxis = list(title = list(text = "cluster"), categoryorder = "array", categoryarray = rev(lv), type = "category")),
+            "Requested genes across clusters", "Computed on the same stratified sample of cells as the UMAP.")
   }
-  # Past 100 levels SCP::CellDimPlot asks "Are you sure to continue?" and, with
-  # nobody to answer in a batch render, returns NULL -- verified with a
-  # 106-library object (2026-12-18): no crash, but no figure either. So for many
-  # groups the UMAP is drawn here instead: rasterised, no legend, no labels.
-  p <- tryCatch(
-    if (many) {
-      .emb_u <- Embeddings(seurat_object, reduction = "umap")[, 1:2, drop = FALSE]
-      .d_u <- data.frame(UMAP_1 = .emb_u[, 1], UMAP_2 = .emb_u[, 2],
-                         grp = as.character(seurat_object@meta.data[rownames(.emb_u), group_col]))
-      .d_u <- .d_u[sample(nrow(.d_u)), , drop = FALSE]
-      .sz <- if (nrow(.d_u) > 2e5) 0.05 else if (nrow(.d_u) > 5e4) 0.15 else 0.35
-      .g <- geom_point(size = .sz, stroke = 0, alpha = 0.7)
-      if (requireNamespace("ggrastr", quietly = TRUE)) .g <- ggrastr::rasterise(.g, dpi = 300)
-      ggplot(.d_u, aes(UMAP_1, UMAP_2, colour = grp)) + .g +
-        scale_colour_manual(values = suppressWarnings(scratch_colours(n_groups)), guide = "none") +
-        coord_equal() +
-        labs(title = sprintf("UMAP coloured by %s (%d groups)", group_col, n_groups),
-             subtitle = "no legend past 30 groups; the sample x cluster heatmap names every group",
-             x = "UMAP 1", y = "UMAP 2") +
-        theme_scratch(grid = "none") +
-        theme(axis.text = element_blank(), axis.ticks = element_blank())
-    } else SCP::CellDimPlot(
-      srt = seurat_object,
-      group.by = group_col,
-      reduction = "umap",
-      label = TRUE,
-      label_repel = TRUE,
-      show_stat = TRUE,
-      legend.position = "right",
-      theme_use = "theme_blank"
-    ),
-    error = function(e) e
-  )
-  if (is.null(p)) {
-    message("UMAP by ", group_col, " returned no plot.")
-    return(invisible(NULL))
-  }
-  if (inherits(p, "error")) {
-    message("UMAP by ", group_col, " could not be built: ", conditionMessage(p))
-    return(invisible(NULL))
-  }
-  # ggplot draws lazily, so a layout failure only appears at print time.
-  ok <- tryCatch({ print(p); TRUE }, error = function(e) {
-    message("UMAP by ", group_col, " could not be drawn: ", conditionMessage(e))
-    FALSE
-  })
-  invisible(ok)
 }
-
-.umap_by("orig.ident")
-
 ```
 
-:::{.callout-tip}
-The @fig-umap-sample sample-based UMAP can be used to evaluate cluster composition. Clusters composed of a single sample can be potentially associated with malignant cells.
-:::
+# Outputs {#sec-outputs}
 
-
-
-### Batch-based UMAP
-
-```{r umap_batch_plot}
-#| label: fig-umap-batch
-#| fig-cap: 'UMAP'
-#| fig-width: 15
-#| fig-height: 10
-#| fig-align: center
-
-# SCP::CellDimPlot(
-#   srt = seurat_object, 
-#   group.by = "batch",
-#   reduction = "umap",
-#   label = TRUE, 
-#   label_repel = TRUE,
-#   show_stat = TRUE,
-#   theme_use = "theme_blank"
-# )
-
-# Check if "batch" is in metadata before running the batch-based UMAP
-if ("batch" %in% colnames(seurat_object@meta.data)) {
-  .umap_by("batch")
-} else {
-  message("Skipping batch-based UMAP: 'batch' column not found in metadata.")
-}
-
+```{r outputs, results = 'asis'}
+fwrite(merge(pur[, .(cluster, cells, top_source = top, top_share, effective_sources = eff, single_source = flag)],
+             qc[, .(cluster, median_genes = genes, median_umi = umi, median_mito = mito, low_quality = low_q)], by = "cluster"),
+       file.path("data", paste0(project_name, "_cluster_summary.csv")))
+pub_outputs(
+  list(sprintf("cluster/data/%s_cluster_object.RDS", project_name), "The clustered object (clusters in <code>seurat_clusters</code>, UMAP in <code>umap</code>); annotation reads it."),
+  list(sprintf("cluster/data/%s_cluster_summary.csv", project_name), "One row per cluster: size, main contributor, effective number of sources, QC medians, flags."),
+  if (length(.kept_ondisk)) list("cluster/data/scratch_bpcells.R", "Opens the object outside the pipeline, finding the on-disk counts."))
 ```
 
-:::{.callout-tip}
-The @fig-umap-batch displays the batch effect over the cell clusters.
-:::
+<details><summary>Session info</summary>
 
-### Group-based UMAP
-
-```{r}
-#| label: fig-umap-multi
-#| eval: false
-#| column: screen-inset-shaded
-#| fig-align: center
-#| fig-cap: UMAP
-#| fig-height: 8
-#| fig-width: 12
-#| include: false
-#| layout-nrow: 1
-
-# SCP::CellDimPlot(
-#   srt = seurat_object, 
-#   group.by = input_group_plot,
-#   reduction = "umap",
-#   label = TRUE, 
-#   label_repel = TRUE,
-#   show_stat = TRUE,
-#   theme_use = "theme_blank"
-# )
-
-# Split input_group_plot (it contains "patient_id;timepoint")
-group_vars <- unlist(strsplit(input_group_plot, ";"))
-
-# Check if all group_vars exist in metadata before running the group-based UMAP
-if (all(group_vars %in% colnames(seurat_object@meta.data))) {
-  SCP::CellDimPlot(
-    srt = seurat_object, 
-    group.by = input_group_plot,
-    reduction = "umap",
-    label = TRUE, 
-    label_repel = TRUE,
-    show_stat = TRUE,
-    theme_use = "theme_blank"
-  )
-} else {
-  message("Skipping group-based UMAP: Some columns in 'patient_id;timepoint' not found in metadata.")
-}
-
-
-```
-
-:::{.callout-note}
-The group-based UMAP above is `eval: false`, so it draws nothing here. It facets on
-the other study/design features (`patient_id;timepoint`). Set `eval: true` when the
-metadata carries those columns — the chunk already falls back to a message when it
-does not.
-:::
-
-------------------------------------------------------------------------
-
-## Parameters log
-
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-params
-
-```
-
-## Session info
-
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
-
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>
