@@ -408,9 +408,7 @@ if (!length(design_cols)) {
       sprintf("<b>level(s) %s have a single individual</b>, so a difference there cannot be separated from that individual", paste(levs[reps < 2], collapse = ", "))
     w <- pub_heatmap(M, M, colourbar = "libraries", height = max(260, 22 * nrow(M) + 150),
                      text_fmt = function(v) sprintf("%s libraries", pub_fmt(v)))
-    w <- plotly::add_annotations(w, x = rep(colnames(M), each = nrow(M)), y = rep(rownames(M), ncol(M)),
-                                 text = ifelse(as.vector(M) > 0, as.vector(M), ""), showarrow = FALSE,
-                                 font = list(size = 11, color = ifelse(as.vector(M) > max(M) / 2, "white", PUB_INK)))
+    w <- pub_heat_labels(w, M, matrix(ifelse(as.vector(M) > 0, as.character(as.vector(M)), ""), nrow(M)), size = 11)
     out[[f]] <- pub_fig(w, sprintf("Design: libraries per individual and %s", f),
                         sprintf("Individuals per level: %s. %s.", paste(sprintf("%s = %d", levs, reps), collapse = ", "),
                                 paste0(toupper(substr(word, 1, 1)), substr(word, 2, nchar(word)))))

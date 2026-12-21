@@ -1,25 +1,22 @@
 ---
-title: "Module - CNV caller concordance"
-description: |
-  inferCNV and Numbat, cell by cell: where they agree, where they do not, and
-  what the disagreement is made of.
+title: "Copy-number callers compared: inferCNV and Numbat"
+subtitle: "SCRATCH · CNV stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
-    fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   project_name: 'Test'
   seurat_object: 'data/project_Azimuth_annotation_object.RDS'
@@ -33,12 +30,9 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Guarded: if the library
-# is not staged the notebook still renders.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -47,7 +41,7 @@ local({
 })
 ```
 
-```{r setup, include = FALSE, message = FALSE, warning = FALSE, echo = FALSE}
+```{r setup, include = FALSE}
 suppressPackageStartupMessages({
   library(data.table); library(ggplot2); library(Seurat); library(SeuratObject)
 })
@@ -77,27 +71,7 @@ if (exists("scratch_table", mode = "function") && !exists(".scratch_table_shown"
 }
 ```
 
-## Why this exists
-
-inferCNV and Numbat answer the same question by different physics. inferCNV
-smooths **expression** along the genome, so a cell whose transcriptional
-programme happens to run high across a chromosome arm can look aneuploid.
-Numbat phases reads at **heterozygous SNPs**, so it reads allelic imbalance
-directly and can see copy-neutral LOH — where allele ratios shift but dosage
-does not, and expression-based callers are blind by construction.
-
-Two callers that fail differently are only useful if somebody looks at both.
-Until this module existed, they were merged straight into a consensus by
-STRATIFY and the disagreement disappeared into it: a run where the two callers
-split on thousands of cells was indistinguishable, in every published output,
-from a run where they agreed completely.
-
-This notebook is **read-only**. It resolves nothing and changes no call. That is
-deliberate — the comparison is only trustworthy if it cannot quietly become the
-answer.
-
-```{r load}
-#| code-fold: true
+```{r load, results = "hide"}
 
 obj  <- readRDS(params$seurat_object)
 meta <- as.data.table(obj@meta.data, keep.rownames = "cell_id")
@@ -121,10 +95,7 @@ stage_files <- function(sub) {
 }
 ```
 
-## Reading the callers
-
-```{r read-callers}
-#| code-fold: true
+```{r read-callers, results = "hide"}
 
 # ---- inferCNV: a continuous genome-wide CNV load --------------------------
 ic_files <- stage_files("infercnv")
@@ -198,33 +169,7 @@ if (have_ic) cmp <- merge(cmp, ic, by = "cell_id", all.x = TRUE, sort = FALSE)
 if (have_nb) cmp <- merge(cmp, nb, by = "cell_id", all.x = TRUE, sort = FALSE)
 ```
 
-```{r one-caller-guard, results = 'asis'}
-if (!have_ic || !have_nb) {
-  missing <- c(if (!have_ic) "inferCNV", if (!have_nb) "Numbat")
-  scratch_finding(sprintf(paste(
-    "**Only one caller produced per-cell output**, so there is nothing to compare.",
-    "Missing: **%s**. The compartment split downstream will rest on a single",
-    "caller with no cross-check — the condition under which a degenerate",
-    "threshold in that caller cannot be caught by anything."),
-    paste(missing, collapse = ", ")),
-    type = "caution", title = "No caller comparison possible")
-}
-```
-
-## What CNVs did Numbat actually find?
-
-The per-cell table says how many **cells** carry CNV evidence. It does not say
-what those events *are*. Numbat's segment consensus does: one row per copy-number
-segment, with its state (LOH, amplification, deletion), coordinates, and the
-log-likelihood ratio supporting it.
-
-Registering this matters beyond completeness — "how many CNVs did Numbat
-identify" is an obvious question, and the answers differ by two orders of
-magnitude (thousands of cells versus tens of segments). A report that can only
-answer the first invites the second being answered wrongly.
-
-```{r numbat-segments}
-#| code-fold: true
+```{r numbat-segments, results = "hide"}
 segs <- NULL
 seg_files <- nb_files[grepl("segs_consensus_.*\\.tsv$", nb_files)]
 if (length(seg_files)) {
@@ -246,88 +191,7 @@ if (length(seg_files)) {
 }
 ```
 
-```{r numbat-segments-report, results = 'asis'}
-if (!is.null(segs) && nrow(segs)) {
-  state_col <- intersect(c("cnv_state_post", "cnv_state"), names(segs))[1]
-  segs[, state := as.character(get(state_col))]
-  by_state <- segs[, .N, by = .(sample, state)][order(sample, -N)]
-  tally <- paste(sprintf("**%s** in %s", by_state$N, by_state$state), collapse = ", ")
-
-  scratch_finding(sprintf(paste(
-    "Numbat resolved **%s copy-number segment(s)** across %s sample(s): %s.",
-    "These are EVENTS, not cells — %s cells carry evidence of them.",
-    "Segment size ranges %.1f–%.1f Mb."),
-    format(nrow(segs), big.mark = ","), uniqueN(segs$sample), tally,
-    format(if (have_nb) cmp[!is.na(numbat_call), .N] else 0L, big.mark = ","),
-    min(segs$seg_end - segs$seg_start) / 1e6,
-    max(segs$seg_end - segs$seg_start) / 1e6),
-    type = "note", title = "Numbat CNV segments")
-  fwrite(segs, file.path("data", paste0(project_name, "_numbat_segments.csv")))
-} else {
-  scratch_finding(paste("No Numbat segment consensus was staged, so this report can",
-    "state how many CELLS carry CNV evidence but not how many distinct CNV events",
-    "were resolved. The file is `segs_consensus_*.tsv` in Numbat's output."),
-    type = "note", title = "Segment-level calls unavailable")
-}
-```
-
-```{r numbat-segments-table}
-# Tables live in NORMAL chunks: a widget returned from a results='asis' chunk
-# renders as nothing, which is how this table had been invisible.
-if (!is.null(segs) && nrow(segs) && "state" %in% names(segs)) tryCatch({
-  scratch_table(segs[order(sample, CHROM)][, .(sample, CHROM, seg, state,
-                   start_Mb = round(seg_start / 1e6, 2), end_Mb = round(seg_end / 1e6, 2),
-                   size_Mb = round((seg_end - seg_start) / 1e6, 2),
-                   LLR = round(LLR, 1), n_genes, n_snps)],
-                caption = "Numbat CNV segments (consensus)")
-}, error = function(e) message("segment table skipped: ", conditionMessage(e)))
-```
-
-```{r fig-numbat-segments, fig.width = 9.5, fig.height = 5}
-#| label: fig-numbat-segments
-#| fig-cap: "Numbat CNV segments by chromosome"
-if (!is.null(segs) && nrow(segs)) {
-  d <- copy(segs)
-  d[, chr := factor(as.character(CHROM), levels = c(as.character(1:22), "X", "Y"))]
-  ggplot(d, aes(x = chr, y = (seg_end - seg_start) / 1e6, fill = state,
-                text = sprintf("%s %s\n%s\n%.1f Mb, LLR %.0f",
-                               sample, seg, state, (seg_end - seg_start) / 1e6, LLR))) +
-    geom_col(width = .72) +
-    # Fixed colours with copy-neutral in GREY. The categorical palette gave
-    # "neu" the first colour (orange), so a genome with no CNV at all read as a
-    # wall of events. Numbat's own figures use the same convention.
-    scale_fill_manual(name = NULL, drop = TRUE,
-                      values = c(neu = "grey80", amp = "#b2182b", bamp = "#d6604d",
-                                 del = "#2166ac", bdel = "#4393c3", loh = "#1b7837"),
-                      labels = c(neu = "neutral (no change)", amp = "gain", bamp = "balanced gain",
-                                 del = "loss", bdel = "balanced loss", loh = "copy-neutral LOH")) +
-    labs(title = "Numbat CNV segments by chromosome",
-         subtitle = "Bar height is segment length; grey is copy-neutral, colour is a called change",
-         x = NULL, y = "Mb") +
-    theme_scratch()
-}
-```
-
-## Where Numbat's calls fall on the map
-
-Numbat's own vignette draws its per-cell posteriors on an expression embedding,
-and that is the figure that answers the question a table cannot: are the cells
-Numbat calls aneuploid *one coherent population*, or scattered through
-clusters that the annotation calls immune?
-
-Numbat does not produce one posterior, it produces three. It scores each cell
-from **expression** dosage and from **allele** imbalance separately, then
-combines them. Splitting them apart is the diagnostic: where the two channels
-agree the call is solid; where only the allele channel fires, the event is
-copy-neutral LOH, which no expression-based caller can see at all; where only
-expression fires, the "CNV" may be a transcriptional programme.
-
-Drawn on this pipeline's own UMAP rather than the vignette's pagoda2
-embedding, so these panels sit in the same coordinates as every other figure
-in the report.
-
-```{r numbat-embedding-read}
-#| code-fold: true
+```{r numbat-embedding-read, results = "hide"}
 
 # The embedding. Subset-by-membership, not intersect(): on an object with no
 # reductions at all, names() is NULL and intersect(x, NULL) returns NULL, whose
@@ -419,74 +283,7 @@ cat("Embedding:", if (is.na(red)) "none found" else red,
     "| placed on the embedding:", if (is.null(nb_emb)) 0 else nrow(nb_emb), "\n")
 ```
 
-```{r numbat-embedding-guard, results = 'asis'}
-if (have_nb && is.null(nb_emb)) {
-  scratch_finding(sprintf(paste(
-    "Numbat produced calls but its clone posteriors could not be placed on the",
-    "embedding, so the clone and channel panels below are missing. %s. The",
-    "per-segment panels read a different file and may still appear, and nothing",
-    "else in this report is affected -- the calls themselves are intact."),
-    if (is.na(red)) "The object carries no UMAP reduction"
-    else if (is.null(cp)) "No clone_post_<i>.tsv was staged"
-    else "No cell matched between clone_post and the calls table"),
-    type = "note", title = "Numbat posteriors not mapped")
-} else if (!is.null(join_note)) {
-  scratch_finding(sprintf("Numbat posteriors were mapped, but %s.", join_note),
-                  type = "caution", title = "Approximate cell matching")
-}
-```
-
-```{r fig-numbat-clones, fig.width = 8, fig.height = 6}
-#| label: fig-numbat-clones
-#| fig-cap: "Numbat clone assignment on the UMAP"
-if (!is.null(nb_emb) && "clone_opt" %in% names(nb_emb)) {
-  d <- nb_emb[!is.na(clone_opt)]
-  if (nrow(d)) {
-    d[, clone := factor(clone_opt)]
-    p <- ggplot(d[sample(.N)], aes(x = dim1, y = dim2, colour = clone)) +
-      geom_point(size = 0.3, alpha = 0.8) +
-      scale_colour_scratch(name = "Clone") +
-      guides(colour = guide_legend(override.aes = list(size = 3))) +
-      labs(title = "Numbat clones",
-           subtitle = "Clone 1 is the normal genotype; the rest are tumour subclones",
-           x = paste0(red, " 1"), y = paste0(red, " 2")) +
-      theme_scratch(grid = "none")
-    p
-  }
-}
-```
-
-```{r fig-numbat-posteriors, fig.width = 12, fig.height = 4.5}
-#| label: fig-numbat-posteriors
-#| fig-cap: "Aneuploidy posterior per cell, by evidence channel"
-if (!is.null(nb_emb) && all(c("p_cnv", "p_cnv_x", "p_cnv_y") %in% names(nb_emb))) {
-  # Numbat builds p_cnv_x from exp_post and p_cnv_y from allele_post
-  # (get_clone_post in the package's main.R), so x is EXPRESSION and y is
-  # ALLELE. The published vignette labels its own panels the other way round;
-  # these follow the source.
-  d <- melt(nb_emb[, .(dim1, dim2, Expression = p_cnv_x, Allele = p_cnv_y, Joint = p_cnv)],
-            id.vars = c("dim1", "dim2"), variable.name = "channel", value.name = "posterior")
-  d <- d[!is.na(posterior)]
-  if (nrow(d)) {
-    d[, channel := factor(channel, levels = c("Expression", "Allele", "Joint"))]
-    p <- ggplot(d[sample(.N)], aes(x = dim1, y = dim2, colour = posterior)) +
-      geom_point(size = 0.25, alpha = 0.85) +
-      scale_colour_gradient2(low = "#2166AC", mid = "grey92", high = "#B2182B",
-                             midpoint = 0.5, limits = c(0, 1), name = "P(aneuploid)") +
-      facet_wrap(~ channel, nrow = 1) +
-      labs(title = "The two channels Numbat combines, and the result",
-           subtitle = paste("Expression dosage alone, phased allele imbalance alone, and the joint",
-                            "posterior. A cell red in Allele but not Expression carries a",
-                            "copy-neutral event no expression-based caller can see."),
-           x = paste0(red, " 1"), y = paste0(red, " 2")) +
-      theme_scratch(grid = "none")
-    p
-  }
-}
-```
-
-```{r numbat-joint-post-read}
-#| code-fold: true
+```{r numbat-joint-post-read, results = "hide"}
 
 # Per-SEGMENT posteriors, so a single CNV can be followed cell by cell. This is
 # the biggest file Numbat writes -- one row per cell per segment -- so only the
@@ -516,54 +313,7 @@ if (length(jp_files) && !is.null(nb_map)) {
 }
 ```
 
-```{r fig-numbat-segment-posteriors, fig.width = 12, fig.height = 7.5}
-#| label: fig-numbat-segment-posteriors
-#| fig-cap: "Per-cell posterior for individual CNV segments"
-if (!is.null(jp) && !is.null(emb)) {
-  # A segment is identified by SAMPLE as well as name. Numbat labels segments
-  # per sample -- "1a" is the first segment on chromosome 1 in THAT sample's
-  # own consensus -- so "1a" in one library and "1a" in another are different
-  # events, and may even carry different states. Ranking on `seg` alone put the
-  # same name in the table more than once and the join then multiplied every
-  # cell by it (3,634 rows out of 1,808, measured). The panel is therefore keyed
-  # on sample, segment and state together, and labelled with all three.
-  top <- jp[p_cnv > 0.5, .N, by = .(sample, seg, cnv_state)][order(-N)][seq_len(min(n_seg_panels, .N))]
-  d <- merge(jp, top[, .(sample, seg, cnv_state)], by = c("sample", "seg", "cnv_state"), all.x = FALSE)
-  d <- merge(emb, d, by = "cell_id", all.x = FALSE)
-  if (nrow(d) && nrow(top)) {
-    lab <- function(sm, sg, st) sprintf("%s · %s (%s)", sm, sg, toupper(st))
-    d[, panel := factor(lab(sample, seg, cnv_state), levels = top[, lab(sample, seg, cnv_state)])]
-    # Every panel holds one sample's cells only, so the rest of the cohort is
-    # drawn underneath in grey -- otherwise each panel is a different-shaped
-    # cloud and they cannot be compared by eye.
-    p <- ggplot(d[sample(.N)], aes(x = dim1, y = dim2)) +
-      geom_point(data = emb, aes(x = dim1, y = dim2), colour = "grey88",
-                 size = 0.18, alpha = 0.6, inherit.aes = FALSE) +
-      geom_point(aes(colour = p_cnv), size = 0.25, alpha = 0.9) +
-      scale_colour_gradient2(low = "#2166AC", mid = "grey92", high = "#B2182B",
-                             midpoint = 0.5, limits = c(0, 1), name = "Posterior") +
-      facet_wrap(~ panel, nrow = 2) +
-      labs(title = sprintf("The %d most widely carried CNV segments, cell by cell", nrow(top)),
-           subtitle = paste("One panel per segment, in the sample that called it:",
-                            "red cells carry it, blue do not, grey is the rest of the cohort"),
-           x = paste0(red, " 1"), y = paste0(red, " 2")) +
-      theme_scratch(grid = "none")
-    p
-  }
-}
-```
-
-## Do the callers rank cells the same way?
-
-The threshold-free question, and the one worth asking first: **ignoring where
-anyone drew a cutoff, does inferCNV score the cells Numbat calls malignant more
-highly than the ones it calls diploid?** If it does, the callers agree about the
-biology and any disagreement is about where the line sits. If it does not, they
-disagree about the cells themselves, and no choice of threshold will reconcile
-them.
-
-```{r rank-agreement}
-#| code-fold: true
+```{r rank-agreement, results = "hide"}
 
 auc <- NA_real_; n_pos <- 0L; n_neg <- 0L
 if (have_ic && have_nb) {
@@ -581,51 +331,7 @@ if (have_ic && have_nb) {
 }
 ```
 
-```{r rank-finding, results = 'asis'}
-if (!is.na(auc)) {
-  verdict <- if (auc >= 0.9) "the two callers order cells almost identically" else
-             if (auc >= 0.7) "the callers broadly agree on ordering, with real overlap" else
-             if (auc >= 0.55) "the callers agree only weakly on which cells carry CNV" else
-             "**the callers do not agree on which cells carry CNV at all**"
-  scratch_finding(sprintf(paste(
-    "inferCNV scores a random Numbat-malignant cell above a random",
-    "Numbat-diploid one **%.1f%%** of the time (AUC, n = %s vs %s): %s.",
-    "This comparison uses no threshold, so it is unaffected by where either",
-    "caller's cutoff was drawn."),
-    100 * auc, format(n_pos, big.mark = ","), format(n_neg, big.mark = ","), verdict),
-    type = if (!is.na(auc) && auc < 0.7) "caution" else "note",
-    title = "Threshold-free agreement")
-}
-```
-
-```{r fig-score-by-numbat, fig.width = 9, fig.height = 5}
-#| label: fig-score-by-numbat
-#| fig-cap: "inferCNV CNV load, split by Numbat's call"
-if (have_ic && have_nb) {
-  d <- cmp[!is.na(infercnv_score) & !is.na(numbat_call)]
-  if (nrow(d)) {
-    p <- ggplot(d, aes(x = numbat_call, y = infercnv_score, fill = numbat_call)) +
-      geom_violin(scale = "width", colour = NA, alpha = .85) +
-      geom_boxplot(width = .16, outlier.shape = NA, fill = "white", colour = "grey25") +
-      scale_fill_scratch(guide = "none") +
-      labs(title = "inferCNV CNV load, split by Numbat's call",
-           subtitle = sprintf("Separation here is the agreement; AUC = %.3f", auc),
-           x = "Numbat call", y = "inferCNV genome-wide CNV load") +
-      theme_scratch()
-    # The plot is the chunk VALUE, deliberately not print()-wrapped: ggplot2 4.0
-    # dispatches print() through S7, which bypasses knit_print.ggplot — so a
-    # print()ed plot renders STATIC and never reaches the PNG/PDF export hooked
-    # into that method. This notebook's first render produced 3 static images and
-    # an empty figures/ directory for exactly that reason.
-    p
-  }
-} else cat("Needs both callers; skipped.\n")
-```
-
-## Where they disagree, cell by cell
-
-```{r binarise}
-#| code-fold: true
+```{r binarise, results = "hide"}
 
 # inferCNV emits a continuous load, so a comparison against Numbat's categorical
 # call needs a cutoff. This MIRRORS the rule STRATIFY uses — the null built from
@@ -661,87 +367,7 @@ if (have_ic) {
 }
 ```
 
-```{r fig-confusion, fig.width = 7.5, fig.height = 5}
-#| label: fig-confusion
-#| fig-cap: "inferCNV vs Numbat, per cell"
-conf <- NULL
-if (have_ic && have_nb) {
-  d <- cmp[!is.na(infercnv_call) & !is.na(numbat_call)]
-  if (nrow(d)) {
-    conf <- d[, .N, by = .(infercnv_call, numbat_call)]
-    conf[, frac := N / sum(N)]
-    p <- ggplot(conf, aes(x = numbat_call, y = infercnv_call, fill = N)) +
-      geom_tile(colour = "white", linewidth = 1.5) +
-      geom_text(aes(label = sprintf("%s\n%.1f%%", format(N, big.mark = ","), 100 * frac)),
-                colour = "grey15", size = 4) +
-      scale_fill_gradient(low = "#eef3f9", high = "#3b6ea5", guide = "none") +
-      labs(title = "inferCNV vs Numbat, per cell",
-           subtitle = "Off-diagonal cells are where the two callers disagree",
-           x = "Numbat call", y = "inferCNV call") +
-      theme_scratch() + theme(panel.grid = element_blank())
-    p
-  }
-} else cat("Needs both callers; skipped.\n")
-```
-
-```{r agreement-finding, results = 'asis'}
-if (!is.null(conf) && nrow(conf)) {
-  tot   <- sum(conf$N)
-  agree <- sum(conf[infercnv_call == numbat_call, N])
-  pct   <- 100 * agree / tot
-
-  # Cohen's kappa: agreement corrected for what chance alone would produce. With
-  # unbalanced compartments raw agreement flatters — 90% of cells non-malignant
-  # means two callers that both say "non-malignant" always look 90% concordant.
-  m <- dcast(conf, infercnv_call ~ numbat_call, value.var = "N", fill = 0)
-  mm <- as.matrix(m[, -1, with = FALSE]); rownames(mm) <- m$infercnv_call
-  common <- intersect(rownames(mm), colnames(mm))
-  po <- if (length(common)) sum(diag(mm[common, common, drop = FALSE])) / sum(mm) else 0
-  # pe uses only the classes both callers can express; when one caller emits a
-  # SINGLE class its marginal is 1, pe collapses to 1, and (po-pe)/(1-pe) divides
-  # by zero — the first render reported "Cohen's kappa -Inf" because inferCNV
-  # called nothing malignant among the cells Numbat scored. Kappa is genuinely
-  # undefined there, so report NA and say why rather than printing an infinity.
-  pe <- sum((rowSums(mm) / sum(mm))[common] * (colSums(mm) / sum(mm))[common])
-  kappa <- if (is.finite(pe) && pe < 1) (po - pe) / (1 - pe) else NA_real_
-  one_class <- length(unique(d$infercnv_call)) < 2 || length(unique(d$numbat_call)) < 2
-
-  only_ic <- conf[infercnv_call == "malignant" & numbat_call == "non_malignant", sum(N)]
-  only_nb <- conf[infercnv_call == "non_malignant" & numbat_call == "malignant", sum(N)]
-
-  kappa_txt <- if (is.na(kappa))
-      "Cohen's kappa is **undefined** here: one caller assigned every shared cell to a single class, so there is no chance-agreement baseline to correct against."
-    else sprintf("Cohen's kappa **%.2f**.%s", kappa,
-      if (kappa < 0.4) " **Below 0.4 is poor agreement** — the raw percentage is carried by the majority class, not by the callers finding the same cells." else "")
-
-  scratch_finding(sprintf(paste(
-    "The callers agree on **%.1f%%** of the %s cells both scored. %s",
-    "They disagree on **%s**: **%s** called malignant by inferCNV only,",
-    "**%s** by Numbat only.%s"),
-    pct, format(tot, big.mark = ","), kappa_txt,
-    format(tot - agree, big.mark = ","),
-    format(only_ic, big.mark = ","), format(only_nb, big.mark = ","),
-    if (one_class) paste(" One caller made a single call across every shared cell.",
-                         "Combined with a high rank AUC that is a THRESHOLD problem, not a",
-                         "disagreement about which cells carry CNV.") else ""),
-    type = if (is.na(kappa) || kappa < 0.4) "caution" else "note",
-    title = "Caller agreement")
-}
-```
-
-## What threshold would agree with Numbat?
-
-inferCNV's cutoff is `mean + k * SD` of the reference-lineage null, with `k` set
-by `--stratify_infercnv_sd`. Numbat needs no such choice — it calls from allelic
-evidence directly. So Numbat's calls can be used to ask what `k` *would* have
-agreed, which turns an arbitrary constant into a measured one.
-
-This is an **advisory**. It reports the number; it does not change the threshold,
-because doing so silently would move every downstream result without anything
-saying why.
-
-```{r k-calibration}
-#| code-fold: true
+```{r k-calibration, results = "hide"}
 kcal <- NULL
 if (have_ic && have_nb && "is_ref" %in% names(cmp)) {
   per <- lapply(unique(cmp$sample), function(s_i) {
@@ -770,109 +396,7 @@ if (have_ic && have_nb && "is_ref" %in% names(cmp)) {
 }
 ```
 
-```{r k-calibration-finding, results = 'asis'}
-if (!is.null(kcal) && nrow(kcal)) {
-  cfg <- as.numeric(params$infercnv_sd_threshold)
-  rec <- max(kcal$k_hi)
-  scratch_finding(sprintf(paste(
-    "Calibrated against Numbat, the SD multiplier that best separates its calls is",
-    "**k = %s**%s (Youden J %.3f). The pipeline is configured at **k = %s**.%s"),
-    paste(sprintf("%.1f", unique(kcal$k_hi)), collapse = " / "),
-    if (any(kcal$k_hi > kcal$k_lo))
-      sprintf(" (a plateau from %.1f; the stringent end is quoted)", min(kcal$k_lo)) else "",
-    max(kcal$J), format(cfg, digits = 2),
-    if (abs(rec - cfg) >= 0.5)
-      sprintf(paste(" **That is %.1f SD from the configured value.** At k = %s the",
-                    "threshold and Numbat disagree materially; consider",
-                    "--stratify_infercnv_sd %.1f."),
-              abs(rec - cfg), format(cfg, digits = 2), rec)
-    else " The configured value is close to the calibrated one."),
-    type = if (abs(rec - cfg) >= 0.5) "caution" else "note",
-    title = "Calibrated CNV threshold")
-
-  if (nrow(kcal) == 1)
-    scratch_finding(paste("Only **one sample** had both an inferCNV score and Numbat",
-      "calls, so this calibration rests on that sample alone. Treat it as",
-      "indicative until a second sample confirms it."),
-      type = "caution", title = "Calibration is single-sample")
-}
-```
-
-```{r k-calibration-table}
-if (!is.null(kcal) && nrow(kcal))
-  scratch_table(kcal[, .(sample, `best k (low)` = k_lo, `best k (high)` = k_hi,
-                         `Youden J` = round(J, 3), cells = n_cells)],
-                caption = "SD multiplier calibrated against Numbat, per sample")
-```
-
-## Disagreement by cell type
-
-Where the callers split is more informative than how often. Disagreement
-concentrated in the tumour lineage is a threshold argument; disagreement spread
-across immune lineages means one caller is calling normal cells aneuploid.
-
-```{r fig-agreement-by-celltype, fig.width = 9.5, fig.height = 5.5}
-#| label: fig-agreement-by-celltype
-#| fig-cap: "Per-cell-type agreement between the callers"
-bycell <- NULL
-if (have_ic && have_nb && !is.na(col_ct)) {
-  d <- cmp[!is.na(infercnv_call) & !is.na(numbat_call) & !is.na(celltype)]
-  if (nrow(d)) {
-    bycell <- d[, .(n = .N,
-                    agree = sum(infercnv_call == numbat_call),
-                    infercnv_only = sum(infercnv_call == "malignant" & numbat_call == "non_malignant"),
-                    numbat_only   = sum(infercnv_call == "non_malignant" & numbat_call == "malignant")),
-                by = celltype]
-    bycell[, pct_agree := round(100 * agree / n, 1)]
-    setorder(bycell, -n)
-
-    pl <- melt(bycell[, .(celltype, agree, infercnv_only, numbat_only)],
-               id.vars = "celltype", variable.name = "outcome", value.name = "cells")
-    pl[, outcome := factor(outcome, levels = c("agree", "infercnv_only", "numbat_only"),
-                           labels = c("agree", "inferCNV only", "Numbat only"))]
-    p <- ggplot(pl, aes(x = reorder(celltype, cells, sum), y = cells, fill = outcome)) +
-      geom_col(width = .72) + coord_flip() +
-      scale_fill_scratch(name = NULL) +
-      labs(title = "Per-cell-type agreement between the CNV callers",
-           subtitle = "Bars are cells; colour is which caller called malignant when they differed",
-           x = NULL, y = "cells") +
-      theme_scratch()
-    p
-  }
-} else cat("Needs both callers and a cell-type column; skipped.\n")
-```
-
-```{r bycell-finding, results = 'asis'}
-if (!is.null(bycell) && nrow(bycell)) {
-  worst <- bycell[order(pct_agree)][1]
-  scratch_finding(sprintf(paste(
-    "Lowest agreement is in **%s** (%.1f%% over %s cells: %s inferCNV-only,",
-    "%s Numbat-only). Highest is **%s** at %.1f%%."),
-    worst$celltype, worst$pct_agree, format(worst$n, big.mark = ","),
-    format(worst$infercnv_only, big.mark = ","), format(worst$numbat_only, big.mark = ","),
-    bycell[order(-pct_agree)][1]$celltype, bycell[order(-pct_agree)][1]$pct_agree),
-    type = "note", title = "Where the callers diverge")
-}
-```
-
-```{r bycell-table}
-if (!is.null(bycell) && nrow(bycell))
-  scratch_table(bycell[, .(celltype, cells = n, agree, `inferCNV only` = infercnv_only,
-                           `Numbat only` = numbat_only, `% agree` = pct_agree)],
-                caption = "Caller agreement per annotated cell type")
-```
-
-## Agreement per sample
-
-A cohort-wide percentage can hide a handful of samples where the callers
-disagree completely. Agreement is therefore broken down per sample: both callers
-calling a cell malignant, both calling it non-malignant, and the two kinds of
-single-caller call. Cohen's kappa corrects each sample's raw agreement for what
-its own malignant fraction would give by chance; it is undefined when either
-caller put every shared cell of that sample in one class.
-
-```{r agreement-by-sample}
-#| code-fold: true
+```{r agreement-by-sample, results = "hide"}
 bysample <- NULL; single_caller <- NULL
 .n_smp_conc <- 1L
 tryCatch({
@@ -925,75 +449,482 @@ tryCatch({
 .h_conc <- max(4.5, min(22, 0.16 * .n_smp_conc + 2))
 ```
 
-```{r, fig.width = 8, fig.height = .h_conc}
-#| label: fig-agreement-by-sample
-#| fig-cap: "Caller agreement per sample: share of the cells scored by both callers that fall in each outcome. Rows ordered by Cohen's kappa (lowest at the top); the right-hand column is kappa itself."
-.p <- tryCatch({
-  if (is.null(bysample)) stop("needs both callers")
-  b <- bysample[!is.na(both_cells) & both_cells > 0]
-  if (!nrow(b)) stop("no sample has cells scored by both callers")
-  long <- melt(b[, .(sample, both_cells, `both malignant` = both_malignant,
-                     `both non-malignant` = both_nonmalignant,
-                     `inferCNV only` = infercnv_only, `Numbat only` = numbat_only)],
-               id.vars = c("sample", "both_cells"), variable.name = "outcome", value.name = "n")
-  long[, pct := 100 * n / both_cells]
-  kp <- b[, .(sample, outcome = "kappa", pct = NA_real_, kappa)]
-  ord <- rev(b$sample)          # bysample is sorted by kappa; lowest drawn on top
-  long[, sample := factor(sample, levels = ord)]
-  kp[, sample := factor(sample, levels = ord)]
-  ns <- length(ord); show_txt <- ns <= 40
-  lv <- c("both malignant", "both non-malignant", "inferCNV only", "Numbat only", "kappa")
-  long[, outcome := factor(as.character(outcome), levels = lv)]
-  kp[, outcome := factor(outcome, levels = lv)]
-  p <- ggplot(long, aes(x = outcome, y = sample)) +
-    geom_tile(aes(fill = pct), colour = "white", linewidth = 0.3) +
-    scale_fill_gradient(low = "#f2f6fa", high = "#3b6ea5", limits = c(0, 100),
-                        name = "% of shared\ncells") +
-    geom_point(data = kp, aes(x = outcome, y = sample, colour = kappa),
-               size = if (.n_smp_conc > 40) 2.2 else 5, shape = 15) +
-    scale_colour_gradient2(low = "#b32020", mid = "#f0e6c8", high = "#1b7837", midpoint = 0.4,
-                           limits = c(-1, 1), name = "Cohen's\nkappa", na.value = "grey70") +
-    labs(title = "inferCNV vs Numbat agreement, per sample",
-         subtitle = sprintf("%d samples with cells scored by both callers; grey kappa = undefined (one class)", ns),
-         x = NULL, y = NULL) +
-    theme_scratch(grid = "none") +
-    theme(axis.text.x = element_text(angle = 30, hjust = 1),
-          axis.text.y = element_text(size = if (ns > 60) 5 else if (ns > 30) 6.5 else 8))
-  if (show_txt)
-    p <- p + geom_text(aes(label = sprintf("%.0f", pct)), size = 2.6, colour = "grey15") +
-      geom_text(data = kp, aes(x = outcome, y = sample,
-                               label = ifelse(is.na(kappa), "NA", sprintf("%.2f", kappa))),
-                size = 2.4, nudge_x = 0.3, hjust = 0, colour = "grey15")
-  p
-}, error = function(e) { message("fig-agreement-by-sample skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p)) .p
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-```{r, fig.width = 7.5, fig.height = .h_conc}
-#| label: fig-kappa-by-sample
-#| fig-cap: "Cohen's kappa per sample (point size = cells scored by both callers). Dashed lines mark 0.4 (moderate) and 0.6 (substantial) agreement; samples with undefined kappa are omitted."
-.p <- tryCatch({
-  if (is.null(bysample)) stop("needs both callers")
-  b <- bysample[is.finite(kappa)]
-  if (!nrow(b)) stop("kappa undefined in every sample")
-  b[, sample := factor(sample, levels = b[order(kappa)]$sample)]
-  ns <- nrow(b)
-  ggplot(b, aes(x = kappa, y = sample, size = both_cells, colour = pct_agree,
-                text = sprintf("%s\nkappa %.2f, %.1f%% agree\n%s shared cells; AUC %.2f",
-                               sample, kappa, pct_agree, format(both_cells, big.mark = ","), auc))) +
-    geom_vline(xintercept = c(0.4, 0.6), linetype = "dashed", colour = "grey60") +
-    geom_segment(aes(x = 0, xend = kappa, yend = sample), linewidth = 0.3, colour = "grey75") +
-    geom_point() +
-    scale_colour_gradient(low = "#e08a3c", high = "#1b5e8c", limits = c(0, 100), name = "% agree") +
-    scale_size_area(max_size = 5, labels = scales::comma, name = "shared cells") +
-    coord_cartesian(xlim = c(min(-0.1, min(b$kappa)), 1)) +
-    labs(title = "Chance-corrected agreement per sample",
-         subtitle = sprintf("%d samples; median kappa %.2f", ns, median(b$kappa)),
-         x = "Cohen's kappa", y = NULL) +
-    theme_scratch(grid = "x") +
-    theme(axis.text.y = element_text(size = if (ns > 60) 5 else if (ns > 30) 6.5 else 8))
-}, error = function(e) { message("fig-kappa-by-sample skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p)) .p
+```{r headline-compute, include = FALSE}
+# The overall agreement, computed once here so the verdict can open the report
+# (the sections below draw and explain it).
+conf <- NULL; kappa <- NA_real_; pct <- NA_real_; only_ic <- NA_integer_; only_nb <- NA_integer_
+if (!is.null(segs) && nrow(segs)) { .sc <- intersect(c("cnv_state_post", "cnv_state"), names(segs))[1]; segs[, state := as.character(get(.sc))] }
+if (have_ic && have_nb && "infercnv_call" %in% names(cmp)) {
+  dd <- cmp[!is.na(infercnv_call) & !is.na(numbat_call)]
+  if (nrow(dd)) {
+    conf <- dd[, .N, by = .(infercnv_call, numbat_call)]
+    tot <- sum(conf$N); agree <- sum(conf[infercnv_call == numbat_call, N]); pct <- 100 * agree / tot
+    ic_m <- dd$infercnv_call == "malignant"; nb_m <- dd$numbat_call == "malignant"
+    po <- mean(ic_m == nb_m); pe <- mean(ic_m) * mean(nb_m) + mean(!ic_m) * mean(!nb_m)
+    kappa <- if (is.finite(pe) && pe < 1) (po - pe) / (1 - pe) else NA_real_
+    only_ic <- sum(ic_m & !nb_m); only_nb <- sum(!ic_m & nb_m)
+  }
+}
+```
+
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells</p>\n\n",
+            htmltools::htmlEscape(project_name), pub_fmt(nrow(meta))))
+if (have_ic && have_nb) {
+  st <- if (is.na(kappa) || kappa < 0.4) "warning" else "good"
+  pub_verdict(st, if (is.na(kappa)) "KAPPA UNDEFINED" else sprintf("KAPPA %.2f", kappa),
+              sprintf("inferCNV and Numbat agree on <b>%.1f%%</b> of the %s cells both scored%s. They disagree on %s: %s called malignant by inferCNV only, %s by Numbat only. Ranked without any threshold, inferCNV scores a Numbat-malignant cell above a Numbat-diploid one %s of the time.",
+                      pct, pub_fmt(sum(conf$N)),
+                      if (is.na(kappa)) "" else sprintf(" (Cohen's kappa %.2f, agreement beyond chance)", kappa),
+                      pub_fmt(only_ic + only_nb), pub_fmt(only_ic), pub_fmt(only_nb),
+                      if (is.finite(auc)) sprintf("<b>%.0f%%</b>", 100 * auc) else "–"))
+} else pub_verdict("warning", "ONE CALLER", "Only one copy-number caller produced per-cell results, so there is nothing to compare; the sections below describe what is available.")
+pub_tiles(list(
+  list(value = if (have_ic) pub_fmt(sum(!is.na(cmp$infercnv_score))) else "–", label = "cells scored by inferCNV", state = "info"),
+  list(value = if (have_nb) pub_fmt(sum(!is.na(cmp$numbat_call))) else "–", label = "cells called by Numbat", state = "info"),
+  list(value = if (have_nb) sprintf("%.1f%%", 100 * mean(cmp[!is.na(numbat_call)]$numbat_call == "malignant")) else "–",
+       label = "Numbat: aneuploid", state = "info"),
+  list(value = if (is.finite(pct)) sprintf("%.1f%%", pct) else "–", label = "raw agreement", state = "info"),
+  list(value = if (is.finite(kappa)) sprintf("%.2f", kappa) else "–", label = "Cohen's kappa", sub = "≥ 0.6 substantial, < 0.4 poor",
+       state = if (is.finite(kappa) && kappa >= 0.6) "good" else if (is.finite(kappa) && kappa >= 0.4) "info" else "warning"),
+  list(value = if (is.finite(auc)) sprintf("%.2f", auc) else "–", label = "rank agreement (AUC)", sub = "threshold-free; 0.5 = chance",
+       state = if (is.finite(auc) && auc >= 0.8) "good" else "warning"),
+  list(value = if (!is.null(segs)) pub_fmt(nrow(segs[state != "neu"])) else "–", label = "Numbat segments with a change", state = "info")))
+```
+
+```{r one-caller-guard, results = 'asis'}
+if (!have_ic || !have_nb) {
+  missing <- c(if (!have_ic) "inferCNV", if (!have_nb) "Numbat")
+  scratch_finding(sprintf(paste(
+    "**Only one caller produced per-cell output**, so there is nothing to compare.",
+    "Missing: **%s**. The compartment split downstream will rest on a single",
+    "caller with no cross-check — the condition under which a degenerate",
+    "threshold in that caller cannot be caught by anything."),
+    paste(missing, collapse = ", ")),
+    type = "caution", title = "No caller comparison possible")
+}
+```
+
+
+# Two callers, two kinds of evidence {#sec-why}
+
+inferCNV and Numbat answer the same question by different physics. inferCNV
+smooths **expression** along the genome, so a cell whose transcriptional
+programme happens to run high across a chromosome arm can look aneuploid.
+Numbat phases reads at **heterozygous SNPs**, so it reads allelic imbalance
+directly and can see copy-neutral LOH — where allele ratios shift but dosage
+does not, and expression-based callers are blind by construction.
+
+Two callers that fail differently are only useful if somebody looks at both.
+Until this module existed, they were merged straight into a consensus by
+STRATIFY and the disagreement disappeared into it: a run where the two callers
+split on thousands of cells was indistinguishable, in every published output,
+from a run where they agreed completely.
+
+This notebook is **read-only**. It resolves nothing and changes no call. That is
+deliberate — the comparison is only trustworthy if it cannot quietly become the
+answer.
+
+
+# What Numbat found {#sec-numbat}
+
+
+```{r nb-text, results = 'asis'}
+pub_step(how = "Numbat calls copy number from allele imbalance at heterozygous SNPs as well as expression, per individual, and groups cells into clones with a shared copy-number profile. The segments are events; the clones are the cells that carry them.")
+```
+
+```{r numbat-segments-report, results = 'asis'}
+if (!is.null(segs) && nrow(segs)) {
+  state_col <- intersect(c("cnv_state_post", "cnv_state"), names(segs))[1]
+  segs[, state := as.character(get(state_col))]
+  by_state <- segs[, .N, by = .(sample, state)][order(sample, -N)]
+  tally <- paste(sprintf("**%s** in %s", by_state$N, by_state$state), collapse = ", ")
+
+  scratch_finding(sprintf(paste(
+    "Numbat resolved **%s copy-number segment(s)** across %s sample(s): %s.",
+    "These are EVENTS, not cells — %s cells carry evidence of them.",
+    "Segment size ranges %.1f–%.1f Mb."),
+    format(nrow(segs), big.mark = ","), uniqueN(segs$sample), tally,
+    format(if (have_nb) cmp[!is.na(numbat_call), .N] else 0L, big.mark = ","),
+    min(segs$seg_end - segs$seg_start) / 1e6,
+    max(segs$seg_end - segs$seg_start) / 1e6),
+    type = "note", title = "Numbat CNV segments")
+  fwrite(segs, file.path("data", paste0(project_name, "_numbat_segments.csv")))
+} else {
+  scratch_finding(paste("No Numbat segment consensus was staged, so this report can",
+    "state how many CELLS carry CNV evidence but not how many distinct CNV events",
+    "were resolved. The file is `segs_consensus_*.tsv` in Numbat's output."),
+    type = "note", title = "Segment-level calls unavailable")
+}
+```
+
+```{r nb-segments-fig}
+if (!is.null(segs) && nrow(segs) && "state" %in% names(segs)) {
+  d <- copy(segs)[, mb := (seg_end - seg_start) / 1e6]
+  d[, chr := factor(as.character(CHROM), levels = as.character(1:22))]
+  d <- d[!is.na(chr), .(mb = sum(mb), n = .N), by = .(chr, state)]
+  sc <- c(amp = "#c4412c", bamp = "#f3a77f", del = "#2a6bb8", bdel = "#8fb7e6", loh = "#1baf7a", neu = "#d9d9d9")
+  lab <- c(amp = "gain", bamp = "balanced gain", del = "loss", bdel = "balanced loss", loh = "copy-neutral LOH", neu = "neutral")
+  p <- plotly::plot_ly()
+  for (s_ in intersect(names(sc), unique(d$state))) {
+    dd <- d[state == s_]
+    p <- plotly::add_bars(p, x = paste0("chr", dd$chr), y = dd$mb, name = lab[[s_]], marker = list(color = sc[[s_]]),
+                          hovertext = sprintf("chr%s %s: %d segment(s), %.0f Mb", dd$chr, lab[[s_]], dd$n, dd$mb), hoverinfo = "text")
+  }
+  pub_fig(pub_layout(plotly::layout(p, barmode = "stack"), ylab = "Mb (summed over samples)", height = 360,
+                     xaxis = list(categoryorder = "array", categoryarray = paste0("chr", 1:22), title = list(text = "")),
+                     legend = list(orientation = "h", x = 0, y = 1.14)),
+          "Numbat's copy-number segments by chromosome",
+          "Grey is copy-neutral; colour is a called change. Copy-neutral loss of heterozygosity (green) is invisible to expression-only callers such as inferCNV.")
+}
+```
+
+```{r numbat-segments-table}
+# Tables live in NORMAL chunks: a widget returned from a results='asis' chunk
+# renders as nothing, which is how this table had been invisible.
+if (!is.null(segs) && nrow(segs) && "state" %in% names(segs)) tryCatch({
+  scratch_table(segs[order(sample, CHROM)][, .(sample, CHROM, seg, state,
+                   start_Mb = round(seg_start / 1e6, 2), end_Mb = round(seg_end / 1e6, 2),
+                   size_Mb = round((seg_end - seg_start) / 1e6, 2),
+                   LLR = round(LLR, 1), n_genes, n_snps)],
+                caption = "Numbat CNV segments (consensus)")
+}, error = function(e) message("segment table skipped: ", conditionMessage(e)))
+```
+
+```{r numbat-embedding-guard, results = 'asis'}
+if (have_nb && is.null(nb_emb)) {
+  scratch_finding(sprintf(paste(
+    "Numbat produced calls but its clone posteriors could not be placed on the",
+    "embedding, so the clone and channel panels below are missing. %s. The",
+    "per-segment panels read a different file and may still appear, and nothing",
+    "else in this report is affected -- the calls themselves are intact."),
+    if (is.na(red)) "The object carries no UMAP reduction"
+    else if (is.null(cp)) "No clone_post_<i>.tsv was staged"
+    else "No cell matched between clone_post and the calls table"),
+    type = "note", title = "Numbat posteriors not mapped")
+} else if (!is.null(join_note)) {
+  scratch_finding(sprintf("Numbat posteriors were mapped, but %s.", join_note),
+                  type = "caution", title = "Approximate cell matching")
+}
+```
+
+```{r nb-clones-fig}
+if (!is.null(nb_emb) && "clone_opt" %in% names(nb_emb)) {
+  d <- nb_emb[!is.na(clone_opt)]
+  if (nrow(d)) {
+    set.seed(2203); if (nrow(d) > 60000) d <- d[sample.int(.N, 60000)]
+    cl <- sort(unique(d$clone_opt)); pal <- setNames(c("#b9bfc2", pub_cols(max(1, length(cl) - 1)))[seq_along(cl)], cl)
+    p <- plotly::plot_ly()
+    for (k in cl) {
+      dd <- d[clone_opt == k]
+      p <- plotly::add_trace(p, x = dd$dim1, y = dd$dim2, type = "scattergl", mode = "markers",
+                             name = if (k == 1) "clone 1 (normal)" else sprintf("clone %s", k),
+                             marker = list(size = 3, color = pal[[as.character(k)]], opacity = 0.75),
+                             text = sprintf("clone %s<br>P(aneuploid) %.2f", k, dd$p_cnv), hoverinfo = "text")
+    }
+    pub_fig(pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 540, legend = list(orientation = "v", x = 1.01, y = 1),
+                       xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""),
+                       yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x")),
+            "Numbat clones on the UMAP",
+            "Clone 1 is Numbat's normal (diploid) genotype; the others are tumour subclones with distinct copy-number profiles. A subclone confined to one region of the map is a coherent population.")
+  }
+}
+```
+
+```{r nb-posteriors, fig.width = 12, fig.height = 4.5}
+if (!is.null(nb_emb) && all(c("p_cnv", "p_cnv_x", "p_cnv_y") %in% names(nb_emb))) {
+  # Numbat builds p_cnv_x from exp_post and p_cnv_y from allele_post
+  # (get_clone_post in the package's main.R), so x is EXPRESSION and y is
+  # ALLELE. The published vignette labels its own panels the other way round;
+  # these follow the source.
+  d <- melt(nb_emb[, .(dim1, dim2, Expression = p_cnv_x, Allele = p_cnv_y, Joint = p_cnv)],
+            id.vars = c("dim1", "dim2"), variable.name = "channel", value.name = "posterior")
+  d <- d[!is.na(posterior)]
+  if (nrow(d)) {
+    d[, channel := factor(channel, levels = c("Expression", "Allele", "Joint"))]
+    p <- ggplot(d[sample(.N)], aes(x = dim1, y = dim2, colour = posterior)) +
+      geom_point(size = 0.25, alpha = 0.85) +
+      scale_colour_gradient2(low = "#2166AC", mid = "grey92", high = "#B2182B",
+                             midpoint = 0.5, limits = c(0, 1), name = "P(aneuploid)") +
+      facet_wrap(~ channel, nrow = 1) +
+      labs(title = "The two channels Numbat combines, and the result",
+           subtitle = paste("Expression dosage alone, phased allele imbalance alone, and the joint",
+                            "posterior. A cell red in Allele but not Expression carries a",
+                            "copy-neutral event no expression-based caller can see."),
+           x = paste0(red, " 1"), y = paste0(red, " 2")) +
+      theme_scratch(grid = "none")
+    p
+  }
+}
+```
+
+```{r nb-posteriors-cap, results = 'asis'}
+if (!is.null(nb_emb)) pub_caption("Numbat aneuploidy posterior per cell, by evidence channel", "Left: from expression dosage alone; middle: from phased allele imbalance alone; right: the joint posterior Numbat calls with. A cell red under Allele but not Expression carries a copy-neutral event no expression-based caller can see.")
+```
+
+```{r nb-segment-posteriors, fig.width = 12, fig.height = 7.5}
+if (!is.null(jp) && !is.null(emb)) {
+  # A segment is identified by SAMPLE as well as name. Numbat labels segments
+  # per sample -- "1a" is the first segment on chromosome 1 in THAT sample's
+  # own consensus -- so "1a" in one library and "1a" in another are different
+  # events, and may even carry different states. Ranking on `seg` alone put the
+  # same name in the table more than once and the join then multiplied every
+  # cell by it (3,634 rows out of 1,808, measured). The panel is therefore keyed
+  # on sample, segment and state together, and labelled with all three.
+  top <- jp[p_cnv > 0.5, .N, by = .(sample, seg, cnv_state)][order(-N)][seq_len(min(n_seg_panels, .N))]
+  d <- merge(jp, top[, .(sample, seg, cnv_state)], by = c("sample", "seg", "cnv_state"), all.x = FALSE)
+  d <- merge(emb, d, by = "cell_id", all.x = FALSE)
+  if (nrow(d) && nrow(top)) {
+    lab <- function(sm, sg, st) sprintf("%s · %s (%s)", sm, sg, toupper(st))
+    d[, panel := factor(lab(sample, seg, cnv_state), levels = top[, lab(sample, seg, cnv_state)])]
+    # Every panel holds one sample's cells only, so the rest of the cohort is
+    # drawn underneath in grey -- otherwise each panel is a different-shaped
+    # cloud and they cannot be compared by eye.
+    p <- ggplot(d[sample(.N)], aes(x = dim1, y = dim2)) +
+      geom_point(data = emb, aes(x = dim1, y = dim2), colour = "grey88",
+                 size = 0.18, alpha = 0.6, inherit.aes = FALSE) +
+      geom_point(aes(colour = p_cnv), size = 0.25, alpha = 0.9) +
+      scale_colour_gradient2(low = "#2166AC", mid = "grey92", high = "#B2182B",
+                             midpoint = 0.5, limits = c(0, 1), name = "Posterior") +
+      facet_wrap(~ panel, nrow = 2) +
+      labs(title = sprintf("The %d most widely carried CNV segments, cell by cell", nrow(top)),
+           subtitle = paste("One panel per segment, in the sample that called it:",
+                            "red cells carry it, blue do not, grey is the rest of the cohort"),
+           x = paste0(red, " 1"), y = paste0(red, " 2")) +
+      theme_scratch(grid = "none")
+    p
+  }
+}
+```
+
+```{r nb-segment-posteriors-cap, results = 'asis'}
+if (!is.null(nb_emb)) pub_caption("The most widely carried Numbat segments, cell by cell", "One panel per segment, in the sample that called it: red cells carry it, blue do not, grey is the rest of the cohort.")
+```
+
+
+# Do the callers rank cells the same way? {#sec-rank}
+
+
+```{r rank-text, results = 'asis'}
+pub_step(how = "The threshold-free question first: ignoring where either caller draws its line, does inferCNV score the cells Numbat calls aneuploid higher than those it calls diploid? If yes, the callers agree on the biology and any disagreement is about the cutoff.")
+```
+
+```{r rank-finding, results = 'asis'}
+if (!is.na(auc)) {
+  verdict <- if (auc >= 0.9) "the two callers order cells almost identically" else
+             if (auc >= 0.7) "the callers broadly agree on ordering, with real overlap" else
+             if (auc >= 0.55) "the callers agree only weakly on which cells carry CNV" else
+             "**the callers do not agree on which cells carry CNV at all**"
+  scratch_finding(sprintf(paste(
+    "inferCNV scores a random Numbat-malignant cell above a random",
+    "Numbat-diploid one **%.1f%%** of the time (AUC, n = %s vs %s): %s.",
+    "This comparison uses no threshold, so it is unaffected by where either",
+    "caller's cutoff was drawn."),
+    100 * auc, format(n_pos, big.mark = ","), format(n_neg, big.mark = ","), verdict),
+    type = if (!is.na(auc) && auc < 0.7) "caution" else "note",
+    title = "Threshold-free agreement")
+}
+```
+
+```{r score-by-numbat}
+if (have_ic && have_nb) {
+  d <- cmp[!is.na(infercnv_score) & !is.na(numbat_call)]
+  if (nrow(d)) {
+    grp <- factor(ifelse(d$numbat_call == "malignant", "Numbat: aneuploid", "Numbat: diploid"), levels = c("Numbat: diploid", "Numbat: aneuploid"))
+    pub_fig(pub_violin(data.frame(group = grp, value = d$infercnv_score), ylab = "inferCNV genome-wide CNV load",
+                       colours = c(`Numbat: diploid` = "#2a78d6", `Numbat: aneuploid` = "#e34948"), height = 400),
+            "inferCNV's score for the cells Numbat calls diploid and aneuploid",
+            sprintf("If the callers see the same biology, the aneuploid violin sits clearly higher. Threshold-free agreement (AUC) = %.2f.", auc))
+  }
+}
+```
+
+
+# Cell by cell {#sec-cells}
+
+
+```{r confusion}
+d <- if (have_ic && have_nb && "infercnv_call" %in% names(cmp)) cmp[!is.na(infercnv_call) & !is.na(numbat_call)] else NULL
+if (!is.null(conf) && nrow(conf)) {
+  lv_i <- c("malignant", "non_malignant"); M <- matrix(0, 2, 2, dimnames = list(c("inferCNV: malignant", "inferCNV: non-malignant"), c("Numbat: malignant", "Numbat: non-malignant")))
+  for (i in seq_len(nrow(conf))) M[match(conf$infercnv_call[i], lv_i), match(conf$numbat_call[i], lv_i)] <- conf$N[i]
+  P <- 100 * M / sum(M)
+  w <- pub_heatmap(M, matrix(sprintf("%s cells (%.1f%%)", pub_fmt(as.vector(M)), as.vector(P)), 2), colourbar = "cells",
+                   text_fmt = function(v) v, height = 340)
+  w <- pub_heat_labels(w, M, matrix(sprintf("<b>%s</b><br>%.1f%%", pub_fmt(as.vector(M)), as.vector(P)), 2), size = 14)
+  pub_fig(plotly::layout(w, margin = list(l = 180)), "inferCNV against Numbat, cell by cell",
+          "Diagonal: the callers agree. Off-diagonal: one caller calls the cell malignant and the other does not. inferCNV's call uses the same reference-based cutoff stratification uses.")
+}
+```
+
+```{r agreement-finding, results = 'asis'}
+if (!is.null(conf) && nrow(conf)) {
+  tot   <- sum(conf$N)
+  agree <- sum(conf[infercnv_call == numbat_call, N])
+  pct   <- 100 * agree / tot
+
+  # Cohen's kappa: agreement corrected for what chance alone would produce. With
+  # unbalanced compartments raw agreement flatters — 90% of cells non-malignant
+  # means two callers that both say "non-malignant" always look 90% concordant.
+  m <- dcast(conf, infercnv_call ~ numbat_call, value.var = "N", fill = 0)
+  mm <- as.matrix(m[, -1, with = FALSE]); rownames(mm) <- m$infercnv_call
+  common <- intersect(rownames(mm), colnames(mm))
+  po <- if (length(common)) sum(diag(mm[common, common, drop = FALSE])) / sum(mm) else 0
+  # pe uses only the classes both callers can express; when one caller emits a
+  # SINGLE class its marginal is 1, pe collapses to 1, and (po-pe)/(1-pe) divides
+  # by zero — the first render reported "Cohen's kappa -Inf" because inferCNV
+  # called nothing malignant among the cells Numbat scored. Kappa is genuinely
+  # undefined there, so report NA and say why rather than printing an infinity.
+  pe <- sum((rowSums(mm) / sum(mm))[common] * (colSums(mm) / sum(mm))[common])
+  kappa <- if (is.finite(pe) && pe < 1) (po - pe) / (1 - pe) else NA_real_
+  one_class <- length(unique(d$infercnv_call)) < 2 || length(unique(d$numbat_call)) < 2
+
+  only_ic <- conf[infercnv_call == "malignant" & numbat_call == "non_malignant", sum(N)]
+  only_nb <- conf[infercnv_call == "non_malignant" & numbat_call == "malignant", sum(N)]
+
+  kappa_txt <- if (is.na(kappa))
+      "Cohen's kappa is **undefined** here: one caller assigned every shared cell to a single class, so there is no chance-agreement baseline to correct against."
+    else sprintf("Cohen's kappa **%.2f**.%s", kappa,
+      if (kappa < 0.4) " **Below 0.4 is poor agreement** — the raw percentage is carried by the majority class, not by the callers finding the same cells." else "")
+
+  scratch_finding(sprintf(paste(
+    "The callers agree on **%.1f%%** of the %s cells both scored. %s",
+    "They disagree on **%s**: **%s** called malignant by inferCNV only,",
+    "**%s** by Numbat only.%s"),
+    pct, format(tot, big.mark = ","), kappa_txt,
+    format(tot - agree, big.mark = ","),
+    format(only_ic, big.mark = ","), format(only_nb, big.mark = ","),
+    if (one_class) paste(" One caller made a single call across every shared cell.",
+                         "Combined with a high rank AUC that is a THRESHOLD problem, not a",
+                         "disagreement about which cells carry CNV.") else ""),
+    type = if (is.na(kappa) || kappa < 0.4) "caution" else "note",
+    title = "Caller agreement")
+}
+```
+
+
+# What inferCNV threshold would agree with Numbat? {#sec-threshold}
+
+
+```{r k-text, results = 'asis'}
+pub_step(how = "inferCNV's call is a cutoff at the reference mean plus k standard deviations (<code>--stratify_infercnv_sd</code>). For each sample, this finds the k that best reproduces Numbat's calls (maximum sensitivity + specificity − 1). A best k far from the one in use means the cutoff, not the biology, drives the disagreement.")
+```
+
+```{r k-calibration-finding, results = 'asis'}
+if (!is.null(kcal) && nrow(kcal)) {
+  cfg <- as.numeric(params$infercnv_sd_threshold)
+  rec <- max(kcal$k_hi)
+  scratch_finding(sprintf(paste(
+    "Calibrated against Numbat, the SD multiplier that best separates its calls is",
+    "**k = %s**%s (Youden J %.3f). The pipeline is configured at **k = %s**.%s"),
+    paste(sprintf("%.1f", unique(kcal$k_hi)), collapse = " / "),
+    if (any(kcal$k_hi > kcal$k_lo))
+      sprintf(" (a plateau from %.1f; the stringent end is quoted)", min(kcal$k_lo)) else "",
+    max(kcal$J), format(cfg, digits = 2),
+    if (abs(rec - cfg) >= 0.5)
+      sprintf(paste(" **That is %.1f SD from the configured value.** At k = %s the",
+                    "threshold and Numbat disagree materially; consider",
+                    "--stratify_infercnv_sd %.1f."),
+              abs(rec - cfg), format(cfg, digits = 2), rec)
+    else " The configured value is close to the calibrated one."),
+    type = if (abs(rec - cfg) >= 0.5) "caution" else "note",
+    title = "Calibrated CNV threshold")
+
+  if (nrow(kcal) == 1)
+    scratch_finding(paste("Only **one sample** had both an inferCNV score and Numbat",
+      "calls, so this calibration rests on that sample alone. Treat it as",
+      "indicative until a second sample confirms it."),
+      type = "caution", title = "Calibration is single-sample")
+}
+```
+
+```{r k-calibration-table}
+if (!is.null(kcal) && nrow(kcal))
+  scratch_table(kcal[, .(sample, `best k (low)` = k_lo, `best k (high)` = k_hi,
+                         `Youden J` = round(J, 3), cells = n_cells)],
+                caption = "SD multiplier calibrated against Numbat, per sample")
+```
+
+
+# By cell type {#sec-celltype}
+
+
+```{r agreement-by-celltype}
+bycell <- NULL
+if (have_ic && have_nb && !is.na(col_ct)) {
+  d <- cmp[!is.na(infercnv_call) & !is.na(numbat_call) & !is.na(celltype)]
+  if (nrow(d)) {
+    bycell <- d[, .(n = .N, agree = sum(infercnv_call == numbat_call),
+                    infercnv_only = sum(infercnv_call == "malignant" & numbat_call == "non_malignant"),
+                    numbat_only = sum(infercnv_call == "non_malignant" & numbat_call == "malignant")), by = celltype]
+    bycell[, pct_agree := round(100 * agree / n, 1)]
+    setorder(bycell, -n)
+    sb <- rbind(bycell[, .(cat = celltype, grp = "agree", val = agree / n)],
+                bycell[, .(cat = celltype, grp = "inferCNV only calls malignant", val = infercnv_only / n)],
+                bycell[, .(cat = celltype, grp = "Numbat only calls malignant", val = numbat_only / n)])
+    pub_fig(pub_sbar(sb, xlab = "share of the type's cells", order = bycell$celltype,
+                     colours = c(agree = "#1baf7a", `inferCNV only calls malignant` = "#eda100", `Numbat only calls malignant` = "#6250d6")),
+            "Where the callers disagree, by cell type",
+            "Disagreement concentrated in the tumour lineage is an argument about the threshold; disagreement spread across immune or stromal lineages means one caller is calling normal cells aneuploid.")
+  }
+}
+```
+
+```{r bycell-finding, results = 'asis'}
+if (!is.null(bycell) && nrow(bycell)) {
+  worst <- bycell[order(pct_agree)][1]
+  scratch_finding(sprintf(paste(
+    "Lowest agreement is in **%s** (%.1f%% over %s cells: %s inferCNV-only,",
+    "%s Numbat-only). Highest is **%s** at %.1f%%."),
+    worst$celltype, worst$pct_agree, format(worst$n, big.mark = ","),
+    format(worst$infercnv_only, big.mark = ","), format(worst$numbat_only, big.mark = ","),
+    bycell[order(-pct_agree)][1]$celltype, bycell[order(-pct_agree)][1]$pct_agree),
+    type = "note", title = "Where the callers diverge")
+}
+```
+
+```{r bycell-table}
+if (!is.null(bycell) && nrow(bycell))
+  scratch_table(bycell[, .(celltype, cells = n, agree, `inferCNV only` = infercnv_only,
+                           `Numbat only` = numbat_only, `% agree` = pct_agree)],
+                caption = "Caller agreement per annotated cell type")
+```
+
+
+# Per sample {#sec-sample}
+
+
+```{r agreement-by-sample-fig}
+if (!is.null(bysample)) {
+  b <- bysample[!is.na(both_cells) & both_cells > 0]
+  if (nrow(b)) {
+    sb <- rbind(b[, .(cat = sample, grp = "both malignant", val = both_malignant / both_cells)],
+                b[, .(cat = sample, grp = "both non-malignant", val = both_nonmalignant / both_cells)],
+                b[, .(cat = sample, grp = "inferCNV only", val = infercnv_only / both_cells)],
+                b[, .(cat = sample, grp = "Numbat only", val = numbat_only / both_cells)])
+    f1 <- pub_sbar(sb, xlab = "share of cells scored by both", order = b$sample,
+                   colours = c(`both malignant` = "#c4412c", `both non-malignant` = "#2a78d6", `inferCNV only` = "#eda100", `Numbat only` = "#6250d6"),
+                   height = max(300, 22 * nrow(b) + 160))
+    kk <- b[is.finite(kappa)]
+    f2 <- if (nrow(kk)) pub_layout(plotly::layout(
+      plotly::plot_ly(kk, x = ~kappa, y = ~sample, type = "scatter", mode = "markers",
+                      marker = list(size = ~pmax(7, pmin(24, sqrt(both_cells) / 3)), color = ifelse(kk$kappa < 0.4, "#e34948", "#1baf7a"),
+                                    line = list(color = "white", width = 1)),
+                      text = sprintf("%s<br>kappa %.2f, AUC %.2f<br>%s cells scored by both", kk$sample, kk$kappa, kk$auc, pub_fmt(kk$both_cells)), hoverinfo = "text"),
+      shapes = list(list(type = "line", x0 = 0.4, x1 = 0.4, yref = "paper", y0 = 0, y1 = 1, line = list(dash = "dash", color = "#9a9a9a")),
+                    list(type = "line", x0 = 0.6, x1 = 0.6, yref = "paper", y0 = 0, y1 = 1, line = list(dash = "dot", color = "#9a9a9a")))),
+      xlab = "Cohen's kappa", height = max(300, 22 * nrow(b) + 160), legend = FALSE,
+      xaxis = list(range = c(min(-0.1, min(kk$kappa) - 0.05), 1)),
+      yaxis = list(categoryorder = "array", categoryarray = rev(b$sample), title = list(text = "")), margin = list(l = 200)) else NULL
+    pub_fig(htmltools::div(style = "display:grid;grid-template-columns:minmax(420px,1.3fr) minmax(320px,1fr);gap:8px;", f1, f2),
+            "Agreement per sample",
+            "Left: how each sample's cells split between the four outcomes. Right: Cohen's kappa per sample (dashed 0.4 = moderate, dotted 0.6 = substantial); point size is the cells both callers scored. Samples are ordered by kappa, lowest first.")
+  }
+}
 ```
 
 ```{r bysample-finding, results = 'asis'}
@@ -1047,10 +978,9 @@ if (!is.null(single_caller) && nrow(single_caller)) tryCatch({
 }, error = function(e) message("single-caller table skipped: ", conditionMessage(e)))
 ```
 
-## Coverage
 
-A caller that scored no cells cannot disagree with anything, and a comparison
-run over a small overlap says little about the rest.
+# Coverage and outputs {#sec-coverage}
+
 
 ```{r coverage, results = 'asis'}
 n_all  <- nrow(cmp)
@@ -1066,9 +996,7 @@ scratch_finding(sprintf(paste(
   title = "Comparison coverage")
 ```
 
-## Saving
-
-```{r save}
+```{r save, results = "hide"}
 if (isTRUE(as.logical(params$auto_save))) {
   out_cols <- intersect(c("cell_id", "sample", "celltype", "infercnv_score",
                           "infercnv_call", "numbat_call", "p_cnv", "clone_opt"),
@@ -1108,8 +1036,19 @@ if (isTRUE(as.logical(params$auto_save))) {
 }
 ```
 
-## Session info
 
-```{r session, echo = FALSE}
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list(sprintf("cnv/data/%s_cnv_object.RDS", project_name), "The annotated object with both callers' per-cell results added (<code>infercnv_score</code>, <code>infercnv_call</code>, <code>numbat_call</code>, <code>p_cnv</code>, <code>clone_opt</code>); stratification reads it."),
+  list(sprintf("cnv/data/%s_cnv_caller_comparison.csv", project_name), "One row per cell: both callers' calls side by side."),
+  list(sprintf("cnv/data/%s_cnv_caller_summary.csv", project_name), "The headline agreement numbers."),
+  list(sprintf("cnv/data/%s_cnv_agreement_by_sample.csv", project_name), "Agreement, kappa and AUC per sample."))
+```
+
+<details><summary>Session info</summary>
+
+```{r session-info}
 sessionInfo()
 ```
+
+</details>

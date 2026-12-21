@@ -432,9 +432,10 @@ pub_sbar <- function(df, xlab = "share", title = NULL, colours = NULL, height = 
                    hovertext = sprintf("%s<br>%s: %.1f%%", d$cat, g, 100 * d$val), hoverinfo = "text")
   }
   p <- plotly::layout(p, barmode = "stack")
-  pub_layout(p, title = title, xlab = xlab, height = if (is.null(height)) max(280, 24 * length(lev) + 130) else height,
+  pub_layout(p, title = title, xlab = xlab, height = if (is.null(height)) max(280, 24 * length(lev) + 150) else height,
              xaxis = list(tickformat = ".0%", title = list(text = xlab)),
-             margin = list(l = 210, r = 20, t = if (is.null(title)) 20 else 50, b = 70))
+             legend = list(orientation = "h", x = 0, y = 1.02, yanchor = "bottom", font = list(size = 11)),
+             margin = list(l = 210, r = 20, t = if (is.null(title)) 50 else 80, b = 55))
 }
 
 #' Heatmap with values in hover; z can be scaled per column for colour while
@@ -455,6 +456,21 @@ pub_heatmap <- function(m, raw = m, title = NULL, colourbar = "", diverging = FA
              xaxis = list(tickangle = -40, showgrid = FALSE, title = list(text = "")),
              yaxis = list(showgrid = FALSE, autorange = "reversed", title = list(text = "")),
              margin = list(l = 220, r = 20, t = if (is.null(title)) 20 else 50, b = 120))
+}
+
+#' Write a value into every cell of a heatmap, white on dark cells and ink on
+#' light ones. (plotly ignores a vector of font colours in add_annotations, so
+#' each label is its own annotation.)
+pub_heat_labels <- function(w, M, labels = M, size = 12) {
+  hi <- max(M, na.rm = TRUE); lo <- min(M, na.rm = TRUE); mid <- lo + (hi - lo) / 2
+  ann <- list()
+  for (i in seq_len(nrow(M))) for (j in seq_len(ncol(M))) {
+    lab <- if (is.matrix(labels)) labels[i, j] else labels
+    if (is.na(lab) || !nzchar(lab)) next
+    ann[[length(ann) + 1L]] <- list(x = colnames(M)[j], y = rownames(M)[i], text = lab, showarrow = FALSE,
+                                    font = list(size = size, color = if (!is.na(M[i, j]) && M[i, j] > mid) "white" else PUB_INK))
+  }
+  plotly::layout(w, annotations = ann)
 }
 
 #' Ridgeline-style overlapping distributions per group (one violin per row,
