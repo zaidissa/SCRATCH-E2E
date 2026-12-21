@@ -57,8 +57,13 @@ pub_fmt <- function(x, digits = 0) {
   if (is.null(x) || length(x) == 0 || all(is.na(x))) return("–")
   if (is.numeric(x)) {
     d <- ifelse(!is.na(x) & abs(x - round(x)) < 1e-9, 0, digits)
-    vapply(seq_along(x), function(i) if (is.na(x[i])) "–" else
-      formatC(round(x[i], d[i]), format = "f", digits = d[i], big.mark = ","), character(1))
+    vapply(seq_along(x), function(i) {
+      if (is.na(x[i])) return("–")
+      # Small non-zero values keep 3 significant figures: rounding 7.9e-04 to
+      # 2 decimals printed "0.00", which reads as no signal at all.
+      if (x[i] != 0 && abs(x[i]) < 10^-digits) return(formatC(signif(x[i], 3), format = "g", digits = 3))
+      formatC(round(x[i], d[i]), format = "f", digits = d[i], big.mark = ",")
+    }, character(1))
   }
   else as.character(x)
 }
@@ -198,7 +203,14 @@ pub_table <- function(df, title = NULL, text = "", page = 10, digits = 2,
     ints <- names(df)[num][vapply(df[num], function(v) all(is.na(v) | v == round(v)), logical(1))]
     dbls <- setdiff(names(df)[num], ints)
     if (length(ints)) w <- DT::formatRound(w, ints, digits = 0, mark = ",")
-    if (length(dbls)) w <- DT::formatRound(w, dbls, digits = digits, mark = ",")
+    if (length(dbls)) {
+      # Columns of small values (scores, p-values) get significant figures, not
+      # decimals, or they display as 0.00.
+      small <- dbls[vapply(df[dbls], function(v) { v <- abs(v[is.finite(v) & v != 0]); length(v) && stats::median(v) < 10^-digits }, logical(1))]
+      big <- setdiff(dbls, small)
+      if (length(big)) w <- DT::formatRound(w, big, digits = digits, mark = ",")
+      if (length(small)) w <- DT::formatSignif(w, small, digits = 3)
+    }
   }
   htmltools::tagList(cap, w)
 }
@@ -531,6 +543,7 @@ h1.title { font-weight: 700; }
 .pub-expand { position:absolute; top:6px; right:44px; z-index:5; font-size:.75rem; padding:2px 8px;
               border:1px solid #d6d6d6; border-radius:4px; background:#fff; color:#444; cursor:pointer; }
 .pub-expand:hover { background:#f2f6fc; border-color: var(--pub-accent); color: var(--pub-accent); }
+.pub-figfail { padding:1rem; color:#8a5a00; background:#fff8e8; border-radius:6px; height:auto !important; }
 details.pub-outputs { margin:.4rem 0 1.6rem; }
 details.pub-outputs summary { color: var(--pub-accent); font-weight:600; cursor:pointer; }
 details.pub-outputs table { font-size:.85rem; margin-top:.5rem; }
@@ -556,6 +569,18 @@ table.dataTable tbody td { font-size:.85rem; }
 </style>
 <script>
 (function(){
+  // One figure that throws while drawing (plotly does, e.g. on a zero-width
+  // colour range) must not stop every later figure on the page from drawing:
+  // htmlwidgets renders them in one loop. Isolate each one.
+  try {
+    (window.HTMLWidgets && HTMLWidgets.widgets || []).forEach(function(b){
+      if (b.__pubSafe) return; var rv = b.renderValue;
+      b.renderValue = function(el, x, inst){ try { return rv.call(this, el, x, inst); }
+        catch(e){ console.error("[report] figure failed to draw:", e);
+          el.textContent = "This figure could not be drawn in this browser."; el.classList.add("pub-figfail"); } };
+      b.__pubSafe = true;
+    });
+  } catch(e) {}
   function wrap(el){
     var box = el.closest(".pub-figbox"); if(!box || box.querySelector(".pub-expand")) return;
     var b = document.createElement("button"); b.className="pub-expand"; b.textContent="⤢ Expand";
