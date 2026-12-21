@@ -1,27 +1,22 @@
 ---
-title: "Module - Doublet Detection"
-description: | 
-  Description
+title: "Doublet removal"
+subtitle: "SCRATCH · QC stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   project_name: 'Project'
   seurat_object: './data/Project_merged_object.RDS'
@@ -31,43 +26,10 @@ params:
   auto_save: TRUE
 ---
 
-# Project Name: `r params$project_name`
-
-```{r setup, include = FALSE, message = FALSE, warning = FALSE, echo = FALSE}
-#| include: false
-
-# Project parameters 
-project_name <- params$project_name
-seurat_object <- params$seurat_object
-
-# Inputs and thresholds
-
-# Optional parameters
-
-# Dataflow/Computational parameters
-n_threads <- params$n_threads
-n_memory <- params$n_memory
-
-# Output parameters
-work_directory <- params$work_directory
-auto_save <- params$auto_save
-
-# Rmarkdown options
-
-knitr::opts_knit$set(
-  root.dir = work_directory
-  )
-
-```
-
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -76,45 +38,28 @@ local({
 })
 ```
 
-
-## Loading library
-
-```{r library}
-#| output: false
-
-library(readr)
-library(dplyr)
-library(ggplot2)
-library(Seurat)
-library(BPCells)
-library(DT)
-library(SingleCellExperiment)
-library(scDblFinder)
-library(SCP)
-
-# Expanding memory
-options(future.globals.maxSize = n_memory*1024^3)
-
+```{r setup, include = FALSE}
+project_name <- params$project_name
+seurat_object <- params$seurat_object
+n_threads <- params$n_threads
+n_memory <- params$n_memory
+work_directory <- params$work_directory
+auto_save <- params$auto_save
+knitr::opts_knit$set(root.dir = work_directory)
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(ggplot2); library(Seurat); library(BPCells)
+  library(SingleCellExperiment); library(scDblFinder); library(data.table)
+})
+options(future.globals.maxSize = n_memory * 1024^3)
+if (!dir.exists(work_directory)) dir.create(work_directory, recursive = TRUE)
+for (d in c('data', 'figures', 'figures/doublet')) dir.create(file.path(work_directory, d), showWarnings = FALSE)
 ```
 
-## Folder structure
-
-```{r project_directory}
-
-if(!dir.exists(work_directory)) {
-  dir.create(work_directory, recursive = T)
-}
-
-# showWarnings = FALSE: data/ already exists (the BPCells store is staged there).
-for(sub_directory in c('data', 'figures', 'figures/doublet')) {
-  dir.create(paste0(work_directory, '/', sub_directory), showWarnings = FALSE)
-}
-
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-## Loading Seurat object
-
-```{r loading_rds}
+```{r loading_rds, results = "hide"}
 
 # The merged object is BPCells-backed. Its counts live in the on-disk store
 # staged at data/bpcells_counts. Rebuild the object from that store plus the
@@ -149,23 +94,7 @@ set.seed(random_seed)
 
 ```
 
-## Per-sample doublet detection
-
-Doublets form **within a single 10x capture**, so scDblFinder is run
-independently on each sample (`orig.ident`) — the same partitioning
-`scDblFinder(..., samples=)` performs internally, but done explicitly so the
-full matrix is never realized at once. The merged object is BPCells-backed, so
-each sample's columns are subset lazily and only that one small sample is
-materialized in memory at a time. This never approaches the 2.1B non-zero
-`dgCMatrix` ceiling a full-cohort realization would hit, so it scales to
-arbitrarily large cohorts.
-
-Results are reproducible: a fixed RNG seed is used, samples are processed in
-sorted order, and `bplapply` returns results in input order regardless of
-execution order.
-
-```{r scdblfinder_per_sample}
-#| warning: false
+```{r scdblfinder_per_sample, results = "hide"}
 
 # BPCells-backed counts for the whole merged object (lazy; nothing realized yet).
 counts_mat <- SeuratObject::LayerData(seurat_object, assay = 'RNA', layer = 'counts')
@@ -218,15 +147,11 @@ dbl_sample <- do.call(rbind, calls_list)
 # Align to the object's cell order (barcodes are already unique across samples).
 dbl_sample <- dbl_sample[colnames(seurat_object), , drop = FALSE]
 
-# Per-sample singlet/doublet tally.
-print(table(sample = cell_sample, class = dbl_sample$class))
+
 
 ```
 
-## Adding metadata
-
 ```{r double_combine_metadata}
-#| echo: true
 
 seurat_object <- AddMetaData(
   seurat_object,
@@ -235,204 +160,153 @@ seurat_object <- AddMetaData(
 
 ```
 
-```{r meta_inspection}
-#| column: screen-inset-shaded
+```{r summarise}
+dm <- as.data.table(seurat_object@meta.data, keep.rownames = "cell_id")
+dm[, library := as.character(orig.ident)]
+dm[, class := as.character(class)]
+pcol <- intersect(c("patient_id", "subject_id", "patient", "individual", "donor"), names(dm))[1]
+has_patient <- !is.na(pcol) && any(!is.na(dm[[pcol]]))
+dm[, individual := if (has_patient) as.character(get(pcol)) else "all"]
+dm[is.na(individual), individual := "(no metadata)"]
 
-# Cap the interactive table: embedding every cell would bloat the HTML for
-# large cohorts. Show a reproducible random sample when the object is big.
-meta_preview <- seurat_object@meta.data
-if (nrow(meta_preview) > 2000) {
-  set.seed(random_seed)
-  meta_preview <- meta_preview[sample(nrow(meta_preview), 2000), , drop = FALSE]
-}
+# Doublets form within ONE 10x capture, so the expectation is per library:
+# roughly 0.8% per 1,000 cells recovered (10x Chromium 3' v3 guidance, and
+# scDblFinder's own default prior, dbr.per1k = 0.008). The cells here are the
+# post-QC cells, so the expectation is a slight underestimate.
+per1k <- 0.008
+lib <- dm[, .(cells = .N, doublets = sum(class == "doublet"), failed = all(is.na(scdbl_score)),
+              med_umi_s = as.numeric(median(nCount_RNA[class == "singlet"])),
+              med_umi_d = if (any(class == "doublet")) as.numeric(median(nCount_RNA[class == "doublet"])) else NA_real_,
+              individual = individual[1]), by = library]
+lib[, rate := 100 * doublets / cells]
+lib[, expected := 100 * per1k * cells / 1000]
+lib[, ratio_obs_exp := rate / pmax(expected, 1e-9)]
+setorder(lib, individual, -cells)
 
-# Registered as well as rendered, so the agent can compute over these cells.
-# See the note in notebook_quality_table_report.qmd.
-scratch_table(meta_preview, caption = "Per-cell doublet metadata (sampled)", page = 12)
-
+n_in <- nrow(dm); n_dbl <- sum(dm$class == "doublet"); n_out <- n_in - n_dbl
+exp_total <- sum(lib$expected / 100 * lib$cells)
+umi_ratio <- median(dm[class == "doublet"]$nCount_RNA) / median(dm[class == "singlet"]$nCount_RNA)
+gene_ratio <- median(dm[class == "doublet"]$nFeature_RNA) / median(dm[class == "singlet"]$nFeature_RNA)
+pval <- tryCatch(suppressWarnings(wilcox.test(dm[class == "doublet"]$nCount_RNA, dm[class == "singlet"]$nCount_RNA)$p.value),
+                 error = function(e) NA_real_)
+n_failed <- sum(lib$failed)
 ```
 
-## Doublet composition
-
-```{r}
-#| label: fig-doublet-composition
-#| fig-cap: 'Barplot'
-#| fig-subcap: 
-#| - 'Cell composition across all cells'
-#| - 'Cell composition by cell clusters'
-#| column: screen-inset-shaded
-#| layout-nrow: 1
-
-meta_cols <- colnames(seurat_object@meta.data)
-
-# Group by patient_id when the metadata carries it; otherwise fall back to the
-# sample id (orig.ident, always present) so the composition still renders.
-group_col <- if ("patient_id" %in% meta_cols) "patient_id" else "orig.ident"
-
-if ("class" %in% meta_cols) {
-  print(SCP::CellStatPlot(
-      seurat_object,
-      stat.by = "class",
-      group.by = group_col,
-      legend.position = "bottom",
-      legend.direction = "horizontal",
-      label = TRUE
-  ))
-}
-
-if ("cluster_class" %in% meta_cols) {
-  print(SCP::CellStatPlot(
-      seurat_object,
-      stat.by = "cluster_class",
-      group.by = group_col,
-      legend.position = "bottom",
-      legend.direction = "horizontal",
-      label = TRUE
-  ))
-}
-
-# SubCellType / Phase are produced by downstream annotation + cell-cycle scoring
-# and are not present at the QC/doublet stage; only draw this when they exist.
-if (all(c("SubCellType", "Phase") %in% meta_cols)) {
-  df <- seurat_object@meta.data %>%
-    dplyr::mutate(
-      SubCellType = as.character(SubCellType),
-      Phase = as.character(Phase)
-    ) %>%
-    dplyr::filter(!is.na(SubCellType), !is.na(Phase)) %>%
-    dplyr::count(SubCellType, Phase) %>%
-    dplyr::group_by(SubCellType) %>%
-    dplyr::mutate(percent = 100 * n / sum(n))
-
-  print(ggplot(df, aes(x = SubCellType, y = percent, fill = Phase)) +
-    geom_col() +
-    geom_text(aes(label = paste0(round(percent, 1), "%")),
-              position = position_stack(vjust = 0.5), size = 3, color = "white") +
-    scale_y_continuous(labels = scales::percent_format(scale = 1), expand = c(0, 0)) +
-    labs(x = "SubCellType", y = "Percentage", fill = "Phase") +
-    theme_minimal() +
-    theme(legend.position = "right", legend.title = element_text(face = "bold")) +
-    scale_fill_manual(values = c("G1" = "#A6CEE3", "S" = "#1F78B4", "G2M" = "#B2DF8A")))
-}
-
-
-
-```
-:::{.callout-tip}
-The @fig-doublet-composition provides doublets/singlets distribution across all cells and clusters per patient.
-:::
-
-## Doublet call validation {#doublet-validation}
-
-```{r dbl-validate-compute, include = FALSE}
-suppressPackageStartupMessages({library(ggplot2); library(data.table)})
-.dm <- as.data.table(seurat_object@meta.data, keep.rownames = "cell_id")
-.has_cls <- "class" %in% names(.dm)
-.cnt <- intersect(c("nCount_RNA","nCount"), names(.dm))[1]
-.ftr <- intersect(c("nFeature_RNA","nFeature"), names(.dm))[1]
-
-if (.has_cls) {
-  .dm[, class := as.character(class)]
-  .n_dbl  <- sum(.dm$class == "doublet", na.rm = TRUE)
-  .rate   <- 100 * .n_dbl / nrow(.dm)
-  # A doublet is two cells in one droplet, so it should carry MORE RNA than a
-  # singlet. If it does not, the caller is flagging something else and the
-  # filtering is removing real cells. This is the check that makes the call
-  # believable rather than merely reported.
-  .ratio <- NA_real_; .pval <- NA_real_
-  if (!is.na(.cnt) && .n_dbl > 2) {
-    .md_d <- median(.dm[class == "doublet"][[.cnt]], na.rm = TRUE)
-    .md_s <- median(.dm[class == "singlet"][[.cnt]], na.rm = TRUE)
-    .ratio <- .md_d / max(1, .md_s)
-    .pval <- tryCatch(suppressWarnings(
-      wilcox.test(.dm[class == "doublet"][[.cnt]],
-                  .dm[class == "singlet"][[.cnt]])$p.value),
-      error = function(e) NA_real_)
-  }
-}
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b></p>\n\n", htmltools::htmlEscape(project_name)))
+weak <- is.finite(umi_ratio) && umi_ratio < 1.15
+pub_verdict(if (n_failed || weak) "warning" else "good",
+            sprintf("%.1f%% DOUBLETS", 100 * n_dbl / n_in),
+            sprintf("scDblFinder flagged <b>%s of %s cells</b> as doublets across %d libraries; <b>%s singlets</b> go forward. %s%s",
+                    pub_fmt(n_dbl), pub_fmt(n_in), nrow(lib), pub_fmt(n_out),
+                    if (is.finite(umi_ratio)) sprintf("Flagged doublets carry %.2f× the UMIs of singlets%s.", umi_ratio,
+                                                     if (weak) ", which is weak evidence that they are really two cells" else ", as two cells in one droplet should") else "",
+                    if (n_failed) sprintf(" <b>scDblFinder could not run on %d %s</b>, whose cells were all kept.", n_failed, if (n_failed == 1) "library" else "libraries") else ""))
+pub_tiles(list(
+  list(value = pub_fmt(n_in), label = "cells in", state = "info"),
+  list(value = pub_fmt(n_dbl), label = "doublets removed", sub = sprintf("%.1f%% of cells", 100 * n_dbl / n_in), state = "info"),
+  list(value = pub_fmt(n_out), label = "singlets going forward", state = "good"),
+  list(value = sprintf("%.2f×", sum(lib$doublets) / max(1, exp_total)), label = "observed ÷ expected doublets",
+       sub = "expected: 0.8% per 1,000 cells, per library", state = if (sum(lib$doublets) / max(1, exp_total) > 2) "warning" else "info"),
+  list(value = sprintf("%.2f×", umi_ratio), label = "UMIs, doublet ÷ singlet", sub = "median; should be well above 1",
+       state = if (weak) "warning" else "good"),
+  list(value = n_failed, label = "libraries scDblFinder skipped", state = if (n_failed) "warning" else "good")))
 ```
 
+# How many doublets, library by library {#sec-rate}
 
-```{r dbl-validate-finding, results = 'asis'}
-if (.has_cls) {
-  msg <- sprintf("scDblFinder flagged **%s of %s cells (%.1f%%)** as doublets.",
-                 format(.n_dbl, big.mark = ","), format(nrow(.dm), big.mark = ","), .rate)
-  if (!is.na(.ratio)) {
-    msg <- paste(msg, sprintf(
-      "Median library size is **%.2fx higher** in flagged doublets than singlets%s.",
-      .ratio, if (!is.na(.pval)) sprintf(" (Wilcoxon p = %s)",
-                format.pval(.pval, digits = 2, eps = 1e-300)) else ""))
-    if (.ratio < 1.15) msg <- paste(msg,
-      "**A ratio near 1 means the flagged cells are not obviously double-loaded.**",
-      "Two cells in one droplet should carry visibly more RNA; without that",
-      "signal the caller may be removing real cells, so check the figure below",
-      "before trusting the filtered object.")
-  }
-  # 10x doublet rate is ~0.8% per 1,000 cells recovered.
-  # 10x multiplet rate is ~0.8% per 1,000 cells recovered -> a PERCENTAGE.
-  .expected <- 0.8 * nrow(.dm) / 1000
-  if (.rate > 2 * .expected) msg <- paste(msg, sprintf(
-    "The observed rate is well above the ~%.1f%% expected for %s cells at 10x loading densities.",
-    .expected, format(nrow(.dm), big.mark = ",")))
-  scratch_finding(msg, type = if (!is.na(.ratio) && .ratio < 1.15) "caution" else "note",
-                  title = "Doublet detection")
+```{r rate-text, results = 'asis'}
+pub_step(
+  what = "Ran scDblFinder separately on every library, because doublets form inside one 10x capture and never across libraries. It simulates artificial doublets from each library's own cells and scores every real cell by how much it resembles them.",
+  how = "The expected doublet rate grows with the number of cells loaded: about 0.8% per 1,000 cells recovered (dashed line). Libraries on the line behave as 10x predicts; well above it means scDblFinder is calling more than loading alone explains (heterogeneous tissue, or over-calling); far below means it found few doublets where many should be.")
+```
 
-  # --- the two callers are never compared anywhere else -----------------
-  if ("cluster_class" %in% names(.dm)) {
-    .cc <- .dm[!is.na(class) & !is.na(cluster_class)]
-    if (nrow(.cc)) {
-      .agree <- sum(.cc$class == as.character(.cc$cluster_class))
-      .pct <- 100 * .agree / nrow(.cc)
-      m2 <- sprintf(paste("The sample-based and cluster-based callers agree on",
-                          "**%.1f%%** of cells (%s of %s); they disagree on **%s**."),
-                    .pct, format(.agree, big.mark = ","),
-                    format(nrow(.cc), big.mark = ","),
-                    format(nrow(.cc) - .agree, big.mark = ","))
-      m2 <- paste(m2, sprintf("Only the **%s** mode is applied downstream (--qc_doublet_filter).",
-                              if (is.null(params$doublet_filter)) "sample" else params$doublet_filter))
-      scratch_finding(m2, type = if (.pct < 90) "caution" else "note",
-                      title = "Caller agreement")
-      scratch_table(dcast(.cc[, .N, by = .(class, cluster_class)],
-                          class ~ cluster_class, value.var = "N", fill = 0),
-                    caption = "sample-based (rows) vs cluster-based (columns) calls")
-    }
-  }
+```{r rate-scatter}
+cols_ind <- setNames(pub_cols(uniqueN(lib$individual)), unique(lib$individual))
+p <- plotly::plot_ly()
+for (g in unique(lib$individual)) {
+  d <- lib[individual == g]
+  p <- plotly::add_trace(p, data = d, x = ~cells, y = ~rate, type = "scatter", mode = "markers", name = g,
+                         marker = list(size = 10, color = cols_ind[[g]], line = list(color = "white", width = 1)),
+                         text = sprintf("<b>%s</b><br>%s<br>%s cells, %s doublets<br>observed %.2f%%, expected %.2f%%",
+                                        d$library, g, pub_fmt(d$cells), pub_fmt(d$doublets), d$rate, d$expected),
+                         hoverinfo = "text")
+}
+xs <- seq(0, max(lib$cells) * 1.05, length.out = 50)
+p <- plotly::add_lines(p, x = xs, y = 100 * per1k * xs / 1000, name = "expected (0.8% per 1,000 cells)",
+                       line = list(color = PUB_INK, dash = "dash", width = 1.5), hoverinfo = "skip")
+pub_fig(pub_layout(p, xlab = "cells in the library", ylab = "doublets flagged (%)", height = 470,
+                   legend = list(orientation = "h", x = 0, y = -0.2)),
+        "Observed against expected doublet rate, one point per library",
+        sprintf("Across the cohort scDblFinder flagged %s doublets against about %s expected from loading (%.2f×).",
+                pub_fmt(n_dbl), pub_fmt(round(exp_total)), n_dbl / max(1, exp_total)))
+```
+
+```{r rate-table}
+tb <- lib[, .(library, individual, cells, doublets, `observed %` = round(rate, 2), `expected %` = round(expected, 2),
+              `observed ÷ expected` = round(ratio_obs_exp, 2), `median UMIs singlets` = round(med_umi_s),
+              `median UMIs doublets` = round(med_umi_d), scDblFinder = ifelse(failed, "did not run", "ran"))]
+if (!has_patient) tb[, individual := NULL]
+pub_table(tb, "Doublets per library", "Expected: 0.8% per 1,000 post-QC cells in that library.", page = 15)
+```
+
+# Are the flagged cells really doublets? {#sec-validate}
+
+```{r val-text, results = 'asis'}
+pub_step(
+  what = "Compared the flagged doublets with the singlets on the measurements a doublet should change.",
+  how = "Two cells in one droplet carry roughly the RNA and the genes of both, so flagged doublets should sit clearly higher on both axes. If they do not, scDblFinder is flagging something else (often a rare or transcriptionally busy cell type) and removing it would lose real cells. The score panel shows how cleanly the caller separated the two: a bimodal score with little overlap is a confident call.")
+```
+
+```{r val-figs}
+vc <- c(singlet = "#2a78d6", doublet = "#e34948")
+grp <- factor(dm$class, levels = c("singlet", "doublet"))
+v1 <- pub_violin(data.frame(group = grp, value = dm$nCount_RNA), "UMIs per cell", log = TRUE, colours = vc, height = 380)
+v2 <- pub_violin(data.frame(group = grp, value = dm$nFeature_RNA), "genes per cell", log = TRUE, colours = vc, height = 380)
+sc <- dm[is.finite(scdbl_score)]
+h <- plotly::plot_ly()
+for (k in c("singlet", "doublet")) {
+  d <- sc[class == k]
+  h <- plotly::add_histogram(h, x = d$scdbl_score, name = k, marker = list(color = vc[[k]]), opacity = 0.75,
+                             xbins = list(start = 0, end = 1, size = 0.02), hovertemplate = paste0(k, ": %{y} cells<extra></extra>"))
+}
+h <- pub_layout(plotly::layout(h, barmode = "overlay"), xlab = "scDblFinder score", ylab = "cells (log)", height = 380,
+                yaxis = list(type = "log", dtick = 1, tickformat = "~s"), legend = list(orientation = "h", x = 0, y = -0.25))
+pub_fig(htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:8px;", v1, v2, h),
+        "Flagged doublets against singlets",
+        sprintf("Medians: %s against %s UMIs (%.2f×) and %s against %s genes (%.2f×)%s. Right: the score each cell received; scDblFinder sets its cut-off per library, so the colours overlap where libraries differ.",
+                pub_fmt(median(dm[class == "doublet"]$nCount_RNA)), pub_fmt(median(dm[class == "singlet"]$nCount_RNA)), umi_ratio,
+                pub_fmt(median(dm[class == "doublet"]$nFeature_RNA)), pub_fmt(median(dm[class == "singlet"]$nFeature_RNA)), gene_ratio,
+                if (is.finite(pval)) sprintf("; Wilcoxon p = %s on UMIs", format.pval(pval, digits = 2, eps = 1e-300)) else ""))
+```
+
+```{r val-note, results = 'asis'}
+if (weak) pub_note(sprintf("Flagged doublets carry only %.2f× the UMIs of singlets. Real doublets usually carry 1.5–2× as much. Check the per-library table: if this is driven by a few libraries, look at what cell type their doublets are once clustering is done.", umi_ratio),
+                   type = "caution", title = "Weak doublet signal")
+if (n_failed) pub_note(sprintf("scDblFinder failed on <b>%s</b> (usually too few cells), so every cell in %s was kept as a singlet.",
+                               paste(lib[failed == TRUE]$library, collapse = ", "), if (n_failed == 1) "it" else "them"),
+                       type = "caution", title = "Libraries without doublet calls")
+```
+
+```{r by-individual-text, results = 'asis'}
+if (has_patient && uniqueN(lib$individual) >= 2) {
+  cat("\n\n# Doublet rate by individual {#sec-individual}\n\n")
+  pub_step(how = "Each point is one library. Individuals whose libraries were loaded more densely sit higher; a single individual far above the rest is worth checking against how its samples were processed.")
 }
 ```
 
-
-```{r dbl-validate-figure, message = FALSE, warning = FALSE}
-#| fig-width: 8.5
-#| fig-height: 4
-if (.has_cls && !is.na(.cnt)) {
-  .pl <- rbindlist(list(
-    data.table(class = .dm$class, metric = "UMIs per cell",  value = as.numeric(.dm[[.cnt]])),
-    if (!is.na(.ftr)) data.table(class = .dm$class, metric = "genes per cell",
-                                 value = as.numeric(.dm[[.ftr]]))), use.names = TRUE)
-  .pl <- .pl[is.finite(value) & value > 0 & !is.na(class)]
-  # Violin, not violin+jitter: overlaying 18,000 points reproduces exactly the
-  # overplotting the density plots exist to avoid. The quartile lines carry the
-  # same information the jitter was there to suggest.
-  # Quartiles come from a narrow boxplot inside the violin rather than
-  # geom_violin's quantile argument: that argument was renamed in ggplot2 4.0,
-  # so either spelling warns or errors depending on the installed version.
-  # This idiom is stable across versions and reads more clearly anyway.
-  ggplot(.pl, aes(class, value, fill = class)) +
-    geom_violin(scale = "width", linewidth = .3, colour = "grey25") +
-    geom_boxplot(width = .12, outlier.shape = NA, linewidth = .3,
-                 colour = "grey20", fill = "white", alpha = .9) +
-    facet_wrap(~ metric, scales = "free_y") +
-    scale_y_log10(labels = scales::comma) +
-    scale_fill_manual(values = c(singlet = "#8fb4dd", doublet = "#8c1d18"), guide = "none") +
-    labs(title = "Library size by doublet call",
-         subtitle = "doublets should sit visibly higher; quartiles drawn",
-         x = NULL, y = NULL) +
-    theme_scratch()
+```{r by-individual}
+if (has_patient && uniqueN(lib$individual) >= 2) {
+  p <- plotly::plot_ly(lib, x = ~individual, y = ~rate, type = "box", boxpoints = "all", jitter = 0.4, pointpos = 0,
+                       marker = list(size = 7, color = "#2a78d6", line = list(color = "white", width = 0.5)),
+                       line = list(color = "#9a9a9a"), fillcolor = "rgba(42,120,214,0.06)",
+                       text = sprintf("%s<br>%s cells<br>%.2f%% doublets", lib$library, pub_fmt(lib$cells), lib$rate),
+                       hoverinfo = "text", showlegend = FALSE)
+  pub_fig(pub_layout(p, ylab = "doublets flagged (%)", height = 380, legend = FALSE,
+                     xaxis = list(title = list(text = ""), tickangle = -30)),
+          "Doublet rate per library, grouped by individual")
 }
 ```
-
-
-## Removing doublets
 
 ```{r remove_doublets}
 
@@ -454,12 +328,7 @@ n_removed_fmt <- .fmt_n(n_before - n_after)
 
 ```
 
-The singlet subset is still a lazy BPCells view over the full merged store. So
-that downstream steps (which rebuild the object from `data/bpcells_counts`)
-never see the removed doublets, we write a fresh store containing **only** the
-singlet counts and point the saved object at it.
-
-```{r write_singlet_store}
+```{r write_singlet_store, results = "hide"}
 
 store_dir <- file.path('data', 'bpcells_counts')
 tmp_store <- file.path('data', '.bpcells_counts_singlets')
@@ -500,34 +369,24 @@ if (!is.null(.adt_singlet)) {
 
 ```
 
-::: {.callout-warning}
-Total cells after doublet removal **`r n_after_fmt`** (removed **`r n_removed_fmt`** of **`r n_before_fmt`**).
-:::
-
-## Saving Seurat object
-
 ```{r object_dump}
-
-if(auto_save) {
-
-  saveRDS(singlet_object, file = paste0('data/', project_name, '_qc_dbl_singlet_object.RDS'))
-
-}
-
+if (auto_save) saveRDS(singlet_object, file = paste0('data/', project_name, '_qc_dbl_singlet_object.RDS'))
 ```
 
-## Parameters log
+# Outputs {#sec-outputs}
 
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-print(params)
-
+```{r outputs, results = 'asis'}
+fwrite(lib, file.path("data", paste0(project_name, "_doublets_per_library.csv")))
+pub_outputs(
+  list(sprintf("qc/data/%s_qc_dbl_singlet_object.RDS", project_name), "The singlets: the object normalisation and clustering start from. Every cell keeps its scDblFinder score (<code>scdbl_score</code>)."),
+  list("qc/data/bpcells_counts/", "Singlet counts on disk; the doublets are no longer in it."),
+  list(sprintf("qc/data/%s_doublets_per_library.csv", project_name), "One row per library: cells, doublets, observed and expected rate."))
 ```
 
-## Session info
+<details><summary>Session info</summary>
 
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
-
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>

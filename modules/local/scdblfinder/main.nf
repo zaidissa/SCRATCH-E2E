@@ -33,6 +33,7 @@ process SCDBLFINDER {
         path("data/${params.project_name}_qc_*.RDS"), emit: seurat_rds
         // Rewritten to contain only singlets; downstream stages open THIS store.
         path("data/bpcells_counts"), emit: bpcells_store
+        path("data/*_doublets_per_library.csv"), emit: per_library, optional: true
         path("report/${notebook_scdblfinder.baseName}.html")
                 // Optional for the same reason as celltypist: a notebook that inlines
         // its figures must not fail a stage whose analysis succeeded.
