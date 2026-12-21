@@ -1,26 +1,22 @@
 ---
-title: "Module - inferCNV"
-author: "SCRATCH"
+title: "Copy-number inference (inferCNV)"
+subtitle: "SCRATCH · CNV stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   project_name: "Test"
   seurat_object: "data/project_Azimuth_annotation_object.RDS"
@@ -47,19 +43,17 @@ params:
   # plot_subclusters -> rasterImage with "cannot allocate memory block of size
   # 16777216 Tb" after the CNV model itself had finished, three times.
   native_plot_max_cells: 50000
+  # --tumor_type; the glioblastoma hallmark section (+7/-10) is shown only for glioma.
+  tumor_type: "unspecified"
   n_memory: 16
   work_directory: !expr here::here()
   auto_save: true
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -68,7 +62,8 @@ local({
 })
 ```
 
-```{r setup, include = FALSE, message = FALSE, warning = FALSE, echo = FALSE}
+
+```{r setup, include = FALSE}
 
 # Project parameters 
 project_name <- params$project_name
@@ -119,9 +114,7 @@ if (exists("scratch_table", mode = "function") && !exists(".scratch_table_shown"
 }
 ```
 
-## Loading library
-
-```{r library}
+```{r library, include = FALSE}
 
 library(readr)
 library(dplyr)
@@ -129,13 +122,11 @@ library(ggplot2)
 library(Seurat)
 library(infercnv)
 library(annotables)
-library(SCP)
+library(data.table)
 
 ```
 
-## Folder structure
-
-```{r project_directory}
+```{r project_directory, include = FALSE}
 
 if(!dir.exists(work_directory)) {
   dir.create(work_directory, recursive = T)
@@ -147,7 +138,7 @@ for(sub_directory in c('data', 'figures')) {
 
 ```
 
-```{r loading seurat object}
+```{r loading-object, results = "hide"}
 # Reading seurat object
 # Copied into the task dir by the process script: R here resets PATH from
 # Renviron.site, so Sys.which() cannot see the pipeline bin/ folder.
@@ -160,7 +151,7 @@ seurat_object <- scratch_read_object(seurat_object)
 
 ```
 
-```{r filtering celltypes by tool type}
+```{r reference-labels, results = "hide"}
 # Reference = the normal baseline inferCNV measures against. EVERY other cell is
 # an observation. The previous version also carried a `cell_types_to_keep` list
 # and subset the object to it, which is where this stage died:
@@ -205,7 +196,7 @@ if (!exists("scratch_match_labels")) {
 
 ```
 
-```{r loading_rds}
+```{r loading_rds, results = "hide"}
 
 
 
@@ -328,52 +319,7 @@ set.seed(random_seed)
 
 ```
 
-## Input groups
-
-```{r, fig.width = 8.5, fig.height = 6}
-#| label: fig-clustering
-#| fig-cap: "UMAP of the input object coloured by the label inferCNV groups cells by. Reference lineages form the diploid baseline; every other group is observed. Downsampled to at most 50,000 cells for display (n shown in the subtitle)."
-# This chunk had lost its ```{r} opener, so the code printed as text and the
-# stray fence swallowed the next heading. Rebuilt as a plain ggplot: SCP's
-# CellDimPlot with repelled labels on several hundred thousand cells is the kind
-# of figure that killed the last run, and print() bypasses the export hook.
-.p_umap <- tryCatch({
-  .red <- c("umap", "umap.harmony", "umap_harmony", "wnn.umap", "umap_rna")
-  .red <- .red[.red %in% names(seurat_object@reductions)][1]
-  if (is.na(.red)) stop("the object carries no UMAP reduction")
-  .e <- as.data.frame(Seurat::Embeddings(seurat_object, .red)[, 1:2])
-  names(.e) <- c("d1", "d2")
-  .e$group <- as.character(seurat_object$reference_label)
-  .N <- nrow(.e)
-  set.seed(022003)
-  if (.N > 50000L) .e <- .e[sample.int(.N, 50000L), , drop = FALSE]
-  .e <- .e[sample.int(nrow(.e)), , drop = FALSE]
-  .ng <- length(unique(.e$group))
-  .e$group <- factor(.e$group, levels = names(sort(table(.e$group), decreasing = TRUE)))
-  ggplot(.e, aes(d1, d2, colour = group)) +
-    geom_point(size = if (nrow(.e) > 20000) 0.3 else 0.6, alpha = 0.55, shape = 16) +
-    scale_colour_scratch(name = NULL) +
-    guides(colour = if (.ng > 30) "none" else guide_legend(override.aes = list(size = 3, alpha = 1))) +
-    labs(title = sprintf("inferCNV input groups (`%s`)", reference_label),
-         subtitle = sprintf("%s of %s cells shown", format(nrow(.e), big.mark = ","),
-                            format(.N, big.mark = ",")),
-         caption = paste(strwrap(paste("Reference (diploid baseline):",
-                                       paste(.ref_found, collapse = ", ")), 110), collapse = "\n"),
-         x = paste(.red, "1"), y = paste(.red, "2")) +
-    theme_scratch(grid = "none") +
-    theme(axis.text = element_blank(), axis.ticks = element_blank())
-}, error = function(e) { message("UMAP of input groups skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p_umap)) .p_umap
-```
-
-## InferCNV Analysis
-
-:::{.callout-tip}
-@fig-clustering shows the groups inferCNV is given: reference lineages define
-the diploid baseline and every other group is scored against it.
-:::
-
-```{r infer_cnv_prepare}
+```{r infer_cnv_prepare, results = "hide"}
 
 seurat_counts <- GetAssayData(
   seurat_object,
@@ -394,7 +340,7 @@ if (methods::is(seurat_counts, "IterableMatrix")) {
 
 ```
 
-```{r infercnv_genes}
+```{r infercnv_genes, results = "hide"}
 
 # Human only
 infercnv_genes <- annotables::grch38 %>%
@@ -416,14 +362,14 @@ infercnv_genes <- infercnv_genes %>%
 
 ```
 
-```{r infercnv_reference}
+```{r infercnv_reference, results = "hide"}
 
 reference_table <- seurat_object@meta.data %>%
   dplyr::select(reference_label)
 
 ```
 
-```{r infer_cnv_run}
+```{r infer_cnv_run, results = "hide"}
 
 
 infercnv_object <- infercnv::CreateInfercnvObject(
@@ -439,7 +385,7 @@ infercnv_object <- infercnv::CreateInfercnvObject(
 # ref_group_names   = c("Fibroblast", "Endothelial", "B cell", "T cell")
 ```
 
-```{r infer_cnv_run part 2}
+```{r infer_cnv_run2, results = "hide"}
 # BayesMaxPNormal gates inferCNV's Bayesian mixture step, which re-scores each
 # predicted CNV region and drops the ones likely to be normal. On this data it
 # aborts inside inferCNV's own MCMC code:
@@ -480,7 +426,7 @@ infercnv_object <- infercnv::run(
           )
 ```
 
-```{r infercnv_combine_meta}
+```{r infercnv_combine_meta, results = "hide"}
 
 # Loading infercnv object
 seurat_infercnv_object <- seurat_object[, colnames(infercnv_object@expr.data)]
@@ -508,8 +454,6 @@ seurat_infercnv_object[['n_affected_chromosomes']] <- n_affected_chromosomes
 
 ```
 
-## Saving Seurat object
-
 ```{r object_dump}
 # Saved HERE, immediately after the expensive computation, not at the end of the
 # report. On the GBM cohort inferCNV is many hours on 240 GB; every chunk below
@@ -523,141 +467,7 @@ if(auto_save) {
 
 ```
 
-### inferCNV heatmaps
-
-inferCNV's own figures, as it wrote them. Rows are cells (references on top,
-observations below, grouped by cell type and, within a type, by inferCNV
-subcluster); columns are genes in genome order. Red is relatively higher
-expression than the reference over that stretch of genome (a likely gain), blue
-lower (a likely loss). A real clonal CNV shows up as a block that runs the length
-of a chromosome arm and is shared by many cells; thin, scattered stripes are noise.
-
-```{r infercnv-heatmaps, results = 'asis'}
-# The final heatmap (infercnv.png, after denoising) and the HMM state calls
-# (17_HMM_pred*.png) were written to data/infercnv but never shown in the
-# report. Copied into figures/ so they are also published with the stage.
-.hm <- c(
-  "Final inferCNV heatmap (denoised)" = "infercnv.png",
-  "HMM-predicted CNV states"          = list.files("data/infercnv",
-                                          pattern = "^infercnv\\.17_HMM_pred.*\\.png$")[1],
-  "Preliminary heatmap (before denoising)" = "infercnv.preliminary.png")
-dir.create("figures", showWarnings = FALSE)
-if (isTRUE(infercnv_no_plot)) {
-  # inferCNV's own heatmaps were off (too many cells for heatmap.cnv). Same
-  # picture from the final (denoised) matrix: rows are cells, references first
-  # then observations, grouped by cell type and never mixed across groups;
-  # columns are genes in genome order. EVERY cell is in it -- consecutive cells
-  # within a group are averaged into one pixel row (about n / 3000 per row), not
-  # sampled. Colour: expression relative to the reference, centred at 1.
-  .x   <- infercnv_object@expr.data
-  .go  <- infercnv_object@gene_order[rownames(.x), , drop = FALSE]
-  .grp <- c(lapply(infercnv_object@reference_grouped_cell_indices, function(i) list(i = i, ref = TRUE)),
-            lapply(infercnv_object@observation_grouped_cell_indices, function(i) list(i = i, ref = FALSE)))
-  .grp <- .grp[vapply(.grp, function(g) length(g$i) > 0, logical(1))]
-  .n   <- sum(vapply(.grp, function(g) length(g$i), integer(1)))
-  .per <- max(1L, ceiling(.n / 3000))
-  .rows <- list(); .lab <- character(0); .isref <- logical(0)
-  for (g in names(.grp)) {
-    idx <- .grp[[g]]$i
-    # Within a group keep inferCNV's subcluster order where it exists.
-    sc <- infercnv_object@tumor_subclusters$hc[[g]]
-    if (!is.null(sc) && length(sc$order) == length(idx)) idx <- idx[sc$order]
-    for (b in split(idx, ceiling(seq_along(idx) / .per))) {
-      .rows[[length(.rows) + 1L]] <- Matrix::rowMeans(.x[, b, drop = FALSE])
-      .lab <- c(.lab, g); .isref <- c(.isref, .grp[[g]]$ref)
-    }
-  }
-  .m <- do.call(cbind, .rows)                 # genes x pixel rows
-  .lim <- stats::quantile(abs(.m - 1), 0.995, na.rm = TRUE)
-  .m <- pmin(pmax(.m, 1 - .lim), 1 + .lim)
-  .chr <- as.character(.go$chr)
-  dir.create("figures", showWarnings = FALSE)
-  .png <- file.path("figures", "infercnv_heatmap_all_cells.png")
-  # Drawn by a function so the same picture goes to PNG (300 dpi) and to a
-  # vector PDF (the matrix itself is a single raster inside it, so the PDF stays
-  # small). Each device is guarded: a failed draw is a message, never a failed
-  # task -- the object was already saved above.
-  .draw_binned_heatmap <- function() {
-  layout(matrix(1:2, 1), widths = c(2.6, 12))
-  par(mar = c(3, 9, 3, 0))
-  .ug <- unique(.lab)
-  .gid <- match(.lab, .ug)
-  image(1, seq_along(.lab), matrix(.gid, 1), col = grDevices::hcl.colors(length(.ug), "Dark 3"),
-        axes = FALSE, xlab = "", ylab = "")
-  # Name each block where it sits (a group is a contiguous run of rows).
-  .r <- rle(.lab); .end <- cumsum(.r$lengths); .mid <- .end - .r$lengths / 2 + 0.5
-  axis(2, at = .mid, labels = sprintf("%s%s", .r$values,
-                                      ifelse(.isref[.end], " (ref)", "")),
-       las = 1, tick = FALSE, cex.axis = 0.55, line = -0.6)
-  par(mar = c(3, 0.5, 3, 1))
-  image(seq_len(nrow(.m)), seq_len(ncol(.m)), .m, useRaster = TRUE, axes = FALSE, xlab = "", ylab = "",
-        col = grDevices::colorRampPalette(c("#2166ac", "#f7f7f7", "#b2182b"))(101),
-        zlim = c(1 - .lim, 1 + .lim),
-        main = sprintf("inferCNV, all %s cells (%d per row; references below the line)",
-                       format(.n, big.mark = ","), .per))
-  .brk <- which(.chr[-1] != .chr[-length(.chr)])
-  abline(v = .brk + 0.5, col = "grey40", lwd = 0.4)
-  abline(h = sum(.isref) + 0.5, col = "black", lwd = 1)
-  .mid <- tapply(seq_along(.chr), factor(.chr, levels = unique(.chr)), mean)
-  axis(1, at = .mid, labels = names(.mid), tick = FALSE, cex.axis = 0.5, line = -0.8)
-  }
-  tryCatch({
-    png(.png, width = 4000, height = 3000, res = 300, bg = "white")
-    .draw_binned_heatmap()
-  }, error = function(e) message("binned heatmap PNG failed: ", conditionMessage(e)),
-  finally = try(dev.off(), silent = TRUE))
-  tryCatch({
-    grDevices::cairo_pdf(sub("\\.png$", ".pdf", .png), width = 4000 / 300, height = 3000 / 300)
-    .draw_binned_heatmap()
-  }, error = function(e) message("binned heatmap PDF failed: ", conditionMessage(e)),
-  finally = try(dev.off(), silent = TRUE))
-  rm(.x, .m, .rows); gc()
-  cat(sprintf(paste0("\n\n*inferCNV's own heatmaps were switched off for %s cells (above %s); ",
-                     "the heatmap below is drawn from its final matrix with every cell included.*\n\n"),
-              format(.n, big.mark = ","), format(native_plot_max_cells, big.mark = ",")))
-  cat(sprintf("\n\n#### Final inferCNV heatmap (all cells, binned)\n\n![](%s){width=100%%}\n\n", .png))
-  .hm <- character(0)
-}
-for (nm in names(.hm)) {
-  f <- .hm[[nm]]
-  src <- if (!is.na(f)) file.path("data/infercnv", f) else NA_character_
-  if (is.na(src) || !file.exists(src)) {
-    cat(sprintf("\n\n*%s: not produced by this run.*\n\n", nm))
-    next
-  }
-  dst <- file.path("figures", paste0("infercnv_", basename(src)))
-  file.copy(src, dst, overwrite = TRUE)
-  cat(sprintf("\n\n#### %s\n\n![](%s){width=100%%}\n\n", nm, dst))
-}
-```
-
-### inferCNV UMAP
-
-```{r infercnv_visualization}
-#| label: fig-feat-cnv
-#| fig-cap: 'CNV Load'
-#| column: screen-inset-shaded
-#| layout-nrow: 1
-
-FeaturePlot(seurat_infercnv_object, features = 'genomwide_cnv_proportion') +
-  labs(title = "CNV - HMM score")
-
-```
-
-:::{.callout-tip}
-The @fig-feat-cnv displays CNV load on the UMAP dimensions
-:::
-
-## Copy-number landscape
-
-inferCNV writes far more than the heatmap it is known for: a per-cell,
-per-chromosome table of how much of each chromosome is altered and in which
-direction, and an HMM segmentation naming the regions themselves. None of it was
-reported here — the stage produced one UMAP and no computed statement at all.
-The sections below read those outputs directly.
-
-```{r cnv-landscape-prepare}
-#| code-fold: true
+```{r cnv-landscape-prepare, results = "hide"}
 suppressPackageStartupMessages({library(data.table); library(ggplot2)})
 
 .md <- as.data.table(seurat_infercnv_object@meta.data, keep.rownames = "cell_id")
@@ -703,255 +513,7 @@ cat("Cells:", nrow(.md), "| cell-type column:", .col_ct,
     "| chromosomes:", if (!is.null(cnv_long)) uniqueN(cnv_long$chr) else 0, "\n")
 ```
 
-### Which populations carry copy-number burden?
-
-```{r fig.width = 10, fig.height = 5.5}
-#| label: fig-cnv-burden
-#| fig-cap: "Genome-wide CNV burden by annotated cell type"
-if (!is.na(.col_ct) && "genomwide_cnv_proportion" %in% names(.md)) {
-  d <- .md[, .(celltype = as.character(get(.col_ct)),
-               burden = as.numeric(genomwide_cnv_proportion))][!is.na(burden)]
-  ord <- d[, .(m = median(burden, na.rm = TRUE), n = .N), by = celltype][order(-m)]
-
-  # Order AFTER every join. data.table's merge() on a factor key returns a
-  # CHARACTER column with the levels dropped, so setting the order first and
-  # merging afterwards silently reverted this panel to alphabetical while the
-  # subtitle still claimed it was ranked by median.
-  d[, celltype := factor(celltype, levels = ord$celltype)]
-
-  # A lollipop, not a violin. inferCNV was run with cluster_by_groups = TRUE, so
-  # it estimates copy number PER GROUP and add_to_seurat() writes that single
-  # value onto every cell in the group -- 9 distinct values across 24,415 cells
-  # on this data, sd = 0 within every population. A violin or boxplot of it is
-  # not merely ugly, it is a lie about the resolution: there is no distribution
-  # to draw. One mark per group is the honest encoding.
-  ord[, celltype := factor(celltype, levels = rev(ord$celltype))]
-  ord[, is_ref := grepl("T cell|B cell|NK|Macrophage|Fibroblast|Endothel|Dendritic|Mast|pDC|Plasma",
-                        celltype, ignore.case = TRUE)]
-
-  ggplot(ord, aes(x = m, y = celltype,
-                  text = sprintf("%s\n%s cells\nCNV proportion %.3f",
-                                 celltype, format(n, big.mark = ","), m))) +
-    geom_segment(aes(x = 0, xend = m, yend = celltype), colour = "grey80", linewidth = .8) +
-    geom_point(aes(size = n, colour = is_ref)) +
-    scale_colour_manual(values = c(`TRUE` = "#4a7fb5", `FALSE` = "#b32020"),
-                        labels = c(`TRUE` = "reference lineage", `FALSE` = "tumour candidate"),
-                        name = NULL) +
-    scale_size_continuous(name = "cells", range = c(2.5, 8), labels = scales::comma) +
-    scale_x_continuous(expand = expansion(mult = c(0, .12))) +
-    labs(title = "Genome-wide CNV burden by cell type",
-         subtitle = if (uniqueN(d$b) <= 2 * uniqueN(d$celltype))
-                      "One value per group: inferCNV ran per group, so every cell in a population shares its score"
-                    else "Median per population; cells within a population now differ by inferCNV subcluster",
-         x = "genome-wide CNV proportion (log1p)", y = NULL) +
-    theme_scratch() +
-    theme(panel.grid.major.y = element_line(colour = "grey93", linewidth = .3))
-}
-```
-
-```{r infercnv-sampling-finding, results = 'asis'}
-# Say up front when inferCNV saw a sample of the cells: every number below
-# describes the sampled cells, and unsampled cells carry no inferCNV score.
-# Per-patient run: what the split step did for this patient.
-.split_info <- seurat_object@misc$scratch_infercnv
-if (!is.null(.split_info)) {
-  scratch_finding(sprintf(paste(
-    "This is the inferCNV run for **%s**: %s of the patient's %s cells%s, compared",
-    "against %s reference cells%s."),
-    .split_info$patient, format(.split_info$n_kept, big.mark = ","),
-    format(.split_info$n_patient, big.mark = ","),
-    if (.split_info$n_kept < .split_info$n_patient)
-      sprintf(" (groups over %s cells sampled evenly across samples: %s)",
-              format(.split_info$cap, big.mark = ","), paste(.split_info$capped_groups, collapse = ", ")) else "",
-    format(.split_info$n_ref_own + .split_info$n_ref_borrowed, big.mark = ","),
-    if (.split_info$n_ref_borrowed > 0)
-      sprintf(paste(" -- only **%s are this patient's own**; %s were borrowed from other patients",
-                    "because the patient has fewer than %s, so the baseline is partly another",
-                    "individual's. Borrowed cells are dropped from the merged calls (they are scored in their own patient's run)"),
-              format(.split_info$n_ref_own, big.mark = ","), format(.split_info$n_ref_borrowed, big.mark = ","),
-              format(.split_info$min_ref, big.mark = ",")) else ", all from this patient"),
-    type = if (.split_info$n_ref_borrowed > 0) "caution" else "note",
-    title = sprintf("Patient %s", .split_info$patient))
-}
-if (!is.null(infercnv_sampling)) {
-  scratch_finding(sprintf(paste(
-    "inferCNV ran on **%s of %s cells**: %s sampled to at most **%s cells per group**%s",
-    "(%s). Cells that were not sampled have **no inferCNV score**; CNV_CONCORDANCE and",
-    "STRATIFY use the other callers (Numbat) or the annotation label for them.%s"),
-    format(infercnv_sampling$after, big.mark = ","), format(infercnv_sampling$before, big.mark = ","),
-    if (length(infercnv_sampling$groups) == 1) "one group was" else
-      sprintf("%d groups were", length(infercnv_sampling$groups)),
-    format(infercnv_sampling$cap, big.mark = ","),
-    if (infercnv_sampling$by_sample) ", spread evenly across samples" else "",
-    paste(infercnv_sampling$groups, collapse = ", "),
-    if (infercnv_sampling$auto)
-      paste(" This was switched on **automatically** because the counts are kept on disk:",
-            "the full cohort is over the in-memory limit and inferCNV cannot run on it whole.",
-            "Set `--cnv_infercnv_max_cells_per_group` to choose the number.") else ""),
-    type = "caution", title = "inferCNV ran on a sample of cells")
-}
-```
-
-```{r cnv-burden-finding, results = 'asis'}
-if (!is.na(.col_ct) && "genomwide_cnv_proportion" %in% names(.md)) {
-  d <- .md[, .(ct = as.character(get(.col_ct)), b = as.numeric(genomwide_cnv_proportion))][!is.na(b)]
-  st <- d[, .(n = .N, med = median(b), q75 = quantile(b, .75)), by = ct][order(-med)]
-  top <- st[1]; bot <- st[.N]
-
-  # Reference lineages are supposed to be diploid. If one of them carries burden
-  # comparable to the top population, the baseline itself is contaminated and
-  # every downstream call inherits that.
-  ref_like <- st[grepl("T cell|B cell|NK|Macrophage|Fibroblast|Endothel|Dendritic|Mast|pDC|Plasma",
-                       ct, ignore.case = TRUE)]
-  worst_ref <- if (nrow(ref_like)) ref_like[order(-med)][1] else NULL
-  ratio <- if (!is.null(worst_ref) && bot$med > 0) worst_ref$med / bot$med else NA_real_
-
-  # A zero-median population makes the ratio infinite, and sprintf renders that
-  # as "NAx". State the separation in absolute terms when the floor is zero --
-  # which is the healthy case: a reference lineage with no detectable CNV.
-  spread <- if (bot$med > 0) sprintf("**%.1fx**", top$med / bot$med)
-            else sprintf("unbounded — **%s has no detectable CNV at all** (median 0)", bot$ct)
-
-  scratch_finding(sprintf(paste(
-    "Highest CNV burden is **%s** (median %.3f over %s cells); lowest is **%s**",
-    "(median %.3f). The separation between them is %s.%s"),
-    top$ct, top$med, format(top$n, big.mark = ","), bot$ct, bot$med, spread,
-    if (!is.null(worst_ref) && !is.na(ratio) && ratio > 3)
-      sprintf(paste(" **%s is a reference-type lineage yet carries %.1fx the lowest burden** —",
-                    "check that the reference set is genuinely diploid before trusting the calls."),
-              worst_ref$ct, ratio) else ""),
-    type = if (!is.null(worst_ref) && !is.na(ratio) && ratio > 3) "caution" else "note",
-    title = "CNV burden by population")
-
-  # Resolution matters more than the ranking. A reader seeing a per-cell column
-  # reasonably assumes a per-cell measurement.
-  n_uniq <- uniqueN(d$b); n_cells <- nrow(d)
-  if (n_uniq <= 2 * uniqueN(d$ct)) {
-    scratch_finding(sprintf(paste(
-      "This score has **no per-cell resolution**: %d distinct values across %s cells",
-      "(%d population groups). inferCNV was run with `cluster_by_groups = TRUE`, so",
-      "it estimates copy number per GROUP and every cell in a group is assigned the",
-      "same value. Consequences worth carrying forward: a per-cell threshold on this",
-      "score can only ever split whole populations, it cannot identify malignant",
-      "cells *within* a population, and any figure implying a within-group",
-      "distribution is misleading. An allele-aware caller such as Numbat is",
-      "genuinely per cell — which is why it, not this, drives the compartment split."),
-      n_uniq, format(n_cells, big.mark = ","), uniqueN(d$ct)),
-      type = "caution", title = "inferCNV burden is per group, not per cell")
-  }
-}
-```
-
-```{r cnv-burden-table}
-# scratch_table() returns an htmlwidget, and a `results='asis'` chunk suppresses
-# auto-printing -- so a table called from inside a findings chunk renders as
-# NOTHING. Both tables in this section vanished that way. Findings and tables
-# belong in separate chunks for exactly this reason.
-if (!is.na(.col_ct) && "genomwide_cnv_proportion" %in% names(.md)) {
-  d <- .md[, .(ct = as.character(get(.col_ct)), b = as.numeric(genomwide_cnv_proportion))][!is.na(b)]
-  st <- d[, .(n = .N, med = median(b), q75 = quantile(b, .75)), by = ct][order(-med)]
-  scratch_table(st[, .(`cell type` = ct, cells = n,
-                       `median burden` = round(med, 4), `75th pct` = round(q75, 4))],
-                caption = "Genome-wide CNV burden per annotated population")
-}
-```
-
-### Where in the genome, and in which direction?
-
-A chromosome carrying amplification in one population and deletion in another is
-a different statement from one that is simply noisy, so gains and losses are kept
-apart rather than summed into a single "altered" score.
-
-```{r fig.width = 11, fig.height = 6}
-#| label: fig-cnv-chr-heatmap
-#| fig-cap: "Mean CNV proportion per chromosome and cell type"
-if (!is.null(cnv_long)) {
-  hm <- cnv_long[, .(prop = mean(prop_cnv, na.rm = TRUE), n = .N), by = .(celltype, chr)]
-  ord <- hm[, .(m = mean(prop, na.rm = TRUE)), by = celltype][order(-m)]
-  hm[, celltype := factor(celltype, levels = rev(ord$celltype))]
-
-  ggplot(hm, aes(x = chr, y = celltype, fill = prop,
-                 text = sprintf("chr%s — %s\nmean altered: %.1f%%\ncells: %s",
-                                chr, celltype, 100 * prop, format(n, big.mark = ",")))) +
-    geom_tile(colour = "white", linewidth = .4) +
-    scale_fill_gradient(low = "#f2f6fa", high = "#8c1d18", name = "fraction\naltered",
-                        labels = scales::percent_format(accuracy = 1)) +
-    labs(title = "Copy-number alteration by chromosome and population",
-         subtitle = "Fraction of each chromosome called altered, averaged over cells",
-         x = "chromosome", y = NULL) +
-    theme_scratch() +
-    theme(panel.grid = element_blank())
-}
-```
-
-```{r fig.width = 10, fig.height = 5}
-#| label: fig-cnv-ampdel
-#| fig-cap: "Amplification versus deletion per chromosome"
-if (!is.null(cnv_long) && all(c("prop_dupli", "prop_loss") %in% names(cnv_long))) {
-  ad <- cnv_long[, .(amp = mean(prop_dupli, na.rm = TRUE),
-                     del = mean(prop_loss,  na.rm = TRUE)), by = chr]
-  adl <- rbind(ad[, .(chr, direction = "amplification", value =  amp)],
-               ad[, .(chr, direction = "deletion",      value = -del)])
-
-  ggplot(adl, aes(x = chr, y = value, fill = direction,
-                  text = sprintf("chr%s\n%s: %.1f%% of the chromosome",
-                                 chr, direction, 100 * abs(value)))) +
-    geom_col(width = .74) +
-    geom_hline(yintercept = 0, colour = "grey40", linewidth = .4) +
-    scale_fill_scratch(name = NULL) +
-    scale_y_continuous(labels = function(x) scales::percent(abs(x), accuracy = 1)) +
-    labs(title = "Gains and losses per chromosome",
-         subtitle = "Above the line: amplification. Below: deletion. Mean fraction of the chromosome affected.",
-         x = "chromosome", y = "fraction of chromosome") +
-    theme_scratch()
-}
-```
-
-```{r cnv-chr-finding, results = 'asis'}
-if (!is.null(cnv_long)) {
-  bychr <- cnv_long[, .(prop = mean(prop_cnv, na.rm = TRUE),
-                        amp  = mean(prop_dupli, na.rm = TRUE),
-                        del  = mean(prop_loss,  na.rm = TRUE)), by = chr][order(-prop)]
-  top3 <- bychr[1:min(3, .N)]
-  amp_tot <- sum(bychr$amp, na.rm = TRUE); del_tot <- sum(bychr$del, na.rm = TRUE)
-  skew <- if (del_tot > 0) amp_tot / del_tot else NA_real_
-
-  scratch_finding(sprintf(paste(
-    "Most-altered chromosomes: %s. Across the genome the calls are **%.1fx more",
-    "%s than %s** (%.1f%% vs %.1f%% of chromosome content on average).%s"),
-    paste(sprintf("**chr%s** (%.1f%%)", top3$chr, 100 * top3$prop), collapse = ", "),
-    if (!is.na(skew)) max(skew, 1 / skew) else NA_real_,
-    if (!is.na(skew) && skew >= 1) "amplified" else "deleted",
-    if (!is.na(skew) && skew >= 1) "deleted" else "amplified",
-    100 * amp_tot / nrow(bychr), 100 * del_tot / nrow(bychr),
-    if (!is.na(skew) && (skew > 5 || skew < 0.2))
-      " A strong one-sided skew usually means the reference baseline is offset rather than that the tumour is uniformly gained or lost."
-    else ""),
-    type = if (!is.na(skew) && (skew > 5 || skew < 0.2)) "caution" else "note",
-    title = "Genomic distribution of alterations")
-}
-```
-
-```{r cnv-chr-table}
-if (!is.null(cnv_long)) {
-  bychr <- cnv_long[, .(prop = mean(prop_cnv, na.rm = TRUE),
-                        amp  = mean(prop_dupli, na.rm = TRUE),
-                        del  = mean(prop_loss,  na.rm = TRUE)), by = chr][order(-prop)]
-  scratch_table(bychr[, .(chromosome = paste0("chr", chr),
-                          `altered %` = round(100 * prop, 2),
-                          `amplified %` = round(100 * amp, 2),
-                          `deleted %` = round(100 * del, 2))],
-                caption = "Per-chromosome alteration summary")
-}
-```
-
-### HMM-segmented regions
-
-The heatmap shows intensity; the HMM says where the boundaries are. These are the
-discrete calls, comparable to Numbat's segments in the caller-concordance report.
-
-```{r cnv-hmm-regions}
-#| code-fold: true
+```{r cnv-hmm-regions, results = "hide"}
 hmm <- NULL
 .rf <- list.files("data/infercnv", pattern = "pred_cnv_regions\\.dat$",
                   full.names = TRUE, recursive = TRUE)
@@ -966,77 +528,7 @@ if (length(.rf)) {
 }
 ```
 
-```{r fig.width = 10.5, fig.height = 5.5}
-#| label: fig-cnv-hmm
-#| fig-cap: "HMM-predicted CNV regions by chromosome"
-if (!is.null(hmm) && nrow(hmm)) {
-  d <- copy(hmm)
-  d[, chr_n := factor(sub("^chr", "", chr), levels = c(as.character(1:22), "X", "Y"))]
-  ggplot(d[!is.na(chr_n)], aes(x = chr_n, y = size_Mb, fill = direction,
-             text = sprintf("%s\n%s %s\n%.1f Mb (%.1f–%.1f Mb)\nstate %s",
-                            population, chr, direction, size_Mb,
-                            start / 1e6, end / 1e6, state))) +
-    geom_col(width = .74) +
-    scale_fill_scratch(name = NULL) +
-    labs(title = "HMM-predicted copy-number regions",
-         subtitle = "Total segment length called per chromosome, split by direction",
-         x = "chromosome", y = "Mb called") +
-    theme_scratch()
-}
-```
-
-```{r cnv-hmm-finding, results = 'asis'}
-if (!is.null(hmm) && nrow(hmm)) {
-  bydir <- hmm[, .N, by = direction][order(-N)]
-  scratch_finding(sprintf(paste(
-    "The HMM resolved **%s regions** across %s population group(s): %s.",
-    "Median segment **%.1f Mb** (range %.1f–%.1f). These are discrete calls and",
-    "are directly comparable with Numbat's segments in the caller-concordance report."),
-    format(nrow(hmm), big.mark = ","), uniqueN(hmm$population),
-    paste(sprintf("%s %s", bydir$N, bydir$direction), collapse = ", "),
-    median(hmm$size_Mb), min(hmm$size_Mb), max(hmm$size_Mb)),
-    type = "note", title = "HMM segmentation")
-}
-```
-
-```{r cnv-hmm-table}
-if (!is.null(hmm) && nrow(hmm)) {
-  # Side effects FIRST. scratch_table() returns a widget, and a chunk renders its
-  # LAST value — with fwrite() after it, the table was computed, the CSV was
-  # written, and nothing appeared in the report. Same rule that governs ggplot
-  # objects, and just as silent when broken.
-  fwrite(hmm, file.path("data", paste0(project_name, "_infercnv_hmm_regions.csv")))
-
-  scratch_table(hmm[order(-size_Mb)][1:min(50, .N),
-                    .(population, chromosome = chr, state, direction,
-                      `start Mb` = round(start / 1e6, 2),
-                      `end Mb` = round(end / 1e6, 2),
-                      `size Mb` = round(size_Mb, 2))],
-                caption = "Largest HMM-predicted CNV regions")
-}
-```
-
-## Per-cell CNV score and chromosome-arm events
-
-The burden above is inferCNV's per-group summary. The figures in this section are
-computed per **cell** from inferCNV's final (denoised) expression matrix, which is
-already in memory -- nothing is re-run:
-
-- **CNV score** = mean squared deviation of a cell's smoothed expression from the
-  reference baseline (1.0) across all autosomal genes. Diploid cells sit near 0.
-- **Arm score** = mean deviation over the genes on one chromosome arm (hg38
-  centromeres). A cell carries an arm **gain** when its arm score exceeds the
-  larger of +0.03 and the 90th percentile of the reference cells on that arm, and a
-  **loss** below the smaller of -0.03 and their 10th percentile. So by construction
-  at most ~10% of reference cells are called on any arm; that is the background a
-  real event must clear.
-- A **sample** carries an arm event when at least 30% of its observation
-  (non-reference) cells carry it, among samples with at least 20 observation cells.
-  Observation cells include any non-malignant lineage that is not in the
-  reference set, so these fractions are conservative.
-
-```{r cnv-percell-compute}
-#| code-fold: true
+```{r cnv-percell-compute, results = "hide"}
 # Everything here is cheap relative to inferCNV itself: one pass over the final
 # matrix in blocks of 5,000 cells (never densifying more than genes x 5,000), and
 # every step guarded so a failure leaves the objects NULL and the figures below
@@ -1175,45 +667,268 @@ tryCatch({
 .h_smp  <- max(5, min(22, 0.14 * .cnv_n_samples + 2))
 ```
 
-### How CNV burden is distributed across cells
-
-```{r, fig.width = 9, fig.height = .h_ct}
-#| label: fig-cnv-score-celltype
-#| fig-cap: "Per-cell CNV score by inferCNV group. Violin = distribution, box = median and IQR; dashed line = 99th percentile of reference cells. Downsampled to at most 50,000 cells, stratified by group (n shown in subtitle)."
-.p <- tryCatch({
-  if (is.null(cnv_cells) || !nrow(cnv_cells)) stop("no per-cell scores")
-  .cap <- max(200L, floor(50000 / uniqueN(cnv_cells$group)))
-  set.seed(022003)
-  d <- cnv_cells[, .SD[if (.N > .cap) sample.int(.N, .cap) else seq_len(.N)], by = group]
-  ord <- cnv_cells[, .(m = median(cnv_score)), by = group][order(m)]$group
-  d[, group := factor(group, levels = ord)]
-  ggplot(d, aes(x = cnv_score, y = group, fill = role)) +
-    geom_violin(scale = "width", colour = NA, alpha = 0.8, orientation = "y") +
-    geom_boxplot(width = 0.15, outlier.shape = NA, fill = "white", colour = "grey25",
-                 orientation = "y", linewidth = 0.3) +
-    geom_vline(xintercept = attr(cnv_cells, "ref_q99"), linetype = "dashed", colour = "grey35") +
-    scale_x_sqrt() +
-    scale_fill_manual(values = c(reference = "#4a7fb5", observation = "#b32020"), name = NULL) +
-    labs(title = "Per-cell CNV score by group",
-         subtitle = sprintf("%s of %s cells shown (at most %s per group)",
-                            format(nrow(d), big.mark = ","), format(nrow(cnv_cells), big.mark = ","),
-                            format(.cap, big.mark = ",")),
-         x = "CNV score (mean squared deviation from reference, sqrt scale)", y = NULL) +
-    theme_scratch(grid = "x")
-}, error = function(e) { message("fig-cnv-score-celltype skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p)) .p
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-```{r cnv-score-celltype-table}
-if (!is.null(cnv_cells) && nrow(cnv_cells)) tryCatch({
-  scratch_table(cnv_cells[, .(role = role[1], cells = .N,
-                              median = signif(as.numeric(median(cnv_score)), 3),
-                              q25 = signif(as.numeric(quantile(cnv_score, 0.25)), 3),
-                              q75 = signif(as.numeric(quantile(cnv_score, 0.75)), 3),
-                              pct_above_ref_q99 = round(100 * mean(cnv_score > attr(cnv_cells, "ref_q99")), 1)),
-                          by = group][order(-median)],
-                caption = "inferCNV per-cell CNV score by group")
-}, error = function(e) message("cell-type score table skipped: ", conditionMessage(e)))
+```{r headline, results = 'asis'}
+.split_info <- seurat_object@misc$scratch_infercnv
+.is_gbm <- grepl("glioblastoma|gbm|glioma", tolower(params$tumor_type))
+.n_obs <- if (!is.null(cnv_cells)) sum(cnv_cells$role == "observation") else NA
+.n_ref <- if (!is.null(cnv_cells)) sum(cnv_cells$role == "reference") else NA
+.pct_hi <- if (!is.null(cnv_cells)) 100 * mean(cnv_cells[role == "observation", cnv_high]) else NA
+.r_med <- if (!is.null(cnv_cells)) as.numeric(median(cnv_cells[role == "reference", cnv_score])) else NA
+.o_med <- if (!is.null(cnv_cells)) as.numeric(median(cnv_cells[role == "observation", cnv_score])) else NA
+.sep <- if (is.finite(.r_med) && .r_med > 0) .o_med / .r_med else NA
+.grp_hi <- if (!is.null(cnv_cells)) cnv_cells[role == "observation", .(p = 100 * mean(cnv_high), n = .N), by = group][order(-p)] else NULL
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>%s · %s cells · tumour type %s</p>\n\n",
+            if (!is.null(.split_info)) sprintf("Individual <b>%s</b>", htmltools::htmlEscape(.split_info$patient)) else sprintf("Project <b>%s</b> · whole cohort", htmltools::htmlEscape(project_name)),
+            pub_fmt(ncol(infercnv_object@expr.data)), htmltools::htmlEscape(params$tumor_type)))
+if (!is.null(cnv_cells)) {
+  # Lead with the robust comparison (median score of observed against
+  # reference cells, and which group carries most). "CNV-high" (above the
+  # reference 99th percentile) is conservative and is reported second: when
+  # reference lineages have long tails it undercounts cells with clear changes.
+  .grp_med <- cnv_cells[role == "observation", .(m = median(cnv_score), n = .N), by = group][order(-m)]
+  .ref_spread <- if (is.finite(.r_med) && .r_med > 0) as.numeric(attr(cnv_cells, "ref_q99")) / .r_med else NA
+  pub_verdict(if (is.finite(.sep) && .sep < 1.5) "warning" else "good",
+              if (is.finite(.sep)) sprintf("%.1f× REFERENCE", .sep) else "OBSERVED > REFERENCE",
+              sprintf("The median observed cell carries %s the copy-number signal of the median reference cell; the highest is <b>%s</b> (%s cells). %s of observed cells (%.1f%%) exceed 99%% of reference cells.%s%s",
+                      if (is.finite(.sep)) sprintf("<b>%.1f×</b>", .sep) else "more than",
+                      if (nrow(.grp_med)) .grp_med$group[1] else "–", if (nrow(.grp_med)) pub_fmt(.grp_med$n[1]) else "–",
+                      pub_fmt(sum(cnv_cells$cnv_high)), .pct_hi,
+                      if (is.finite(.ref_spread) && .ref_spread > 8) sprintf(" The reference cells spread widely (their 99th percentile is %.0f× their median), so that cutoff is conservative and undercounts cells with real changes; read the heatmap and the arm-level calls below.", .ref_spread) else "",
+                      if (is.finite(.sep) && .sep < 1.5) " <b>Observed cells barely separate from the reference</b>: either malignant cells are inside the reference set, or the observed groups are mostly normal." else ""))
+}
+pub_tiles(list(
+  list(value = pub_fmt(.n_obs), label = "observed cells", sub = "scored against the reference", state = "info"),
+  list(value = pub_fmt(.n_ref), label = "reference cells", sub = if (!is.null(.split_info) && .split_info$n_ref_borrowed > 0) sprintf("%s borrowed from other individuals", pub_fmt(.split_info$n_ref_borrowed)) else "diploid baseline",
+       state = if (!is.null(.split_info) && .split_info$n_ref_borrowed > 0) "warning" else "info"),
+  list(value = sprintf("%.1f%%", .pct_hi), label = "observed cells above the reference 99th percentile", sub = "conservative", state = "info"),
+  list(value = if (is.finite(.sep)) sprintf("%.1f×", .sep) else "–", label = "observed ÷ reference median score",
+       state = if (is.finite(.sep) && .sep < 1.5) "warning" else "good"),
+  list(value = if (!is.null(hmm)) pub_fmt(nrow(hmm)) else "–", label = "HMM copy-number regions", state = "info")))
+```
+
+
+# What inferCNV compared {#sec-input}
+
+```{r input-text, results = 'asis'}
+pub_step(
+  what = sprintf("Ran inferCNV (%s mode, HMM on, denoised) on %s cells, scoring every observed group against the reference lineages <b>%s</b>. Expression is averaged over windows of neighbouring genes, so a gain or loss of a chromosome segment shows up as a long run of higher or lower expression than the reference.", input_analysis_mode, pub_fmt(ncol(infercnv_object@expr.data)), paste(.ref_found, collapse = ", ")),
+  how = "inferCNV infers copy number from expression, so it is indirect: a strong, chromosome-arm-long block shared by many cells is a copy-number change; short or scattered signal is usually transcriptional. The reference must be genuinely diploid, or every call is shifted.")
+```
+
+```{r input-groups}
+.u <- tryCatch({
+  .red <- c("umap", "umap.harmony", "umap_harmony", "wnn.umap", "umap_rna")
+  .red <- .red[.red %in% names(seurat_object@reductions)][1]
+  if (is.na(.red)) stop("no UMAP")
+  e <- data.table(Seurat::Embeddings(seurat_object, .red)[, 1:2])
+  setnames(e, c("x", "y")); e[, group := as.character(seurat_object$reference_label)]
+  e[, ref := group %in% .ref_found]
+  set.seed(022003); if (nrow(e) > 50000) e <- e[sample.int(.N, 50000)]
+  levs <- e[, .N, by = .(group, ref)][order(-ref, -N)]
+  pal <- setNames(pub_cols(nrow(levs)), levs$group)
+  p <- plotly::plot_ly()
+  for (i in seq_len(nrow(levs))) {
+    g <- levs$group[i]; d <- e[group == g]
+    p <- plotly::add_trace(p, x = d$x, y = d$y, type = "scattergl", mode = "markers",
+                           name = sprintf("%s%s", g, if (levs$ref[i]) " (reference)" else ""),
+                           marker = list(size = 3, color = pal[[g]], opacity = if (levs$ref[i]) 0.35 else 0.8,
+                                         symbol = if (levs$ref[i]) "circle-open" else "circle"),
+                           hoverinfo = "name")
+  }
+  pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 560, legend = list(orientation = "v", x = 1.01, y = 1),
+             xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""),
+             yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x"),
+             margin = list(l = 40, r = 220, t = 20, b = 40))
+}, error = function(e) NULL)
+if (!is.null(.u)) pub_fig(.u, "The groups inferCNV compared",
+                          sprintf("Open circles: reference lineages (the diploid baseline: %s). Filled: observed groups, each scored against that baseline.", paste(.ref_found, collapse = ", ")))
+```
+
+```{r infercnv-sampling-finding, results = 'asis'}
+# Say up front when inferCNV saw a sample of the cells: every number below
+# describes the sampled cells, and unsampled cells carry no inferCNV score.
+# Per-patient run: what the split step did for this patient.
+.split_info <- seurat_object@misc$scratch_infercnv
+if (!is.null(.split_info)) {
+  scratch_finding(sprintf(paste(
+    "This is the inferCNV run for **%s**: %s of the patient's %s cells%s, compared",
+    "against %s reference cells%s."),
+    .split_info$patient, format(.split_info$n_kept, big.mark = ","),
+    format(.split_info$n_patient, big.mark = ","),
+    if (.split_info$n_kept < .split_info$n_patient)
+      sprintf(" (groups over %s cells sampled evenly across samples: %s)",
+              format(.split_info$cap, big.mark = ","), paste(.split_info$capped_groups, collapse = ", ")) else "",
+    format(.split_info$n_ref_own + .split_info$n_ref_borrowed, big.mark = ","),
+    if (.split_info$n_ref_borrowed > 0)
+      sprintf(paste(" -- only **%s are this patient's own**; %s were borrowed from other patients",
+                    "because the patient has fewer than %s, so the baseline is partly another",
+                    "individual's. Borrowed cells are dropped from the merged calls (they are scored in their own patient's run)"),
+              format(.split_info$n_ref_own, big.mark = ","), format(.split_info$n_ref_borrowed, big.mark = ","),
+              format(.split_info$min_ref, big.mark = ",")) else ", all from this patient"),
+    type = if (.split_info$n_ref_borrowed > 0) "caution" else "note",
+    title = sprintf("Patient %s", .split_info$patient))
+}
+if (!is.null(infercnv_sampling)) {
+  scratch_finding(sprintf(paste(
+    "inferCNV ran on **%s of %s cells**: %s sampled to at most **%s cells per group**%s",
+    "(%s). Cells that were not sampled have **no inferCNV score**; CNV_CONCORDANCE and",
+    "STRATIFY use the other callers (Numbat) or the annotation label for them.%s"),
+    format(infercnv_sampling$after, big.mark = ","), format(infercnv_sampling$before, big.mark = ","),
+    if (length(infercnv_sampling$groups) == 1) "one group was" else
+      sprintf("%d groups were", length(infercnv_sampling$groups)),
+    format(infercnv_sampling$cap, big.mark = ","),
+    if (infercnv_sampling$by_sample) ", spread evenly across samples" else "",
+    paste(infercnv_sampling$groups, collapse = ", "),
+    if (infercnv_sampling$auto)
+      paste(" This was switched on **automatically** because the counts are kept on disk:",
+            "the full cohort is over the in-memory limit and inferCNV cannot run on it whole.",
+            "Set `--cnv_infercnv_max_cells_per_group` to choose the number.") else ""),
+    type = "caution", title = "inferCNV ran on a sample of cells")
+}
+```
+
+
+# The inferCNV heatmap {#sec-heatmap}
+
+
+```{r infercnv-heatmaps, results = 'asis'}
+# The final heatmap (infercnv.png, after denoising) and the HMM state calls
+# (17_HMM_pred*.png) were written to data/infercnv but never shown in the
+# report. Copied into figures/ so they are also published with the stage.
+.hm <- c(
+  "Final inferCNV heatmap (denoised)" = "infercnv.png",
+  "HMM-predicted CNV states"          = list.files("data/infercnv",
+                                          pattern = "^infercnv\\.17_HMM_pred.*\\.png$")[1],
+  "Preliminary heatmap (before denoising)" = "infercnv.preliminary.png")
+dir.create("figures", showWarnings = FALSE)
+if (isTRUE(infercnv_no_plot)) {
+  # inferCNV's own heatmaps were off (too many cells for heatmap.cnv). Same
+  # picture from the final (denoised) matrix: rows are cells, references first
+  # then observations, grouped by cell type and never mixed across groups;
+  # columns are genes in genome order. EVERY cell is in it -- consecutive cells
+  # within a group are averaged into one pixel row (about n / 3000 per row), not
+  # sampled. Colour: expression relative to the reference, centred at 1.
+  .x   <- infercnv_object@expr.data
+  .go  <- infercnv_object@gene_order[rownames(.x), , drop = FALSE]
+  .grp <- c(lapply(infercnv_object@reference_grouped_cell_indices, function(i) list(i = i, ref = TRUE)),
+            lapply(infercnv_object@observation_grouped_cell_indices, function(i) list(i = i, ref = FALSE)))
+  .grp <- .grp[vapply(.grp, function(g) length(g$i) > 0, logical(1))]
+  .n   <- sum(vapply(.grp, function(g) length(g$i), integer(1)))
+  .per <- max(1L, ceiling(.n / 3000))
+  .rows <- list(); .lab <- character(0); .isref <- logical(0)
+  for (g in names(.grp)) {
+    idx <- .grp[[g]]$i
+    # Within a group keep inferCNV's subcluster order where it exists.
+    sc <- infercnv_object@tumor_subclusters$hc[[g]]
+    if (!is.null(sc) && length(sc$order) == length(idx)) idx <- idx[sc$order]
+    for (b in split(idx, ceiling(seq_along(idx) / .per))) {
+      .rows[[length(.rows) + 1L]] <- Matrix::rowMeans(.x[, b, drop = FALSE])
+      .lab <- c(.lab, g); .isref <- c(.isref, .grp[[g]]$ref)
+    }
+  }
+  .m <- do.call(cbind, .rows)                 # genes x pixel rows
+  .lim <- stats::quantile(abs(.m - 1), 0.995, na.rm = TRUE)
+  .m <- pmin(pmax(.m, 1 - .lim), 1 + .lim)
+  .chr <- as.character(.go$chr)
+  dir.create("figures", showWarnings = FALSE)
+  .png <- file.path("figures", "infercnv_heatmap_all_cells.png")
+  # Drawn by a function so the same picture goes to PNG (300 dpi) and to a
+  # vector PDF (the matrix itself is a single raster inside it, so the PDF stays
+  # small). Each device is guarded: a failed draw is a message, never a failed
+  # task -- the object was already saved above.
+  .draw_binned_heatmap <- function() {
+  layout(matrix(1:2, 1), widths = c(2.6, 12))
+  par(mar = c(3, 9, 3, 0))
+  .ug <- unique(.lab)
+  .gid <- match(.lab, .ug)
+  image(1, seq_along(.lab), matrix(.gid, 1), col = grDevices::hcl.colors(length(.ug), "Dark 3"),
+        axes = FALSE, xlab = "", ylab = "")
+  # Name each block where it sits (a group is a contiguous run of rows).
+  .r <- rle(.lab); .end <- cumsum(.r$lengths); .mid <- .end - .r$lengths / 2 + 0.5
+  axis(2, at = .mid, labels = sprintf("%s%s", .r$values,
+                                      ifelse(.isref[.end], " (ref)", "")),
+       las = 1, tick = FALSE, cex.axis = 0.55, line = -0.6)
+  par(mar = c(3, 0.5, 3, 1))
+  image(seq_len(nrow(.m)), seq_len(ncol(.m)), .m, useRaster = TRUE, axes = FALSE, xlab = "", ylab = "",
+        col = grDevices::colorRampPalette(c("#2166ac", "#f7f7f7", "#b2182b"))(101),
+        zlim = c(1 - .lim, 1 + .lim),
+        main = sprintf("inferCNV, all %s cells (%d per row; references below the line)",
+                       format(.n, big.mark = ","), .per))
+  .brk <- which(.chr[-1] != .chr[-length(.chr)])
+  abline(v = .brk + 0.5, col = "grey40", lwd = 0.4)
+  abline(h = sum(.isref) + 0.5, col = "black", lwd = 1)
+  .mid <- tapply(seq_along(.chr), factor(.chr, levels = unique(.chr)), mean)
+  axis(1, at = .mid, labels = names(.mid), tick = FALSE, cex.axis = 0.5, line = -0.8)
+  }
+  tryCatch({
+    png(.png, width = 4000, height = 3000, res = 300, bg = "white")
+    .draw_binned_heatmap()
+  }, error = function(e) message("binned heatmap PNG failed: ", conditionMessage(e)),
+  finally = try(dev.off(), silent = TRUE))
+  tryCatch({
+    grDevices::cairo_pdf(sub("\\.png$", ".pdf", .png), width = 4000 / 300, height = 3000 / 300)
+    .draw_binned_heatmap()
+  }, error = function(e) message("binned heatmap PDF failed: ", conditionMessage(e)),
+  finally = try(dev.off(), silent = TRUE))
+  rm(.x, .m, .rows); gc()
+  cat(sprintf(paste0("\n\n*inferCNV's own heatmaps were switched off for %s cells (above %s); ",
+                     "the heatmap below is drawn from its final matrix with every cell included.*\n\n"),
+              format(.n, big.mark = ","), format(native_plot_max_cells, big.mark = ",")))
+  cat(sprintf("\n\n#### Final inferCNV heatmap (all cells, binned)\n\n![](%s){width=100%%}\n\n", .png))
+  .hm <- character(0)
+}
+for (nm in names(.hm)) {
+  f <- .hm[[nm]]
+  src <- if (!is.na(f)) file.path("data/infercnv", f) else NA_character_
+  if (is.na(src) || !file.exists(src)) {
+    cat(sprintf("\n\n*%s: not produced by this run.*\n\n", nm))
+    next
+  }
+  dst <- file.path("figures", paste0("infercnv_", basename(src)))
+  file.copy(src, dst, overwrite = TRUE)
+  cat(sprintf("\n\n![](%s){width=100%%}\n\n", dst)); pub_caption(nm, switch(nm, "Final inferCNV heatmap (denoised)" = "Rows are cells (reference lineages on top, observed groups below, each grouped by inferCNV subcluster); columns are genes in genome order. Red: expression above the reference over that stretch of genome (a likely gain); blue: below (a likely loss). A clonal change is a block spanning a chromosome arm and shared by many cells; thin scattered stripes are noise.", "HMM-predicted CNV states" = "The same layout with inferCNV's HMM states: discrete gain (red) and loss (blue) calls.", "Preliminary heatmap (before denoising)" = "Before denoising; for checking that denoising did not invent or remove a signal.", ""))
+}
+```
+
+
+# Which populations carry copy-number changes {#sec-burden}
+
+```{r burden-text, results = 'asis'}
+pub_step(how = "Each cell's copy-number score measures how far its smoothed expression departs from the reference across the genome. Reference lineages define the background; observed groups well to the right of the dashed line contain cells with real changes, and the share of such cells is the best single indicator of a malignant population.")
+```
+
+```{r burden-fig}
+if (!is.null(cnv_cells) && nrow(cnv_cells)) {
+  set.seed(022003)
+  cap <- max(200L, floor(50000 / uniqueN(cnv_cells$group)))
+  d <- cnv_cells[, .SD[if (.N > cap) sample.int(.N, cap) else seq_len(.N)], by = group]
+  ord <- cnv_cells[, .(m = median(cnv_score), ref = role[1] == "reference"), by = group][order(ref, -m)]
+  p <- plotly::plot_ly()
+  for (g in ord$group) {
+    dd <- d[group == g]; isref <- dd$role[1] == "reference"
+    p <- plotly::add_trace(p, x = sqrt(dd$cnv_score), y = rep(g, nrow(dd)), type = "violin", orientation = "h", name = g,
+                           side = "both", spanmode = "hard", points = FALSE, showlegend = FALSE,
+                           fillcolor = if (isref) "rgba(42,120,214,0.35)" else "rgba(227,73,72,0.45)",
+                           line = list(color = if (isref) "#2a78d6" else "#c4412c", width = 1),
+                           box = list(visible = TRUE, width = 0.15, fillcolor = "white"), meanline = list(visible = FALSE),
+                           hoverinfo = "y")
+  }
+  q99 <- sqrt(attr(cnv_cells, "ref_q99"))
+  p <- plotly::layout(p, shapes = list(list(type = "line", x0 = q99, x1 = q99, yref = "paper", y0 = 0, y1 = 1,
+                                            line = list(dash = "dash", color = PUB_INK, width = 1.2))),
+                      annotations = list(list(x = q99, y = 1.02, yref = "paper", text = "reference 99th percentile", showarrow = FALSE,
+                                              font = list(size = 10, color = PUB_MUTED))))
+  pub_fig(pub_layout(p, xlab = "per-cell CNV score (square root)", height = max(320, 34 * nrow(ord) + 120), legend = FALSE,
+                     yaxis = list(categoryorder = "array", categoryarray = rev(ord$group), title = list(text = "")),
+                     margin = list(l = 160)),
+          "Per-cell copy-number score of every group",
+          sprintf("Blue: reference lineages; red: observed groups. Score = mean squared deviation of a cell's smoothed expression from the reference across autosomal genes; diploid cells sit near zero. Cells right of the dashed line exceed 99%% of reference cells.%s",
+                  if (nrow(d) < nrow(cnv_cells)) sprintf(" At most %s cells per group drawn.", pub_fmt(cap)) else ""))
+}
 ```
 
 ```{r cnv-score-finding, results = 'asis'}
@@ -1237,38 +952,312 @@ if (!is.null(cnv_cells) && nrow(cnv_cells)) tryCatch({
 }, error = function(e) message("score finding skipped: ", conditionMessage(e)))
 ```
 
-### Per sample
+```{r cnv-score-celltype-table}
+if (!is.null(cnv_cells) && nrow(cnv_cells)) tryCatch({
+  scratch_table(cnv_cells[, .(role = role[1], cells = .N,
+                              median = signif(as.numeric(median(cnv_score)), 3),
+                              q25 = signif(as.numeric(quantile(cnv_score, 0.25)), 3),
+                              q75 = signif(as.numeric(quantile(cnv_score, 0.75)), 3),
+                              pct_above_ref_q99 = round(100 * mean(cnv_score > attr(cnv_cells, "ref_q99")), 1)),
+                          by = group][order(-median)],
+                caption = "inferCNV per-cell CNV score by group")
+}, error = function(e) message("cell-type score table skipped: ", conditionMessage(e)))
+```
 
-```{r, fig.width = 9, fig.height = .h_smp}
-#| label: fig-cnv-score-sample
-#| fig-cap: "Per-cell CNV score of observation cells in each sample (box = median and IQR, whiskers 1.5 IQR), ordered by median; black dot = reference-cell median in the same sample. Colour = GBM hallmark call (+7 / -10 in at least 30% of observation cells). Downsampled to at most 1,000 observation cells per sample."
-.p <- tryCatch({
-  if (is.null(cnv_cells) || is.null(cnv_sample)) stop("no per-cell scores")
+```{r burden-umap}
+.ub <- tryCatch({
+  .red <- c("umap", "umap.harmony", "umap_harmony", "wnn.umap", "umap_rna")
+  .red <- .red[.red %in% names(seurat_infercnv_object@reductions)][1]
+  if (is.na(.red) || is.null(cnv_cells)) stop("no UMAP")
+  e <- data.table(cell_id = colnames(seurat_infercnv_object), Seurat::Embeddings(seurat_infercnv_object, .red)[, 1:2])
+  setnames(e, c("cell_id", "x", "y"))
+  e <- merge(e, cnv_cells[, .(cell_id, cnv_score, group, role)], by = "cell_id")
+  set.seed(022003); if (nrow(e) > 50000) e <- e[sample.int(.N, 50000)]
+  setorder(e, cnv_score)
+  p <- plotly::plot_ly(e, x = ~x, y = ~y, type = "scattergl", mode = "markers",
+                       marker = list(size = 3, color = sqrt(e$cnv_score), opacity = 0.8,
+                                     colorscale = list(c(0, "#e9eef5"), c(0.5, "#eda100"), c(1, "#b2182b")),
+                                     colorbar = list(title = list(text = "√ CNV score"), thickness = 12, len = 0.7)),
+                       text = sprintf("%s (%s)<br>CNV score %.2e", e$group, e$role, e$cnv_score), hoverinfo = "text")
+  pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 540, legend = FALSE,
+             xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""),
+             yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x"))
+}, error = function(e) NULL)
+if (!is.null(.ub)) pub_fig(.ub, "Copy-number score on the UMAP", "High-scoring cells drawn on top. Malignant populations usually form their own islands of high score.")
+```
+
+```{r cnv-burden-finding, results = 'asis'}
+if (!is.na(.col_ct) && "genomwide_cnv_proportion" %in% names(.md)) {
+  d <- .md[, .(ct = as.character(get(.col_ct)), b = as.numeric(genomwide_cnv_proportion))][!is.na(b)]
+  st <- d[, .(n = .N, med = median(b), q75 = quantile(b, .75)), by = ct][order(-med)]
+  top <- st[1]; bot <- st[.N]
+
+  # Reference lineages are supposed to be diploid. If one of them carries burden
+  # comparable to the top population, the baseline itself is contaminated and
+  # every downstream call inherits that.
+  ref_like <- st[grepl("T cell|B cell|NK|Macrophage|Fibroblast|Endothel|Dendritic|Mast|pDC|Plasma",
+                       ct, ignore.case = TRUE)]
+  worst_ref <- if (nrow(ref_like)) ref_like[order(-med)][1] else NULL
+  ratio <- if (!is.null(worst_ref) && bot$med > 0) worst_ref$med / bot$med else NA_real_
+
+  # A zero-median population makes the ratio infinite, and sprintf renders that
+  # as "NAx". State the separation in absolute terms when the floor is zero --
+  # which is the healthy case: a reference lineage with no detectable CNV.
+  spread <- if (bot$med > 0) sprintf("**%.1fx**", top$med / bot$med)
+            else sprintf("unbounded — **%s has no detectable CNV at all** (median 0)", bot$ct)
+
+  scratch_finding(sprintf(paste(
+    "Highest CNV burden is **%s** (median %.3f over %s cells); lowest is **%s**",
+    "(median %.3f). The separation between them is %s.%s"),
+    top$ct, top$med, format(top$n, big.mark = ","), bot$ct, bot$med, spread,
+    if (!is.null(worst_ref) && !is.na(ratio) && ratio > 3)
+      sprintf(paste(" **%s is a reference-type lineage yet carries %.1fx the lowest burden** —",
+                    "check that the reference set is genuinely diploid before trusting the calls."),
+              worst_ref$ct, ratio) else ""),
+    type = if (!is.null(worst_ref) && !is.na(ratio) && ratio > 3) "caution" else "note",
+    title = "CNV burden by population")
+
+  # Resolution matters more than the ranking. A reader seeing a per-cell column
+  # reasonably assumes a per-cell measurement.
+  n_uniq <- uniqueN(d$b); n_cells <- nrow(d)
+  if (n_uniq <= 2 * uniqueN(d$ct)) {
+    scratch_finding(sprintf(paste(
+      "This score has **no per-cell resolution**: %d distinct values across %s cells",
+      "(%d population groups). inferCNV was run with `cluster_by_groups = TRUE`, so",
+      "it estimates copy number per GROUP and every cell in a group is assigned the",
+      "same value. Consequences worth carrying forward: a per-cell threshold on this",
+      "score can only ever split whole populations, it cannot identify malignant",
+      "cells *within* a population, and any figure implying a within-group",
+      "distribution is misleading. An allele-aware caller such as Numbat is",
+      "genuinely per cell — which is why it, not this, drives the compartment split."),
+      n_uniq, format(n_cells, big.mark = ","), uniqueN(d$ct)),
+      type = "caution", title = "inferCNV burden is per group, not per cell")
+  }
+}
+```
+
+```{r cnv-burden-table}
+# scratch_table() returns an htmlwidget, and a `results='asis'` chunk suppresses
+# auto-printing -- so a table called from inside a findings chunk renders as
+# NOTHING. Both tables in this section vanished that way. Findings and tables
+# belong in separate chunks for exactly this reason.
+if (!is.na(.col_ct) && "genomwide_cnv_proportion" %in% names(.md)) {
+  d <- .md[, .(ct = as.character(get(.col_ct)), b = as.numeric(genomwide_cnv_proportion))][!is.na(b)]
+  st <- d[, .(n = .N, med = median(b), q75 = quantile(b, .75)), by = ct][order(-med)]
+  scratch_table(st[, .(`cell type` = ct, cells = n,
+                       `median burden` = round(med, 4), `75th pct` = round(q75, 4))],
+                caption = "Genome-wide CNV burden per annotated population")
+}
+```
+
+
+# Where in the genome {#sec-genome}
+
+```{r genome-text, results = 'asis'}
+pub_step(how = "Gains and losses are kept apart: a chromosome gained in one population and lost in another is a different statement from one that is simply noisy. The arm-level view below is what clinical copy-number profiles are compared on.")
+```
+
+```{r chr-figs}
+if (!is.null(cnv_long)) {
+  hm <- cnv_long[, .(prop = mean(prop_cnv, na.rm = TRUE), amp = mean(prop_dupli, na.rm = TRUE),
+                     del = mean(prop_loss, na.rm = TRUE), n = .N), by = .(celltype, chr)]
+  ordc <- hm[, .(m = mean(prop, na.rm = TRUE)), by = celltype][order(-m)]$celltype
+  # Net direction: gained share minus lost share, so a chromosome gained in
+  # one population and lost in another is not summed into one "altered".
+  hm[, net := amp - del]
+  M <- as.matrix(dcast(hm, celltype ~ chr, value.var = "net")[, -1]); rownames(M) <- dcast(hm, celltype ~ chr, value.var = "net")$celltype
+  M <- M[ordc, , drop = FALSE]
+  raw <- dcast(hm, celltype ~ chr, value.var = "amp"); rl <- dcast(hm, celltype ~ chr, value.var = "del")
+  RA <- as.matrix(raw[, -1]); rownames(RA) <- raw$celltype; RL <- as.matrix(rl[, -1]); rownames(RL) <- rl$celltype
+  RA <- RA[ordc, colnames(M), drop = FALSE]; RL <- RL[ordc, colnames(M), drop = FALSE]
+  txt <- matrix(sprintf("gained %.1f%%, lost %.1f%% of the chromosome", 100 * RA, 100 * RL), nrow(M))
+  lim <- max(0.05, max(abs(M), na.rm = TRUE))
+  w <- pub_heatmap(M, txt, colourbar = "gained − lost", diverging = TRUE, zmid = 0, text_fmt = function(v) v,
+                   height = max(300, 30 * nrow(M) + 170))
+  w <- plotly::style(w, zmin = -lim, zmax = lim)
+  colnames_lab <- paste0("chr", colnames(M))
+  w <- plotly::layout(w, xaxis = list(tickangle = 0, title = list(text = "chromosome")))
+  ad <- cnv_long[, .(amp = mean(prop_dupli, na.rm = TRUE), del = mean(prop_loss, na.rm = TRUE)), by = chr][order(chr)]
+  b <- plotly::plot_ly(ad, x = ~paste0("chr", chr), y = ~100 * amp, type = "bar", name = "gained", marker = list(color = "#c4412c"),
+                       hovertext = sprintf("chr%s: %.1f%% gained", ad$chr, 100 * ad$amp), hoverinfo = "text")
+  b <- plotly::add_trace(b, y = ~-100 * del, name = "lost", marker = list(color = "#2a6bb8"),
+                         hovertext = sprintf("chr%s: %.1f%% lost", ad$chr, 100 * ad$del), hoverinfo = "text")
+  b <- pub_layout(plotly::layout(b, barmode = "relative"), ylab = "% of the chromosome (all cells)", height = 320,
+                  xaxis = list(categoryorder = "array", categoryarray = paste0("chr", ad$chr), title = list(text = "")),
+                  legend = list(orientation = "h", x = 0, y = 1.12))
+  htmltools::tagList(
+    pub_fig(w, "Gains and losses by chromosome and population",
+            "Red: more of the chromosome gained than lost in that population; blue: more lost. Hover for both shares. Reference lineages should be pale throughout; a red or blue block in an observed group running across a whole chromosome is a clonal arm- or chromosome-level event."),
+    pub_fig(b, "Gains and losses per chromosome, all cells", "Mean share of each chromosome called gained (up) or lost (down)."))
+}
+```
+
+```{r cnv-chr-finding, results = 'asis'}
+if (!is.null(cnv_long)) {
+  bychr <- cnv_long[, .(prop = mean(prop_cnv, na.rm = TRUE),
+                        amp  = mean(prop_dupli, na.rm = TRUE),
+                        del  = mean(prop_loss,  na.rm = TRUE)), by = chr][order(-prop)]
+  top3 <- bychr[1:min(3, .N)]
+  amp_tot <- sum(bychr$amp, na.rm = TRUE); del_tot <- sum(bychr$del, na.rm = TRUE)
+  skew <- if (del_tot > 0) amp_tot / del_tot else NA_real_
+
+  scratch_finding(sprintf(paste(
+    "Most-altered chromosomes: %s. Across the genome the calls are **%.1fx more",
+    "%s than %s** (%.1f%% vs %.1f%% of chromosome content on average).%s"),
+    paste(sprintf("**chr%s** (%.1f%%)", top3$chr, 100 * top3$prop), collapse = ", "),
+    if (!is.na(skew)) max(skew, 1 / skew) else NA_real_,
+    if (!is.na(skew) && skew >= 1) "amplified" else "deleted",
+    if (!is.na(skew) && skew >= 1) "deleted" else "amplified",
+    100 * amp_tot / nrow(bychr), 100 * del_tot / nrow(bychr),
+    if (!is.na(skew) && (skew > 5 || skew < 0.2))
+      " A strong one-sided skew usually means the reference baseline is offset rather than that the tumour is uniformly gained or lost."
+    else ""),
+    type = if (!is.na(skew) && (skew > 5 || skew < 0.2)) "caution" else "note",
+    title = "Genomic distribution of alterations")
+}
+```
+
+```{r cnv-chr-table}
+if (!is.null(cnv_long)) {
+  bychr <- cnv_long[, .(prop = mean(prop_cnv, na.rm = TRUE),
+                        amp  = mean(prop_dupli, na.rm = TRUE),
+                        del  = mean(prop_loss,  na.rm = TRUE)), by = chr][order(-prop)]
+  scratch_table(bychr[, .(chromosome = paste0("chr", chr),
+                          `altered %` = round(100 * prop, 2),
+                          `amplified %` = round(100 * amp, 2),
+                          `deleted %` = round(100 * del, 2))],
+                caption = "Per-chromosome alteration summary")
+}
+```
+
+```{r arm-figs}
+if (!is.null(cnv_arm) && nrow(cnv_arm)) {
+  d <- cnv_arm[n_obs >= .cnv_min_obs]
+  out <- list()
+  if (nrow(d)) {
+    d[, net := frac_gain - frac_loss]
+    w <- dcast(d, sample ~ arm, value.var = "net", fill = 0)
+    m <- as.matrix(w[, -1, with = FALSE]); rownames(m) <- w$sample
+    ord <- if (nrow(m) >= 3) stats::hclust(stats::dist(m), "average")$order else seq_len(nrow(m))
+    m <- m[ord, , drop = FALSE]
+    g <- dcast(d, sample ~ arm, value.var = "frac_gain", fill = 0); l <- dcast(d, sample ~ arm, value.var = "frac_loss", fill = 0)
+    G <- as.matrix(g[, -1]); rownames(G) <- g$sample; L <- as.matrix(l[, -1]); rownames(L) <- l$sample
+    G <- G[rownames(m), colnames(m), drop = FALSE]; L <- L[rownames(m), colnames(m), drop = FALSE]
+    txt <- matrix(sprintf("gain in %.0f%%, loss in %.0f%% of observed cells", 100 * G, 100 * L), nrow(m))
+    hw <- pub_heatmap(m, txt, colourbar = "gain − loss", diverging = TRUE, zmid = 0, text_fmt = function(v) v,
+                      height = max(260, 22 * nrow(m) + 170))
+    hw <- plotly::style(hw, zmin = -1, zmax = 1)
+    out$h <- pub_fig(plotly::layout(hw, xaxis = list(tickangle = -90, tickfont = list(size = 9))),
+                     "Chromosome-arm gains and losses per sample",
+                     sprintf("Fraction of each sample's observed cells gaining minus losing each arm (samples with at least %d observed cells; rows clustered). Arm thresholds come from the reference cells, so at most about 10%% of reference cells are called on any arm.", .cnv_min_obs))
+    f <- d[, .(gain = 100 * mean(frac_gain >= .cnv_event_frac), loss = 100 * mean(frac_loss >= .cnv_event_frac)), by = arm][order(arm)]
+    if (uniqueN(d$sample) >= 2) {
+      b <- plotly::plot_ly(f, x = ~as.character(arm), y = ~gain, type = "bar", name = "gained", marker = list(color = "#c4412c"),
+                           hovertext = sprintf("%s gained in %.0f%% of samples", f$arm, f$gain), hoverinfo = "text")
+      b <- plotly::add_trace(b, y = ~-loss, name = "lost", marker = list(color = "#2a6bb8"),
+                             hovertext = sprintf("%s lost in %.0f%% of samples", f$arm, f$loss), hoverinfo = "text")
+      out$f <- pub_fig(pub_layout(plotly::layout(b, barmode = "relative"), ylab = "% of samples", height = 320,
+                                  xaxis = list(categoryorder = "array", categoryarray = as.character(f$arm), tickangle = -90, title = list(text = "")),
+                                  legend = list(orientation = "h", x = 0, y = 1.12)),
+                       "How often each arm is gained or lost across samples",
+                       sprintf("An event = at least %d%% of a sample's observed cells.", round(100 * .cnv_event_frac)))
+    }
+  }
+  htmltools::tagList(out)
+}
+```
+
+```{r cnv-arm-tables}
+if (!is.null(cnv_arm) && nrow(cnv_arm)) tryCatch({
+  scratch_table(cnv_arm[, .(sample, arm = as.character(arm), `observation cells` = n_obs,
+                            `% gain` = round(100 * frac_gain, 1), `% loss` = round(100 * frac_loss, 1))],
+                caption = "inferCNV per-sample chromosome-arm gain and loss frequency")
+}, error = function(e) message("arm table skipped: ", conditionMessage(e)))
+```
+
+```{r cnv-arm-threshold-table}
+if (!is.null(cnv_arm_thr) && nrow(cnv_arm_thr)) tryCatch({
+  scratch_table(cnv_arm_thr[, .(arm, genes, `gain threshold` = gain_threshold,
+                                `loss threshold` = loss_threshold,
+                                `% ref gain` = ref_pct_gain, `% ref loss` = ref_pct_loss,
+                                `% obs gain` = obs_pct_gain, `% obs loss` = obs_pct_loss)],
+                caption = "inferCNV arm-level call thresholds and background rates")
+}, error = function(e) message("threshold table skipped: ", conditionMessage(e)))
+```
+
+```{r hmm-fig}
+if (!is.null(hmm) && nrow(hmm)) {
+  d <- copy(hmm); d[, chr_n := factor(sub("^chr", "", chr), levels = as.character(1:22))]
+  d <- d[!is.na(chr_n) & direction != "neutral", .(mb = sum(size_Mb), n = .N), by = .(chr_n, direction)]
+  p <- plotly::plot_ly()
+  for (dir in c("gain", "loss")) {
+    dd <- d[direction == dir]
+    p <- plotly::add_bars(p, x = paste0("chr", dd$chr_n), y = if (dir == "gain") dd$mb else -dd$mb, name = dir,
+                          marker = list(color = if (dir == "gain") "#c4412c" else "#2a6bb8"),
+                          hovertext = sprintf("chr%s %s: %d regions, %.0f Mb", dd$chr_n, dir, dd$n, dd$mb), hoverinfo = "text")
+  }
+  pub_fig(pub_layout(plotly::layout(p, barmode = "relative"), ylab = "Mb called (gain up, loss down)", height = 320,
+                     xaxis = list(categoryorder = "array", categoryarray = paste0("chr", 1:22), title = list(text = "")),
+                     legend = list(orientation = "h", x = 0, y = 1.12)),
+          "HMM copy-number segments per chromosome", "Total length of the segments inferCNV's HMM called, summed over groups.")
+}
+```
+
+```{r cnv-hmm-finding, results = 'asis'}
+if (!is.null(hmm) && nrow(hmm)) {
+  bydir <- hmm[, .N, by = direction][order(-N)]
+  scratch_finding(sprintf(paste(
+    "The HMM resolved **%s regions** across %s population group(s): %s.",
+    "Median segment **%.1f Mb** (range %.1f–%.1f). These are discrete calls and",
+    "are directly comparable with Numbat's segments in the caller-concordance report."),
+    format(nrow(hmm), big.mark = ","), uniqueN(hmm$population),
+    paste(sprintf("%s %s", bydir$N, bydir$direction), collapse = ", "),
+    median(hmm$size_Mb), min(hmm$size_Mb), max(hmm$size_Mb)),
+    type = "note", title = "HMM segmentation")
+}
+```
+
+```{r cnv-hmm-table}
+if (!is.null(hmm) && nrow(hmm)) {
+  # Side effects FIRST. scratch_table() returns a widget, and a chunk renders its
+  # LAST value — with fwrite() after it, the table was computed, the CSV was
+  # written, and nothing appeared in the report. Same rule that governs ggplot
+  # objects, and just as silent when broken.
+  fwrite(hmm, file.path("data", paste0(project_name, "_infercnv_hmm_regions.csv")))
+
+  scratch_table(hmm[order(-size_Mb)][1:min(50, .N),
+                    .(population, chromosome = chr, state, direction,
+                      `start Mb` = round(start / 1e6, 2),
+                      `end Mb` = round(end / 1e6, 2),
+                      `size Mb` = round(size_Mb, 2))],
+                caption = "Largest HMM-predicted CNV regions")
+}
+```
+
+
+# Per sample {#sec-sample}
+
+
+```{r sample-fig}
+if (!is.null(cnv_cells) && !is.null(cnv_sample) && nrow(cnv_sample)) {
   set.seed(022003)
   d <- cnv_cells[role == "observation"][, .SD[if (.N > 1000L) sample.int(.N, 1000L) else seq_len(.N)], by = sample]
-  if (!nrow(d)) stop("no observation cells")
-  d <- merge(d, cnv_sample[, .(sample, hallmark)], by = "sample")
-  ord <- cnv_sample[order(obs_median)]$sample
-  d[, sample := factor(sample, levels = ord)]
-  refm <- cnv_sample[reference > 0, .(sample = factor(sample, levels = ord), ref_median)]
-  ns <- length(ord)
-  ggplot(d, aes(x = cnv_score, y = sample, fill = hallmark)) +
-    geom_boxplot(outlier.shape = NA, linewidth = 0.25, width = 0.7, orientation = "y") +
-    geom_point(data = refm, aes(x = ref_median, y = sample), inherit.aes = FALSE,
-               size = 0.9, colour = "black") +
-    scale_x_sqrt() +
-    scale_fill_manual(values = c("+7 and -10" = "#b32020", "+7 only" = "#e08a3c",
-                                 "-10 only" = "#4a7fb5", "neither" = "grey80",
-                                 "too few observation cells" = "white"), name = NULL, drop = TRUE) +
-    labs(title = "CNV score per sample (observation cells)",
-         subtitle = sprintf("%d samples; %s observation cells shown of %s", ns,
-                            format(nrow(d), big.mark = ","),
-                            format(sum(cnv_cells$role == "observation"), big.mark = ",")),
-         x = "CNV score (sqrt scale)", y = NULL) +
-    theme_scratch(grid = "x", legend = "bottom") +
-    theme(axis.text.y = element_text(size = if (ns > 60) 5 else if (ns > 30) 6.5 else 8))
-}, error = function(e) { message("fig-cnv-score-sample skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p)) .p
+  if (nrow(d)) {
+    ord <- cnv_sample[order(obs_median)]$sample
+    p <- plotly::plot_ly()
+    p <- plotly::add_boxplot(p, x = sqrt(d$cnv_score), y = d$sample, orientation = "h", name = "observed cells",
+                             marker = list(color = "#c4412c", size = 2), line = list(color = "#c4412c", width = 1),
+                             fillcolor = "rgba(227,73,72,0.25)", boxpoints = FALSE, hoverinfo = "x")
+    rm_ <- cnv_sample[reference > 0]
+    p <- plotly::add_markers(p, x = sqrt(rm_$ref_median), y = rm_$sample, name = "reference median",
+                             marker = list(color = PUB_INK, size = 7, symbol = "diamond"), hoverinfo = "x")
+    pub_fig(pub_layout(p, xlab = "per-cell CNV score (square root)", height = max(260, 24 * length(ord) + 130),
+                       yaxis = list(categoryorder = "array", categoryarray = ord, title = list(text = ""), tickfont = list(size = 10)),
+                       legend = list(orientation = "h", x = 0, y = 1.08), margin = list(l = 200)),
+            "Copy-number score of observed cells in each sample",
+            "Boxes: observed cells of the sample (middle half and whiskers); diamonds: the sample's own reference cells. A sample whose box sits far right of its diamond contains cells with copy-number changes.")
+  }
+}
 ```
 
 ```{r cnv-sample-table}
@@ -1286,104 +1275,38 @@ if (!is.null(cnv_sample) && nrow(cnv_sample)) tryCatch({
 }, error = function(e) message("sample summary table skipped: ", conditionMessage(e)))
 ```
 
-### Chromosome-arm gains and losses
 
-```{r, fig.width = 11, fig.height = .h_smp}
-#| label: fig-cnv-arm-heatmap
-#| fig-cap: "Chromosome-arm copy-number events per sample: fraction of observation cells with a gain minus fraction with a loss (red = predominantly gained, blue = predominantly lost). Samples with fewer than 20 observation cells are omitted; rows clustered by their arm profile."
-.p <- tryCatch({
-  if (is.null(cnv_arm) || !nrow(cnv_arm)) stop("no arm-level calls")
-  d <- cnv_arm[n_obs >= .cnv_min_obs]
-  if (!nrow(d)) stop("no sample has enough observation cells")
-  d[, net := frac_gain - frac_loss]
-  w <- dcast(d, sample ~ arm, value.var = "net", fill = 0)
-  m <- as.matrix(w[, -1, with = FALSE]); rownames(m) <- w$sample
-  ord <- if (nrow(m) >= 3) rownames(m)[stats::hclust(stats::dist(m), "average")$order] else rownames(m)
-  d[, sample := factor(sample, levels = ord)]
-  d[, chrom := factor(sub("[pq]$", "", as.character(arm)), levels = as.character(1:22))]
-  ns <- length(ord)
-  ggplot(d, aes(x = sub("^[0-9]+", "", as.character(arm)), y = sample, fill = net,
-                text = sprintf("%s, %s\ngain %.0f%%, loss %.0f%% of %s cells",
-                               sample, arm, 100 * frac_gain, 100 * frac_loss, n_obs))) +
-    geom_tile() +
-    facet_grid(. ~ chrom, scales = "free_x", space = "free_x", switch = "x") +
-    scale_fill_scratch_div(midpoint = 0, limits = c(-1, 1), labels = scales::percent,
-                           name = "gain - loss\n(fraction of\nobs. cells)") +
-    labs(title = "Arm-level gains and losses per sample",
-         subtitle = sprintf("%d samples with at least %d observation cells; columns are arms (p, q) grouped by chromosome",
-                            ns, .cnv_min_obs),
-         x = "chromosome", y = NULL) +
-    theme_scratch(grid = "none") +
-    theme(panel.spacing.x = grid::unit(1, "pt"),
-          strip.placement = "outside", strip.text.x = element_text(size = 7),
-          axis.text.x = element_text(size = 5),
-          axis.text.y = element_text(size = if (ns > 60) 5 else if (ns > 30) 6.5 else 8))
-}, error = function(e) { message("fig-cnv-arm-heatmap skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p)) .p
+```{r hallmark-head, results = 'asis'}
+if (.is_gbm) cat("\n\n# Glioblastoma hallmarks {#sec-hallmark}\n\n")
 ```
 
-```{r, fig.width = 11, fig.height = 4.8}
-#| label: fig-cnv-arm-frequency
-#| fig-cap: "Cohort frequency of arm-level events: percentage of samples in which at least 30% of observation cells carry a gain (above zero) or a loss (below zero) of each arm. Chromosomes 7 and 10, the IDH-wildtype glioblastoma hallmarks, are drawn in full colour."
-.p <- tryCatch({
-  if (is.null(cnv_arm) || !nrow(cnv_arm)) stop("no arm-level calls")
-  d <- cnv_arm[n_obs >= .cnv_min_obs]
-  ns <- uniqueN(d$sample)
-  if (!ns) stop("no sample has enough observation cells")
-  f <- d[, .(gain = 100 * mean(frac_gain >= .cnv_event_frac),
-             loss = 100 * mean(frac_loss >= .cnv_event_frac)), by = arm]
-  fl <- rbind(f[, .(arm, direction = "gain", value = gain)],
-              f[, .(arm, direction = "loss", value = -loss)])
-  fl[, hallmark := sub("[pq]$", "", as.character(arm)) %in% c("7", "10")]
-  ggplot(fl, aes(x = arm, y = value, fill = direction, alpha = hallmark,
-                 text = sprintf("%s %s: %.0f%% of %d samples", arm, direction, abs(value), ns))) +
-    geom_col(width = 0.75) +
-    geom_hline(yintercept = 0, colour = "grey40", linewidth = 0.3) +
-    scale_fill_manual(values = c(gain = "#b32020", loss = "#2166ac"), name = NULL) +
-    scale_alpha_manual(values = c(`TRUE` = 1, `FALSE` = 0.45), guide = "none") +
-    scale_y_continuous(labels = function(x) paste0(abs(x), "%")) +
-    labs(title = "How often each arm is gained or lost across the cohort",
-         subtitle = sprintf("%d samples; event = at least %d%% of a sample's observation cells",
-                            ns, round(100 * .cnv_event_frac)),
-         x = "chromosome arm", y = "samples with event") +
-    theme_scratch() +
-    theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 7))
-}, error = function(e) { message("fig-cnv-arm-frequency skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p)) .p
-```
-
-```{r, fig.width = 6.5, fig.height = 5.5}
-#| label: fig-cnv-hallmark
-#| fig-cap: "GBM hallmark events per sample: percentage of observation cells with whole-chromosome 7 gain (x) and chromosome 10 loss (y). Point size = observation cells; dashed lines = 30% sample-call threshold."
-.p <- tryCatch({
-  if (is.null(cnv_sample) || !nrow(cnv_sample)) stop("no sample summary")
+```{r hallmark-fig}
+if (.is_gbm && !is.null(cnv_sample) && nrow(cnv_sample)) {
   d <- cnv_sample[observation >= .cnv_min_obs & is.finite(pct_gain7) & is.finite(pct_loss10)]
-  if (!nrow(d)) stop("no sample has enough observation cells")
-  p <- ggplot(d, aes(x = pct_gain7, y = pct_loss10, size = observation, colour = hallmark,
-                     text = sprintf("%s\n+7: %.0f%%  -10: %.0f%%\n%s observation cells",
-                                    sample, pct_gain7, pct_loss10, format(observation, big.mark = ",")))) +
-    geom_vline(xintercept = 100 * .cnv_event_frac, linetype = "dashed", colour = "grey55") +
-    geom_hline(yintercept = 100 * .cnv_event_frac, linetype = "dashed", colour = "grey55") +
-    geom_point(alpha = 0.75) +
-    scale_colour_manual(values = c("+7 and -10" = "#b32020", "+7 only" = "#e08a3c",
-                                   "-10 only" = "#4a7fb5", "neither" = "grey55"), name = NULL) +
-    scale_size_area(max_size = 7, labels = scales::comma, name = "obs. cells") +
-    coord_cartesian(xlim = c(0, 100), ylim = c(0, 100)) +
-    labs(title = "Chromosome 7 gain and chromosome 10 loss",
-         subtitle = sprintf("%d samples with at least %d observation cells", nrow(d), .cnv_min_obs),
-         x = "% observation cells with chr7 gain", y = "% observation cells with chr10 loss") +
-    theme_scratch(grid = "xy")
-  # Sample names only when they stay legible.
-  if (nrow(d) <= 30 && requireNamespace("ggrepel", quietly = TRUE))
-    p <- p + ggrepel::geom_text_repel(aes(label = sample), size = 2.6, colour = "grey20",
-                                      show.legend = FALSE, max.overlaps = 30)
-  p
-}, error = function(e) { message("fig-cnv-hallmark skipped: ", conditionMessage(e)); NULL })
-if (!is.null(.p)) .p
+  if (nrow(d)) {
+    hc <- c("+7 and -10" = "#c4412c", "+7 only" = "#eda100", "-10 only" = "#2a78d6", "neither" = "#9a9a9a")
+    p <- plotly::plot_ly()
+    for (h in names(hc)) {
+      dd <- d[hallmark == h]; if (!nrow(dd)) next
+      p <- plotly::add_markers(p, x = dd$pct_gain7, y = dd$pct_loss10, name = h,
+                               marker = list(color = hc[[h]], size = pmax(8, pmin(30, sqrt(dd$observation) / 2)), opacity = 0.8,
+                                             line = list(color = "white", width = 1)),
+                               text = sprintf("<b>%s</b><br>+7 in %.0f%%, -10 in %.0f%% of %s observed cells", dd$sample, dd$pct_gain7, dd$pct_loss10, pub_fmt(dd$observation)),
+                               hoverinfo = "text")
+    }
+    t <- 100 * .cnv_event_frac
+    p <- plotly::layout(p, shapes = list(list(type = "line", x0 = t, x1 = t, y0 = 0, y1 = 100, line = list(dash = "dash", color = "#9a9a9a")),
+                                         list(type = "line", y0 = t, y1 = t, x0 = 0, x1 = 100, line = list(dash = "dash", color = "#9a9a9a"))))
+    pub_fig(pub_layout(p, xlab = "% of observed cells with chromosome 7 gain", ylab = "% with chromosome 10 loss", height = 470,
+                       xaxis = list(range = c(-2, 102)), yaxis = list(range = c(-2, 102)), legend = list(orientation = "h", x = 0, y = -0.18)),
+            "Glioblastoma hallmark: chromosome 7 gain with chromosome 10 loss",
+            sprintf("One point per sample, sized by observed cells. Dashed lines: the %d%% threshold for calling the event in a sample. +7/-10 marks IDH-wildtype glioblastoma.", round(t)))
+  }
+}
 ```
 
 ```{r cnv-hallmark-finding, results = 'asis'}
-if (!is.null(cnv_sample) && nrow(cnv_sample)) tryCatch({
+if (.is_gbm && !is.null(cnv_sample) && nrow(cnv_sample)) tryCatch({
   ev <- cnv_sample[observation >= .cnv_min_obs]
   n_ev <- nrow(ev)
   n7  <- sum(ev$pct_gain7  >= 100 * .cnv_event_frac, na.rm = TRUE)
@@ -1413,38 +1336,20 @@ if (!is.null(cnv_sample) && nrow(cnv_sample)) tryCatch({
 }, error = function(e) message("hallmark finding skipped: ", conditionMessage(e)))
 ```
 
-```{r cnv-arm-tables}
-if (!is.null(cnv_arm) && nrow(cnv_arm)) tryCatch({
-  scratch_table(cnv_arm[, .(sample, arm = as.character(arm), `observation cells` = n_obs,
-                            `% gain` = round(100 * frac_gain, 1), `% loss` = round(100 * frac_loss, 1))],
-                caption = "inferCNV per-sample chromosome-arm gain and loss frequency")
-}, error = function(e) message("arm table skipped: ", conditionMessage(e)))
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list(sprintf("cnv/data/%s_infercnv_meta_object.RDS", project_name), "Cells with inferCNV's per-chromosome calls and the genome-wide score; merged across individuals for stratification."),
+  list("cnv/data/infercnv*/", "inferCNV's own output folder: heatmaps, HMM regions, per-cell tables (<code>*_infercnv_cell_cnv_scores.csv.gz</code>)."),
+  list(sprintf("cnv/data/%s_infercnv_hmm_regions.csv", project_name), "Every HMM copy-number segment."))
 ```
 
-```{r cnv-arm-threshold-table}
-if (!is.null(cnv_arm_thr) && nrow(cnv_arm_thr)) tryCatch({
-  scratch_table(cnv_arm_thr[, .(arm, genes, `gain threshold` = gain_threshold,
-                                `loss threshold` = loss_threshold,
-                                `% ref gain` = ref_pct_gain, `% ref loss` = ref_pct_loss,
-                                `% obs gain` = obs_pct_gain, `% obs loss` = obs_pct_loss)],
-                caption = "inferCNV arm-level call thresholds and background rates")
-}, error = function(e) message("threshold table skipped: ", conditionMessage(e)))
-```
+<details><summary>Session info</summary>
 
-------------------------------------------------------------------------
-
-## Parameters log
-
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-params
-
-```
-
-## Session info
-
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
-
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>
