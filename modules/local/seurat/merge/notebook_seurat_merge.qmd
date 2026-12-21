@@ -1,28 +1,26 @@
 ---
-title: "Module - Merging and Normalizing"
-description: | 
-  Description
+title: "Merging the libraries"
+subtitle: "SCRATCH · QC stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
-    fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   project_name: 'Test'
-  input_qc_approved: '/Users/affaustino/Projects/SCRATCH-QC/work/d6/2dde3a01223a736a5c2ff7ddb087ab/SRX5128504_seurat_object.RDS;/Users/affaustino/Projects/SCRATCH-QC/work/d6/2dde3a01223a736a5c2ff7ddb087ab/SRX5128478_seurat_object.RDS'
-  input_exp_table: '/Users/affaustino/Projects/SCRATCH-QC/work/d6/2dde3a01223a736a5c2ff7ddb087ab/samplesheet.valid.csv'
+  input_qc_approved: 'a_seurat_object.RDS;b_seurat_object.RDS'
+  input_exp_table: 'samplesheet.csv'
   n_threads: 8
   n_memory: 4
   work_directory: !expr here::here()
@@ -30,13 +28,9 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -45,70 +39,27 @@ local({
 })
 ```
 
-------------------------------------------------------------------------
-
-# Project Name: `r params$project_name`
-
-```{r setup, include = FALSE, message = FALSE, warning = FALSE, echo = TRUE}
-#| include: false
-
-# Project parameters 
+```{r setup, include = FALSE}
 project_name <- params$project_name
-
-# Inputs and thresholds
 input_qc_approved <- strsplit(params$input_qc_approved, split = ';')[[1]]
 input_exp_table <- params$input_exp_table
-
-# Optional parameters
-
-# Dataflow/Computational parameters
 n_threads <- params$n_threads
 n_memory <- params$n_memory
-
-# Output parameters
 work_directory <- params$work_directory
 auto_save <- params$auto_save
-
-# Rmarkdown options
-knitr::opts_knit$set(
-  root.dir = work_directory
-  )
-
-
+knitr::opts_knit$set(root.dir = work_directory)
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(ggplot2); library(Seurat); library(BPCells); library(data.table)
+})
+if (!dir.exists(work_directory)) dir.create(work_directory, recursive = TRUE)
+for (d in c('data', 'figures')) dir.create(file.path(work_directory, d), showWarnings = FALSE)
 ```
 
-## Loading library
-
-```{r library}
-#| output: false
-
-library(readr)
-library(dplyr)
-library(ggplot2)
-library(Seurat)
-library(BPCells)
-
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-## Folder structure
-
-```{r project_directory}
-#| output: false
-
-if(!dir.exists(work_directory)) {
-  dir.create(work_directory, recursive = T)
-}
-
-for(sub_directory in c('data', 'figures')) {
-  dir.create(paste0(work_directory, '/', sub_directory))
-}
-
-```
-
-## Loading metadata
-
-```{r}
-#| warning: false
+```{r load-metadata, results = "hide"}
 
 metadata <- readr::read_csv(file = input_exp_table)
 
@@ -130,9 +81,7 @@ if (!"sample" %in% colnames(metadata))
 
 ```
 
-## Merging Seurat objects
-
-```{r merge, message = FALSE, warning = FALSE, echo = TRUE}
+```{r merge, results = "hide"}
 
 # Adjusting names
 sample_label <- sub(
@@ -181,6 +130,10 @@ for (label in names(sample_label)) {
 # column-bind the on-disk matrices into a single 64-bit-backed counts matrix.
 gene_sets    <- lapply(counts_list, rownames)
 common_genes <- Reduce(intersect, gene_sets)
+gene_alignment <- data.frame(library = names(gene_sets),
+                             genes_in_library = vapply(gene_sets, length, integer(1)),
+                             genes_kept = length(common_genes))
+gene_alignment$genes_dropped <- gene_alignment$genes_in_library - gene_alignment$genes_kept
 
 if (!all(vapply(gene_sets, function(g) identical(g, common_genes), logical(1)))) {
   message(sprintf('Aligning samples to %d shared genes', length(common_genes)))
@@ -239,295 +192,273 @@ if (length(adt_list)) {
 
 ```
 
-## Unifying sample layers
+```{r join-metadata}
+# Single-layer object (counts were column-bound on disk); the guard keeps a
+# multi-layer object working.
+if (length(SeuratObject::Layers(seurat_object, assay = 'RNA')) > 1) seurat_object <- JoinLayers(seurat_object)
 
-```{r seurat_rejoin}
-#| code-fold: true
+# Sample metadata joined by library name (orig.ident == metadata$sample). An
+# INNER join: cells of a library with no metadata row get no metadata columns
+# at all, so record which libraries matched before it can go unnoticed.
+md_cells <- seurat_object@meta.data
+md_cells$barcode <- rownames(md_cells)
+lib_names   <- unique(as.character(md_cells$orig.ident))
+meta_names  <- unique(as.character(metadata$sample))
+lib_matched <- lib_names %in% meta_names
+names(lib_matched) <- lib_names
+dup_meta <- unique(as.character(metadata$sample[duplicated(metadata$sample)]))
 
-# The counts were column-bound into a single BPCells-backed layer above, so
-# there is normally only one layer here and nothing to join. The guard remains
-# so the notebook still behaves correctly if a multi-layer object is ever passed.
-if (length(SeuratObject::Layers(seurat_object, assay = 'RNA')) > 1) {
-
-  seurat_object <- JoinLayers(seurat_object)
-
-}
-
-```
-
-## Adding metadata columns
-
-```{r adding_metadata}
-
-# Keeping cell idents
-priviosional <- seurat_object@meta.data
-priviosional$barcode <- row.names(priviosional)
-
-priviosional <- merge(
-  priviosional,
-  metadata,
-  by.x = "orig.ident",
-  by.y = "sample"
-)
-
+priviosional <- merge(md_cells, metadata, by.x = "orig.ident", by.y = "sample")
 rownames(priviosional) <- priviosional$barcode
 priviosional$barcode <- NULL
-
-# Adding metadata
-
-seurat_object <- AddMetaData(
-  object = seurat_object,
-  metadata = priviosional
-)
-
+# Add ONLY the metadata table's own columns. Passing the whole joined frame
+# re-wrote every existing column too, and AddMetaData fills a cell that is not
+# in the frame with NA -- so cells of a library missing from the table lost
+# their orig.ident (the library name) along with everything else.
+meta_added <- setdiff(colnames(metadata), c("sample", colnames(md_cells)))
+if (length(meta_added))
+  seurat_object <- AddMetaData(object = seurat_object, metadata = priviosional[, meta_added, drop = FALSE])
 ```
 
-```{r}
-#| code-fold: true
-#| column: screen-inset-shaded
+```{r summaries}
+md <- as.data.table(seurat_object@meta.data, keep.rownames = "cell_id")
+md[, library := as.character(orig.ident)]
+pcol <- intersect(c("patient_id", "subject_id", "patient", "individual", "donor"), names(md))[1]
+has_patient <- !is.na(pcol) && any(!is.na(md[[pcol]]) & nzchar(as.character(md[[pcol]])))
+md[, individual := if (has_patient) as.character(get(pcol)) else "all"]
+md[is.na(individual) | !nzchar(individual), individual := "(no metadata)"]
+mito <- intersect(c("percent_mito", "percent.mt", "percent.mito"), names(md))[1]
 
-DT::datatable(seurat_object@meta.data, 
-    class = 'cell-border stripe',
-    rownames = FALSE,
-    filter = 'top',
-    width = '100%', 
-    options = list(scrollX = TRUE))
+lib <- md[, .(cells = .N, median_umi = round(as.numeric(median(nCount_RNA))), median_genes = round(as.numeric(median(nFeature_RNA))),
+              median_mito = if (!is.na(mito)) round(as.numeric(median(get(mito), na.rm = TRUE)), 1) else NA_real_,
+              individual = individual[1]), by = library]
+lib[, metadata := ifelse(lib_matched[library], "joined", "MISSING")]
+setorder(lib, individual, -cells)
+ind <- lib[, .(libraries = .N, cells = sum(cells)), by = individual][order(-cells)]
+# Real individuals only: "(no metadata)" is a gap in the sample table, not a person.
+ind_real <- ind[individual != "(no metadata)"]
 
+# Exact non-zero count of the merged matrix: every cell's nFeature_RNA is its
+# number of non-zero genes, so their sum is the matrix's non-zeros. Free here,
+# and it decides whether later stages can hold the counts in memory.
+nnz <- sum(as.numeric(seurat_object$nFeature_RNA))
+nnz_limit <- 2^31 - 1
+n_cells <- ncol(seurat_object); n_genes <- nrow(seurat_object)
+n_unmatched <- sum(!lib_matched)
+cells_unmatched <- sum(lib[metadata == "MISSING"]$cells)
+genes_lost <- if (exists("gene_alignment")) max(gene_alignment$genes_dropped) else 0
 ```
 
-## Object summary {#object-summary}
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b></p>\n\n", htmltools::htmlEscape(project_name)))
+problems <- c(if (n_unmatched) sprintf("%d %s (%s cells) %s <b>no row in the metadata table</b>, so %s no patient, timepoint or batch", n_unmatched, if (n_unmatched == 1) "library" else "libraries", pub_fmt(cells_unmatched), if (n_unmatched == 1) "has" else "have", if (n_unmatched == 1) "it carries" else "they carry"),
+              if (length(dup_meta)) sprintf("the metadata table lists <b>%s</b> more than once", paste(dup_meta, collapse = ", ")),
+              if (genes_lost > 0) sprintf("libraries were aligned to %s shared genes (up to %s dropped from one library)", pub_fmt(length(common_genes)), pub_fmt(genes_lost)))
+pub_verdict(if (n_unmatched || length(dup_meta)) "critical" else if (length(problems)) "warning" else "good",
+            if (n_unmatched || length(dup_meta)) "CHECK METADATA" else "MERGED",
+            paste0(sprintf("<b>%s cells</b> from <b>%d libraries</b>%s merged into one object with %s genes.",
+                           pub_fmt(n_cells), nrow(lib), if (has_patient) sprintf(" and %d individuals", nrow(ind_real)) else "",
+                           pub_fmt(n_genes)),
+                   if (length(problems)) paste0(" ", paste(problems, collapse = "; "), ".") else " Every library found its metadata row."))
+pub_tiles(list(
+  list(value = pub_fmt(n_cells), label = "cells merged", state = "info"),
+  list(value = nrow(lib), label = "libraries", state = "info"),
+  list(value = if (has_patient) nrow(ind_real) else NA, label = "individuals", state = "info"),
+  list(value = pub_fmt(n_genes), label = "genes in the merged matrix", state = if (genes_lost > 0) "warning" else "info",
+       sub = if (genes_lost > 0) "after aligning to shared genes" else "identical gene set in every library"),
+  list(value = sprintf("%d / %d", sum(lib_matched), length(lib_matched)), label = "libraries with metadata",
+       state = if (n_unmatched) "critical" else "good"),
+  list(value = sprintf("%.2f B", nnz / 1e9), label = "non-zero counts",
+       state = if (nnz > nnz_limit) "warning" else "info",
+       sub = if (nnz > nnz_limit) "over the in-memory limit: counts stay on disk" else "fits in memory")))
+```
 
-```{r object-summary, results = 'asis'}
-# What actually came out of the merge: dimensions, assays, layers, and which
-# metadata columns downstream stages can key on. Without this the report says a
-# merge happened but not what it produced, and a missing layer or a metadata
-# column that silently vanished only surfaces as a crash three stages later.
-suppressPackageStartupMessages({library(data.table)})
-.assay <- tryCatch(Seurat::DefaultAssay(seurat_object), error = function(e) NA_character_)
-.ncell <- ncol(seurat_object); .ngene <- nrow(seurat_object)
-.layers <- tryCatch(SeuratObject::Layers(seurat_object), error = function(e) character(0))
-.reds   <- tryCatch(names(seurat_object@reductions), error = function(e) character(0))
+# What went into the merge {#sec-input}
 
-.summary <- data.table(
-  property = c("cells", "features", "default assay", "assays", "layers", "reductions"),
-  value = c(format(.ncell, big.mark = ","), format(.ngene, big.mark = ","),
-            .assay,
-            paste(tryCatch(names(seurat_object@assays), error = function(e) NA), collapse = ", "),
-            if (length(.layers)) paste(.layers, collapse = ", ") else "none",
-            if (length(.reds)) paste(.reds, collapse = ", ") else "none (added at the cluster stage)"))
-scratch_table(.summary, caption = "Merged object")
+```{r input-text, results = 'asis'}
+pub_step(
+  what = "Read every library that passed QC, prefixed its barcodes with the library name so they stay unique, and column-bound the counts into one on-disk matrix (BPCells) backing a single Seurat object.",
+  how = if (has_patient) "The sunburst nests libraries inside the individual they came from; the area is the number of cells. Click an individual to zoom into its libraries. The bar chart gives the same numbers library by library, grouped by individual." else
+    "The bars give the cells each library contributes.")
+```
 
-# Metadata columns are the contract with every downstream stage: they are what
-# --sample_col / --condition_col / --celltype_col resolve against.
+```{r input-figs}
+cols_ind <- setNames(pub_cols(nrow(ind)), ind$individual)
+figs <- list()
+if (has_patient) {
+  sb <- rbind(data.frame(ids = ind$individual, labels = ind$individual, parents = "", values = ind$cells),
+              data.frame(ids = paste(lib$individual, lib$library, sep = "/"), labels = lib$library,
+                         parents = lib$individual, values = lib$cells))
+  sb$hover <- c(sprintf("<b>%s</b><br>%s cells in %d libraries<br>%.1f%% of the cohort", ind$individual, pub_fmt(ind$cells),
+                        ind$libraries, 100 * ind$cells / n_cells),
+                sprintf("<b>%s</b><br>individual %s<br>%s cells (%.1f%% of the individual)", lib$library, lib$individual,
+                        pub_fmt(lib$cells), 100 * lib$cells / ind$cells[match(lib$individual, ind$individual)]))
+  p <- plotly::plot_ly(sb, ids = ~ids, labels = ~labels, parents = ~parents, values = ~values, type = "sunburst",
+                       branchvalues = "total", hovertext = ~hover, hoverinfo = "text", insidetextorientation = "radial",
+                       marker = list(colors = c(cols_ind[ind$individual], unname(cols_ind[lib$individual])),
+                                     line = list(color = "white", width = 1)))
+  figs$sun <- pub_fig(pub_layout(p, height = 560, legend = FALSE, margin = list(l = 10, r = 10, t = 10, b = 10)),
+                      "The cohort: individuals and their libraries",
+                      sprintf("Inner ring: %d individuals, sized by cells%s. Outer ring: each individual's libraries. The largest individual holds %.1f%% of all cells and the smallest %.1f%%.",
+                              nrow(ind_real), if (nrow(ind_real) < nrow(ind)) sprintf(", plus %s cells from libraries with no metadata row", pub_fmt(ind[individual == "(no metadata)"]$cells)) else "",
+                              100 * max(ind_real$cells) / n_cells, 100 * min(ind_real$cells) / n_cells))
+}
+lb <- copy(lib)[, label := factor(library, levels = library)]
+p <- plotly::plot_ly()
+for (g in unique(lb$individual)) {
+  d <- lb[individual == g]
+  p <- plotly::add_trace(p, data = d, y = ~label, x = ~cells, type = "bar", orientation = "h", name = g,
+                         marker = list(color = cols_ind[[g]]),
+                         hovertext = sprintf("<b>%s</b><br>%s<br>%s cells<br>median %s UMIs, %s genes%s", d$library, g,
+                                             pub_fmt(d$cells), pub_fmt(d$median_umi), pub_fmt(d$median_genes),
+                                             ifelse(is.na(d$median_mito), "", sprintf(", %.1f%% mito", d$median_mito))),
+                         hoverinfo = "text")
+}
+figs$bar <- pub_fig(pub_layout(p, xlab = "cells", height = max(320, 15 * nrow(lb) + 150), legend = has_patient && nrow(ind) <= 25,
+                               yaxis = list(autorange = "reversed", tickfont = list(size = 9), title = list(text = "")),
+                               margin = list(l = 260, r = 30, t = 20, b = 60)),
+                    "Cells contributed by each library",
+                    sprintf("%d libraries; from %s to %s cells each (median %s). Colour is the individual.",
+                            nrow(lib), pub_fmt(min(lib$cells)), pub_fmt(max(lib$cells)), pub_fmt(median(lib$cells))))
+htmltools::tagList(figs)
+```
+
+```{r balance, results = 'asis'}
+imb <- max(lib$cells) / max(1, min(lib$cells))
+if (has_patient && nrow(ind_real) > 1) {
+  top <- ind_real[1]
+  pub_note(sprintf(paste("The largest individual, <b>%s</b>, contributes <b>%.1f%%</b> of all cells (an equal share would be %.1f%%); libraries range %.0f-fold in size.",
+                         "Unequal contributions matter for anything computed on pooled cells: clusters, marker genes and integration are pulled toward the largest individuals,",
+                         "so compare groups with per-individual (pseudobulk) statistics."),
+                   top$individual, 100 * top$cells / n_cells, 100 / nrow(ind_real), imb),
+           type = if (top$cells / n_cells > 2.5 / nrow(ind_real)) "caution" else "note", title = "Cohort balance")
+}
+```
+
+# Sample metadata {#sec-metadata}
+
+```{r meta-text, results = 'asis'}
+pub_step(
+  what = sprintf("Joined the sample table (%s) to the cells by library name, adding %s.", basename(input_exp_table),
+                 if (length(meta_added)) paste(sprintf("<code>%s</code>", meta_added), collapse = ", ") else "no columns"),
+  how = "Every library must find exactly one row in the table; a library that does not is still in the object but has blank patient, timepoint and batch, and any stage keyed on those columns silently leaves it out. The table below lists each library's match.")
+```
+
+```{r meta-table}
+if (n_unmatched)
+  htmltools::HTML(sprintf("<div class='callout callout-style-default callout-caution'><div class='callout-body'><b>No metadata row for:</b> %s. The <code>sample</code> column of the metadata table must equal the library (Cell Ranger output folder) name exactly.</div></div>",
+                          paste(names(lib_matched)[!lib_matched], collapse = ", ")))
+mt <- lib[, .(library, individual, metadata, cells, `median UMIs` = median_umi, `median genes` = median_genes, `median mito %` = round(median_mito, 1))]
+if (!has_patient) mt[, individual := NULL]
+pub_table(mt, "Every library in the merged object", "Medians are over the library's cells after QC.", page = 15)
+```
+
+```{r meta-columns}
 .md <- seurat_object@meta.data
-.mdt <- data.table(
-  column = names(.md),
-  type = vapply(.md, function(z) class(z)[1], ""),
-  distinct = vapply(.md, function(z) length(unique(z)), integer(1)),
-  missing = vapply(.md, function(z) sum(is.na(z)), integer(1)))
-.mdt[, example := vapply(names(.md), function(n) {
+mdt <- data.table(column = names(.md), type = vapply(.md, function(z) class(z)[1], ""),
+                  distinct = vapply(.md, function(z) length(unique(z)), integer(1)),
+                  `missing %` = round(100 * vapply(.md, function(z) mean(is.na(z) | (if (is.character(z)) !nzchar(z) else FALSE)), numeric(1)), 1))
+mdt[, example := vapply(names(.md), function(n) {
   v <- .md[[n]][!is.na(.md[[n]])]
   if (!length(v)) return("")
-  if (is.numeric(v)) sprintf("%.3g - %.3g", min(v), max(v))
-  else paste(head(unique(as.character(v)), 3), collapse = ", ")
+  if (is.numeric(v)) sprintf("%.3g – %.3g", min(v), max(v)) else paste(head(unique(as.character(v)), 3), collapse = ", ")
 }, "")]
-scratch_table(.mdt, caption = "Metadata columns available to downstream stages")
-
-.empty <- .mdt[missing == nrow(.md)]$column
-if (length(.empty)) scratch_finding(
-  sprintf(paste("Metadata column(s) **%s** are entirely missing values. Any downstream",
-                "stage keyed on them will silently produce empty groups rather than fail."),
-          paste(.empty, collapse = ", ")),
-  type = "caution", title = "Empty metadata columns")
+pub_table(mdt, "Per-cell metadata columns every later stage can use",
+          "Columns with missing values are filled only for some libraries; a column 100% missing carries nothing.", page = 12)
 ```
 
-```{r design-compute, include = FALSE}
-# Nothing in this pipeline ever shows the experimental DESIGN, yet every
-# condition-level result downstream depends on it: propeller, scCODA and the
-# DE tests all need replicates within each group, and an unreplicated or
-# unbalanced design invalidates them before a single test is run. This is the
-# one report where that can be checked, because it is where samples first meet.
-.dm <- as.data.table(seurat_object@meta.data)
-.scol <- intersect(c("orig.ident","sample_id","sample","Samples"), names(.dm))[1]
-# Candidate design factors: low-cardinality categoricals that are not the
-# sample column itself and not per-cell measurements.
-.design_cols <- character(0)
-if (!is.na(.scol)) {
-  for (nm in setdiff(names(.dm), .scol)) {
-    v <- .dm[[nm]]
-    if (is.numeric(v)) next
-    k <- length(unique(v[!is.na(v)]))
-    if (k >= 2 && k <= 12) .design_cols <- c(.design_cols, nm)
-  }
-  # Keep only columns constant WITHIN a sample -- those describe the sample,
-  # not the cell (cluster or phase labels vary cell to cell and are not design).
-  .design_cols <- Filter(function(nm)
-    all(.dm[, .(k = length(unique(get(nm)))), by = .scol]$k == 1), .design_cols)
-}
+# Experimental design {#sec-design}
+
+```{r design-text, results = 'asis'}
+pub_step(
+  what = "Looked for sample-level factors: metadata columns with 2 to 12 values that are constant within a library (timepoint, batch, condition, origin...).",
+  how = "For each factor the grid counts libraries per individual and level. Comparisons between levels need biological replicates: at least two individuals (not just two libraries from one individual) in every level. Empty cells mean that individual was not sampled at that level.")
 ```
 
-```{r design-finding, results = 'asis'}
-if (is.na(.scol) || !length(.design_cols)) {
-  scratch_finding(
-    paste("No sample-level design factors were found in the metadata, so this cohort",
-          "cannot support condition-level comparison. Differential abundance and",
-          "differential expression need a grouping column that is constant within a",
-          "sample -- supply one via `--input_exp_table`."),
-    type = "caution", title = "Experimental design")
+```{r design}
+dm <- as.data.table(seurat_object@meta.data)
+dm[, library := as.character(orig.ident)]
+cand <- setdiff(names(dm), c("library", "orig.ident", "raw_cell_id", "sample_id", "nCount_RNA", "nFeature_RNA"))
+design_cols <- Filter(function(nm) {
+  v <- dm[[nm]]; if (is.numeric(v)) return(FALSE)
+  k <- uniqueN(v[!is.na(v)]); if (k < 2 || k > 12) return(FALSE)
+  all(dm[, .(k = uniqueN(get(nm))), by = library]$k == 1)
+}, cand)
+if (has_patient) design_cols <- setdiff(design_cols, pcol)
+out <- list()
+if (!length(design_cols)) {
+  out$none <- htmltools::HTML("<div class='callout callout-style-default callout-caution'><div class='callout-body'><b>No sample-level design factors</b> (timepoint, condition, batch...) were found, so this cohort cannot support comparisons between conditions. Add such a column to <code>--input_exp_table</code>.</div></div>")
 } else {
-  .lvl <- unique(.dm[, c(.scol, .design_cols), with = FALSE])
-  for (f in .design_cols) {
-    .n <- .lvl[, .N, by = f]
-    .minrep <- min(.n$N)
-    msg <- sprintf("**%s**: %s (%s).", f,
-                   paste(sprintf("%s = %d sample%s", .n[[f]], .n$N,
-                                 ifelse(.n$N == 1, "", "s")), collapse = "; "),
-                   sprintf("%d group%s", nrow(.n), ifelse(nrow(.n) == 1, "", "s")))
-    if (nrow(.n) < 2) msg <- paste(msg,
-      "Only one level is present, so this factor cannot be tested.")
-    else if (.minrep < 2) msg <- paste(msg,
-      "**At least one group has a single sample.** With no biological replicate in a",
-      "group, differential abundance and differential expression cannot separate the",
-      "condition effect from that one sample's idiosyncrasies -- any p-value from",
-      "such a design is not interpretable.")
-    else if (.minrep < 3) msg <- paste(msg,
-      "Groups have as few as 2 samples; this is testable but underpowered, and",
-      "pseudobulk methods will be sensitive to a single outlying sample.")
-    scratch_finding(msg, type = if (nrow(.n) < 2 || .minrep < 2) "caution" else "note",
-                    title = paste("Design:", f))
+  lv <- unique(dm[, c("library", if (has_patient) pcol, design_cols), with = FALSE])
+  if (has_patient) setnames(lv, pcol, "individual") else lv[, individual := "all"]
+  # A library with no metadata row has NA here; show it as its own row/column
+  # rather than dropping it from the design.
+  lv[, individual := as.character(individual)][is.na(individual) | !nzchar(individual), individual := "(no metadata)"]
+  for (f in design_cols) {
+    tabf <- lv[, .N, by = c("individual", f)]
+    tabf[[f]] <- ifelse(is.na(tabf[[f]]) | !nzchar(as.character(tabf[[f]])), "(missing)", as.character(tabf[[f]]))
+    tabf <- tabf[, .(N = sum(N)), by = c("individual", f)]
+    levs <- sort(unique(as.character(tabf[[f]])))
+    inds <- sort(unique(tabf$individual))
+    M <- matrix(0, length(inds), length(levs), dimnames = list(inds, levs))
+    M[cbind(match(tabf$individual, inds), match(as.character(tabf[[f]]), levs))] <- tabf$N
+    reps <- colSums(M[rownames(M) != "(no metadata)", , drop = FALSE] > 0)
+    word <- if (min(reps) >= 3) "each level has at least 3 individuals" else if (min(reps) >= 2)
+      "each level has at least 2 individuals: testable but underpowered" else
+      sprintf("<b>level(s) %s have a single individual</b>, so a difference there cannot be separated from that individual", paste(levs[reps < 2], collapse = ", "))
+    w <- pub_heatmap(M, M, colourbar = "libraries", height = max(260, 22 * nrow(M) + 150),
+                     text_fmt = function(v) sprintf("%s libraries", pub_fmt(v)))
+    w <- plotly::add_annotations(w, x = rep(colnames(M), each = nrow(M)), y = rep(rownames(M), ncol(M)),
+                                 text = ifelse(as.vector(M) > 0, as.vector(M), ""), showarrow = FALSE,
+                                 font = list(size = 11, color = ifelse(as.vector(M) > max(M) / 2, "white", PUB_INK)))
+    out[[f]] <- pub_fig(w, sprintf("Design: libraries per individual and %s", f),
+                        sprintf("Individuals per level: %s. %s.", paste(sprintf("%s = %d", levs, reps), collapse = ", "),
+                                paste0(toupper(substr(word, 1, 1)), substr(word, 2, nchar(word)))))
   }
-  scratch_table(.lvl, caption = "Sample-level design")
 }
+htmltools::tagList(out)
 ```
 
-```{r design-figure, message = FALSE, warning = FALSE}
-#| fig-width: 9
-#| fig-height: 4
-if (!is.na(.scol) && length(.design_cols)) {
-  .f <- .design_cols[1]
-  .dd <- .dm[, .(cells = .N), by = c(.scol, .f)]
-  setnames(.dd, c("sample", "grp", "cells"))
-  .dd[, tip := sprintf("%s\n%s: %s\n%s cells", sample, .f, grp,
-                       format(cells, big.mark = ","))]
-  ggplot(.dd, aes(reorder(sample, cells), cells, fill = grp, text = tip)) +
-    geom_col(width = .7) +
-    scale_y_continuous(labels = scales::comma, expand = expansion(mult = c(0, .12))) +
-    coord_flip() +
-    labs(title = sprintf("Cohort design: samples by %s", .f),
-         subtitle = "each bar is one biological sample; groups need >=2 samples to be testable",
-         x = NULL, y = "cells", fill = .f) +
-    theme_scratch()
-}
+```{r genes-storage, results = 'asis'}
+cat("\n\n# Genes and storage {#sec-storage}\n\n")
+pub_step(
+  what = sprintf("Aligned every library to the genes they share and wrote the merged counts to one on-disk folder (<code>bpcells_counts/</code>). The merged matrix holds <b>%s non-zero counts</b>.", pub_fmt(nnz)),
+  how = sprintf("An ordinary in-memory sparse matrix holds at most %s non-zeros. %s",
+                pub_fmt(nnz_limit),
+                if (nnz > nnz_limit) "This cohort is over that limit, so normalisation and clustering keep the counts on disk and every later object needs the <code>bpcells_counts</code> folder beside it (the pipeline stages it automatically; outside the pipeline open objects with <code>scratch_read_object()</code>)." else
+                  sprintf("This cohort uses %.0f%% of it, so later stages hold the counts in memory.", 100 * nnz / nnz_limit)))
+if (genes_lost > 0) pub_note(sprintf("The libraries were quantified against different gene sets. Only the <b>%s genes</b> present in all of them are kept; the library that lost most dropped %s genes. This usually means different Cell Ranger references were used, which also changes gene names and should be fixed upstream.",
+                                     pub_fmt(length(common_genes)), pub_fmt(genes_lost)), type = "caution", title = "Gene sets differ")
 ```
 
-## Post-merge cohort QC {#cohort-qc}
-
-```{r cohort-qc-compute, message = FALSE, warning = FALSE, echo = FALSE, results = 'asis'}
-# Added because this notebook previously emitted ONE figure and no findings: it
-# merged samples and said nothing about the result. A merge report should answer
-# "did every sample survive, and is the cohort balanced?" before anything else.
-#
-# results='asis' is REQUIRED -- scratch_finding()/scratch_table() emit raw HTML,
-# and in a normal chunk cat() output is wrapped in a verbatim block, so the
-# callout markup renders as literal text.
-suppressPackageStartupMessages({library(ggplot2); library(data.table)})
-
-.md <- as.data.table(seurat_object@meta.data, keep.rownames = "cell_id")
-.smp <- intersect(c("orig.ident","sample_id","sample","Samples"), names(.md))[1]
-.summ <- NULL
-
-if (is.na(.smp)) {
-  cat("\n_No sample column found; cohort QC skipped._\n\n")
-} else {
-  .md[, .s := as.character(get(.smp))]
-  .pick <- function(p) intersect(p, names(.md))[1]
-  .cnt <- .pick(c("nCount_RNA","nCount")); .ftr <- .pick(c("nFeature_RNA","nFeature"))
-  .mt  <- .pick(c("percent.mt","percent_mito","percent.mito"))
-
-  # as.numeric() is load-bearing: median() on an integer column returns an
-  # integer for odd-n groups and a double for even-n groups, and data.table
-  # requires one type across groups -- otherwise this aborts on sample 2.
-  .summ <- .md[, .(cells = .N), by = .s]
-  if (!is.na(.cnt)) .summ <- merge(.summ, .md[, .(median_umi   = as.numeric(median(get(.cnt), na.rm=TRUE))), by=.s], by=".s")
-  if (!is.na(.ftr)) .summ <- merge(.summ, .md[, .(median_genes = as.numeric(median(get(.ftr), na.rm=TRUE))), by=.s], by=".s")
-  if (!is.na(.mt))  .summ <- merge(.summ, .md[, .(median_pct_mt = round(as.numeric(median(get(.mt), na.rm=TRUE)),2)), by=.s], by=".s")
-  setnames(.summ, ".s", "sample"); setorder(.summ, -cells)
-
-  # ---- computed verdict, not a caption -------------------------------------
-  n_s   <- nrow(.summ); tot <- sum(.summ$cells)
-  imbal <- max(.summ$cells) / max(1, min(.summ$cells))
-  msg <- sprintf("Merged **%s cells** from **%d samples** (%s to %s cells per sample; %.1fx imbalance).",
-                 format(tot, big.mark=","), n_s,
-                 format(min(.summ$cells), big.mark=","), format(max(.summ$cells), big.mark=","), imbal)
-  if (imbal >= 3) msg <- paste(msg,
-    "A greater-than-3x cell-count imbalance biases any unweighted cohort comparison --",
-    "prefer per-sample statistics, and check that clustering is not driven by sample identity.")
-  if (!is.na(.mt) && any(.summ$median_pct_mt > 15)) msg <- paste(msg,
-    sprintf("Sample(s) **%s** have median mitochondrial content above 15%%, indicating stressed or dying cells.",
-            paste(.summ$sample[.summ$median_pct_mt > 15], collapse=", ")))
-  if (!is.na(.ftr)) {
-    .lo <- .summ$sample[.summ$median_genes < 500]
-    if (length(.lo)) msg <- paste(msg,
-      sprintf("Sample(s) **%s** have a median below 500 detected genes, which is low for droplet scRNA-seq.",
-              paste(.lo, collapse=", ")))
-  }
-  scratch_finding(msg, type = if (imbal >= 3) "caution" else "note", title = "Cohort composition")
-  scratch_table(.summ, caption = "Per-sample post-merge summary")
+```{r genes-fig}
+if (genes_lost > 0) {
+  ga <- gene_alignment[order(-gene_alignment$genes_dropped), ]
+  pub_fig(pub_hbar(data.frame(label = ga$library, value = ga$genes_dropped,
+                              hover = sprintf("%s: %s genes, %s dropped", ga$library, pub_fmt(ga$genes_in_library), pub_fmt(ga$genes_dropped))),
+                   xlab = "genes dropped by the alignment", colour = "#eda100"),
+          "Genes each library lost to the shared gene set")
 }
 ```
-
-```{r cohort-qc-figure, message = FALSE, warning = FALSE, echo = FALSE}
-#| fig-width: 9
-#| fig-height: 4
-# NOTE: the ggplot must be this chunk's LAST VALUE, not wrapped in print().
-# ggplot2 4.0 dispatches print() through S7, so an explicit print(p) bypasses
-# knitr's knit_print hook and the figure renders as a static raster instead of
-# an interactive widget. `if` returning the plot keeps auto-printing intact.
-if (!is.null(.summ)) {
-  # `text` drives the plotly tooltip; without it ggplotly builds a hover string
-  # out of the raw aes expressions ("reorder(sample, cells): ...").
-  .summ[, tip := sprintf("%s\n%s cells (%.1f%% of cohort)",
-                         sample, format(cells, big.mark=","), 100*cells/sum(cells))]
-  ggplot(.summ, aes(reorder(sample, cells), cells, fill = cells, text = tip)) +
-    geom_col(width = .7) +
-    geom_text(aes(label = format(cells, big.mark=",")), hjust = -.15, size = 3.2) +
-    scale_fill_gradient(low = "#cde2fb", high = "#0d366b", guide = "none") +
-    scale_y_continuous(expand = expansion(mult = c(0, .18))) +
-    coord_flip() +
-    labs(title = "Cells retained per sample after QC",
-         subtitle = sprintf("%s cells across %d samples",
-                            format(sum(.summ$cells), big.mark=","), nrow(.summ)),
-         x = NULL, y = "cells") +
-    theme_scratch()
-}
-```
-
-## Saving Seurat object
 
 ```{r object_dump}
-
-if(auto_save) {
-  
-  saveRDS(seurat_object, file = paste0('data/', project_name, '_qc_merged_object.RDS'))
-  
-}
-
+if (auto_save) saveRDS(seurat_object, file = paste0('data/', project_name, '_qc_merged_object.RDS'))
 ```
 
-------------------------------------------------------------------------
+# Outputs {#sec-outputs}
 
-## Parameters log
-
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-params
-
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list(sprintf("qc/data/%s_qc_merged_object.RDS", project_name), "The merged object: every QC-passed cell with its sample metadata. Its counts live in the folder below."),
+  list("qc/data/bpcells_counts/", "The merged counts on disk (BPCells). Keep it next to the object; <code>scratch_read_object()</code> finds it."),
+  if (file.exists(file.path("data", paste0(project_name, "_adt_counts_partial.RDS"))))
+    list(sprintf("qc/data/%s_adt_counts_partial.RDS", project_name), "Antibody counts for the libraries that have them (not every library does, so they are kept out of the object)."))
 ```
 
-## Session info
+<details><summary>Session info</summary>
 
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
-
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>
