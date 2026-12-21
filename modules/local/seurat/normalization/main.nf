@@ -21,6 +21,7 @@ process SEURAT_NORMALIZE {
 
         path("figures/**"), emit: figure_files, optional: true
         path("data/${params.project_name}_reduction_object.RDS"), emit: seurat_rds
+        path("data/${params.project_name}_pca_*.csv"), emit: pca_tables, optional: true
         path("report/${notebook_normalize.baseName}.html")
         // optional: the knit_print hook renders ggplots as plotly WIDGETS, so
         // quarto no longer writes figure-html PNGs for those chunks. A stage

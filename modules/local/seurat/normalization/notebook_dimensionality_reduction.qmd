@@ -1,27 +1,22 @@
 ---
-title: "Module - Normalization and Dimensionality Reduction"
-description: | 
-  Description
+title: "Normalisation and principal components"
+subtitle: "SCRATCH · clustering stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-    match: auto
-    effect: zoom
-    loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   project_name: 'Test'
   seurat_object: './data/ovarian_qc_merged_object.RDS'
@@ -34,13 +29,9 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -49,68 +40,26 @@ local({
 })
 ```
 
-```{r setup, include = FALSE, message = FALSE, warning = FALSE, echo = FALSE}
-
-# Project parameters 
+```{r setup, include = FALSE}
 project_name <- params$project_name
 seurat_object <- params$seurat_object
-
-# Inputs and thresholds
 thr_n_features <- params$thr_n_features
 thr_n_dimensions <- params$thr_n_dimensions
-
-# Optional parameters
-
-# Dataflow/Computational parameters
 n_threads <- params$n_threads
 n_memory <- params$n_memory
-
-# Output parameters
 work_directory <- params$work_directory
-timestamp <- params$timestamp
 auto_save <- params$auto_save
-
-# Knitr options
-knitr::opts_knit$set(
-  root.dir = work_directory
-  )
-
+knitr::opts_knit$set(root.dir = work_directory)
+suppressPackageStartupMessages({ library(readr); library(dplyr); library(ggplot2); library(Seurat); library(BPCells); library(data.table) })
+if (!dir.exists(work_directory)) dir.create(work_directory, recursive = TRUE)
+for (d in c('data', 'figures')) dir.create(file.path(work_directory, d), showWarnings = FALSE)
 ```
 
-## Loading library
-
-```{r library}
-#| output: false
-#| code-fold: true
-
-library(readr)
-library(dplyr)
-library(ggplot2)
-library(Seurat)
-library(BPCells)
-
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-## Folder structure
-
-```{r project_directory}
-#| output: false
-#| code-fold: true
-
-if(!dir.exists(work_directory)) {
-  dir.create(work_directory, recursive = T)
-}
-
-# showWarnings = FALSE: data/ already exists (the BPCells store is staged there).
-for(sub_directory in c('data', 'figures')) {
-  dir.create(paste0(work_directory, '/', sub_directory), showWarnings = FALSE)
-}
-
-```
-
-## Loading Seurat object
-
-```{r loading_rds}
+```{r loading_rds, results = "hide"}
 
 # The merged object is BPCells-backed. Its counts live in the on-disk store
 # staged at data/bpcells_counts. Rebuild the object from that store plus the
@@ -138,10 +87,7 @@ set.seed(random_seed)
 
 ```
 
-## Unifying sample layers
-
 ```{r seurat_rejoin}
-#| code-fold: true
 
 if(length(seurat_object@assays$RNA@layers) > 1) {
   
@@ -151,9 +97,7 @@ if(length(seurat_object@assays$RNA@layers) > 1) {
 
 ```
 
-## Counts normalization
-
-```{r normalization, message = FALSE, warning = FALSE, echo = TRUE}
+```{r normalization, results = "hide"}
 
 seurat_object <- NormalizeData(
   object = seurat_object, 
@@ -167,240 +111,252 @@ seurat_object <- ScaleData(seurat_object)
 
 ```
 
-## Dimensionality Reduction
-
-```{r dimensionality_reduction}
-#| warning: false
-
-# Running PCA and printing out dimensions
+```{r dimensionality_reduction, results = "hide"}
 seurat_object <- RunPCA(seurat_object, verbose = FALSE, npcs = thr_n_dimensions)
-print(seurat_object[["pca"]], dims = 1:5, nfeatures = 5)
-
 ```
 
-### PCA Loadings
+```{r compute}
+set.seed(2203)
+md <- seurat_object@meta.data
+md$library <- as.character(md$orig.ident)
+pcol <- intersect(c("patient_id", "subject_id", "patient", "individual", "donor"), names(md))[1]
+has_patient <- !is.na(pcol) && any(!is.na(md[[pcol]]))
+md$individual <- if (has_patient) as.character(md[[pcol]]) else NA
+md$individual[is.na(md$individual)] <- "(no metadata)"
+mito <- intersect(c("percent_mito", "percent.mt", "percent.mito"), names(md))[1]
 
-```{r pca_loading_plot, fig.height = 14}
-#| label: fig-loadings
-#| fig-cap: 'PCA Loadings'
-#| fig-cap-location: top
-#| fig-height: 14
-#| fig-width: 10
+# ---- variable genes ----------------------------------------------------------
+hvf <- tryCatch(as.data.frame(HVFInfo(seurat_object, method = "vst")), error = function(e) NULL)
+if (!is.null(hvf)) {
+  names(hvf) <- sub("^vst\\.", "", names(hvf))
+  hvf$gene <- rownames(hvf)
+  hvf$variable <- hvf$gene %in% VariableFeatures(seurat_object)
+}
+top_hvg <- head(VariableFeatures(seurat_object), 20)
 
-VizDimLoadings(seurat_object, dims = 1:5, reduction = "pca")
-
-```
-
-:::{.callout-tip}
-The @fig-loadings visualizes dimensionality reduction loadings in a Seurat object. It displays the contribution of each gene to the principal components or other reduced dimensions, aiding in the interpretation of underlying biological variation.
-:::
-
-### Features Plot
-
-```{r variable_plot}
-#| label: fig-variable-plot
-#| fig-cap: 'VariableFeaturePlot (TOP 10)'
-#| fig-cap-location: top
-#| warning: false
-
-# Identify the 10 most highly variable genes
-variable_top10 <- head(VariableFeatures(seurat_object), 10)
-
-# plot variable features with and without labels
-variable_plot <- VariableFeaturePlot(seurat_object)
-variable_plot <- LabelPoints(
-  plot = variable_plot, points = variable_top10, repel = TRUE)
-
-variable_plot
-
-```
-
-:::{.callout-tip}
-The @fig-variable-plot displays the variability of features across cells. It highlights genes with high variance, providing insights into the heterogeneity of gene expression within a dataset.
-:::
-
-### Elbow Plot
-
-```{r elbow_plot}
-#| label: fig-elbow
-#| fig-cap: 'ElbowPlot'
-#| fig-cap-location: top
-
-elbow_plot <- ElbowPlot(object = seurat_object, ndims = 100)
-elbow_plot
-
-```
-
-:::{.callout-tip}
-The @fig-elbow illustrates the elbow point of the variance explained by principal components. It helps in determining the optimal number of principal components to retain for downstream analysis, such as dimensionality reduction or clustering.
-:::
-
-## Reduction diagnostics {#reduction-diagnostics}
-
-```{r reduction-compute, include = FALSE}
-suppressPackageStartupMessages({library(ggplot2); library(data.table)})
-
-# --- variance explained, and where it actually plateaus ---------------------
-sdev <- tryCatch(Seurat::Stdev(seurat_object, reduction = "pca"),
-                 error = function(e) seurat_object[["pca"]]@stdev)
-varexp <- sdev^2 / sum(sdev^2)
-cumvar <- cumsum(varexp)
-
-# The "elbow" chosen by eye is not reproducible. Take the knee as the point of
-# maximum distance from the straight line joining the first and last PC of the
-# scree curve -- the standard geometric definition, so the number is defensible
-# and identical on a re-run.
+# ---- principal components ---------------------------------------------------
+sdev <- Stdev(seurat_object, reduction = "pca")
+# Share of the TOTAL variance in the scaled data, not of the computed PCs
+# (that always sums to 100%). Computed exactly from scale.data: assuming unit
+# variance per gene overstated the total by ~30% on sparse data, because
+# ScaleData clips values at 10. Streamed from disk when scale.data is on disk.
+total_var <- tryCatch({
+  s <- SeuratObject::LayerData(seurat_object, layer = "scale.data")
+  if (methods::is(s, "IterableMatrix")) {
+    sum(BPCells::matrix_stats(s, row_stats = "variance")$row_stats["variance", ]) * ncol(s) / (ncol(s) - 1)
+  } else {
+    sum(vapply(seq_len(nrow(s)), function(i) stats::var(s[i, ]), numeric(1)))
+  }
+}, error = function(e) length(VariableFeatures(seurat_object)))
+varexp <- sdev^2 / total_var; cumvar <- cumsum(varexp)
+# Knee: the point furthest from the straight line joining the first and last
+# PC of the scree curve. Reproducible, unlike an elbow chosen by eye.
 knee_of <- function(y) {
-  n <- length(y); if (n < 3) return(n)
-  x <- seq_len(n)
-  x1 <- 1; y1 <- y[1]; x2 <- n; y2 <- y[n]
-  d <- abs((y2 - y1) * x - (x2 - x1) * y + x2 * y1 - y2 * x1) /
-       sqrt((y2 - y1)^2 + (x2 - x1)^2)
+  n <- length(y); if (n < 3) return(n); x <- seq_len(n)
+  d <- abs((y[n] - y[1]) * x - (n - 1) * y + n * y[1] - y[n]) / sqrt((y[n] - y[1])^2 + (n - 1)^2)
   which.max(d)
 }
-n_knee <- knee_of(varexp)
-n_used <- thr_n_dimensions
+n_knee <- knee_of(varexp); n_used <- thr_n_dimensions
+emb <- Embeddings(seurat_object, reduction = "pca")
+npc <- min(20L, ncol(emb))
 
-# --- are the top PCs technical? --------------------------------------------
-# sc-best-practices asks for PCA coloured by QC metrics. A correlation table
-# answers the same question quantitatively and in one screen instead of a wall
-# of scatter panels: if PC1 tracks library size, the embedding is reporting
-# sequencing depth rather than biology.
-emb <- Seurat::Embeddings(seurat_object, reduction = "pca")
-md  <- seurat_object@meta.data
-qc_cols <- intersect(c("nCount_RNA", "nFeature_RNA", "percent_mito", "percent.mt"),
-                     names(md))
-npc_check <- min(15L, ncol(emb))
-cor_dt <- NULL
-if (length(qc_cols) && npc_check > 0) {
-  cor_dt <- rbindlist(lapply(qc_cols, function(q) {
-    v <- suppressWarnings(as.numeric(md[[q]]))
-    data.table(metric = q, pc = seq_len(npc_check),
-               r = vapply(seq_len(npc_check), function(i)
-                     suppressWarnings(cor(emb[, i], v, method = "spearman",
-                                          use = "complete.obs")), numeric(1)))
-  }))
-  cor_dt[is.na(r), r := 0]
+# Share of each PC's variance explained by a covariate (R^2 of a one-way
+# model for a categorical one, squared Spearman for a continuous one). This is
+# the question that matters before clustering: is a top PC separating
+# libraries or individuals (batch) or tracking depth rather than biology?
+r2_cat <- function(y, g) { g <- factor(g); if (nlevels(g) < 2) return(NA_real_)
+  m <- tapply(y, g, mean); ss_b <- sum(table(g) * (m - mean(y))^2); ss_b / sum((y - mean(y))^2) }
+covs <- list(library = list(md$library, "cat"),
+             individual = if (has_patient && length(unique(md$individual)) > 1) list(md$individual, "cat"),
+             `UMIs (log)` = list(log1p(md$nCount_RNA), "num"),
+             `genes (log)` = list(log1p(md$nFeature_RNA), "num"),
+             `mito %` = if (!is.na(mito)) list(md[[mito]], "num"))
+covs <- Filter(Negate(is.null), covs)
+R2 <- sapply(covs, function(cv) vapply(seq_len(npc), function(i) {
+  y <- emb[, i]
+  if (cv[[2]] == "cat") r2_cat(y, cv[[1]]) else suppressWarnings(cor(y, cv[[1]], method = "spearman", use = "complete.obs"))^2
+}, numeric(1)))
+R2 <- matrix(R2, nrow = npc, dimnames = list(paste0("PC", seq_len(npc)), names(covs)))
+worst <- which(R2 == max(R2, na.rm = TRUE), arr.ind = TRUE)[1, ]
+worst_val <- max(R2, na.rm = TRUE); worst_pc <- rownames(R2)[worst[1]]; worst_cov <- colnames(R2)[worst[2]]
+# Variance-weighted share of the top-npc PCA space explained by each covariate.
+w <- varexp[seq_len(npc)] / sum(varexp[seq_len(npc)])
+weighted <- colSums(R2 * w, na.rm = TRUE)
+```
+
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells · %s genes</p>\n\n",
+            htmltools::htmlEscape(project_name), pub_fmt(ncol(seurat_object)), pub_fmt(nrow(seurat_object))))
+batchy <- any(c("library", "individual") %in% names(weighted)) && max(weighted[intersect(c("library", "individual"), names(weighted))]) > 0.3
+techy <- any(grepl("UMIs|genes|mito", names(weighted))) && max(weighted[grepl("UMIs|genes|mito", names(weighted))]) > 0.3
+pub_verdict(if (batchy || techy || n_used < n_knee) "warning" else "good",
+            sprintf("%d PCs", n_used),
+            sprintf("Counts were log-normalised, %s variable genes selected and %d principal components computed; the first %d hold %.1f%% of the variance in the scaled variable genes and the scree curve bends at PC%d.%s%s",
+                    pub_fmt(thr_n_features), ncol(emb), n_used, 100 * cumvar[min(n_used, length(cumvar))], n_knee,
+                    if (batchy) sprintf(" <b>The top components are partly explained by %s</b> (%.0f%% of their variance), so clustering on them will split cells by sample unless that is corrected.",
+                                        names(which.max(weighted[intersect(c("library", "individual"), names(weighted))])),
+                                        100 * max(weighted[intersect(c("library", "individual"), names(weighted))])) else "",
+                    if (techy) sprintf(" <b>Sequencing depth or mitochondrial share explains %.0f%% of the top components.</b>", 100 * max(weighted[grepl("UMIs|genes|mito", names(weighted))])) else ""))
+pub_tiles(list(
+  list(value = pub_fmt(thr_n_features), label = "variable genes", state = "info"),
+  list(value = n_used, label = "PCs used downstream", state = if (n_used < n_knee) "warning" else "info"),
+  list(value = sprintf("PC%d", n_knee), label = "scree knee", state = "info"),
+  list(value = sprintf("%.1f%%", 100 * cumvar[min(n_used, length(cumvar))]), label = "variance in the PCs used",
+       sub = "share of all variance in the scaled variable genes", state = "info"),
+  list(value = sprintf("%.0f%%", 100 * max(weighted)), label = sprintf("top-%d PC variance explained by %s", npc, names(which.max(weighted))),
+       state = if (max(weighted) > 0.3) "warning" else "good")))
+```
+
+# Variable genes {#sec-hvg}
+
+```{r hvg-text, results = 'asis'}
+pub_step(
+  what = sprintf("Log-normalised every cell to 10,000 counts, then ranked genes by how much more variable they are than genes of the same mean expression (Seurat's vst) and kept the top %s.", pub_fmt(thr_n_features)),
+  how = "Each point is a gene: mean expression on the x axis, standardised variance on the y axis. Highlighted genes are the variable genes that define every later step; the labelled ones are the 20 most variable. A list dominated by mitochondrial, ribosomal, heat-shock or sex-chromosome genes would mean technical or donor effects are steering the analysis.")
+```
+
+```{r hvg-fig}
+if (!is.null(hvf)) {
+  d <- hvf[is.finite(hvf$mean) & hvf$mean > 0 & is.finite(hvf$variance.standardized), ]
+  bg <- d[!d$variable, ]; if (nrow(bg) > 12000) bg <- bg[sample.int(nrow(bg), 12000), ]
+  fg <- d[d$variable, ]
+  p <- plotly::plot_ly()
+  p <- plotly::add_trace(p, data = bg, x = ~mean, y = ~variance.standardized, type = "scattergl", mode = "markers",
+                         name = "other genes", marker = list(size = 3, color = "#c9c9c9"),
+                         text = ~gene, hoverinfo = "text")
+  p <- plotly::add_trace(p, data = fg, x = ~mean, y = ~variance.standardized, type = "scattergl", mode = "markers",
+                         name = sprintf("variable genes (%s)", pub_fmt(nrow(fg))), marker = list(size = 4, color = "#2a78d6"),
+                         text = sprintf("<b>%s</b><br>mean %.3f<br>standardised variance %.2f<br>rank %s", fg$gene, fg$mean,
+                                        fg$variance.standardized, match(fg$gene, VariableFeatures(seurat_object))), hoverinfo = "text")
+  lab <- d[d$gene %in% top_hvg, ]
+  p <- plotly::add_annotations(p, x = log10(lab$mean), y = log10(lab$variance.standardized), text = lab$gene,
+                               showarrow = TRUE, arrowhead = 0, arrowcolor = "#9a9a9a", ax = 22, ay = -16,
+                               font = list(size = 10, color = PUB_INK))
+  pub_fig(pub_layout(p, xlab = "mean expression (log)", ylab = "standardised variance (log)", height = 500,
+                     xaxis = list(type = "log", tickformat = "~s"), yaxis = list(type = "log", tickformat = "~s"),
+                     legend = list(orientation = "h", x = 0, y = -0.18)),
+          "Mean against standardised variance for every gene",
+          sprintf("Top variable genes: %s.", paste(head(top_hvg, 12), collapse = ", ")))
 }
 ```
 
-```{r reduction-finding, results = 'asis'}
-msg <- sprintf(paste("The first **%d** principal components capture **%.1f%%** of the",
-                     "variance; **%d** are used downstream, capturing **%.1f%%**.",
-                     "The scree curve's knee is at **PC%d**."),
-               n_knee, 100 * cumvar[n_knee], n_used,
-               100 * cumvar[min(n_used, length(cumvar))], n_knee)
-if (n_used > 3 * n_knee) msg <- paste(msg,
-  sprintf(paste("Using %d PCs is well past the knee. Extra components mostly add noise",
-                "to the neighbour graph, which tends to fragment clusters rather than",
-                "resolve them."), n_used))
-if (n_used < n_knee) msg <- paste(msg,
-  sprintf(paste("**Using %d PCs cuts below the knee at PC%d**, so structure the data",
-                "supports is being discarded before clustering."), n_used, n_knee))
-scratch_finding(msg, type = if (n_used < n_knee) "caution" else "note",
-                title = "Dimensionality")
+```{r hvg-note, results = 'asis'}
+flag <- top_hvg[grepl("^MT-|^RP[SL]|^HSP|^XIST$|^RPS4Y|^DDX3Y|^UTY$|^KDM5D$|^EIF1AY$", top_hvg)]
+if (length(flag)) pub_note(sprintf("Among the 20 most variable genes: <b>%s</b>. Mitochondrial, ribosomal and heat-shock genes track cell stress or handling; XIST and Y-chromosome genes track donor sex. Both are real signal but not cell identity, and they will pull clusters apart by sample.", paste(flag, collapse = ", ")),
+                           type = "caution", title = "Technical or donor genes among the most variable")
+```
 
-if (!is.null(cor_dt) && nrow(cor_dt)) {
-  worst <- cor_dt[which.max(abs(r))]
-  m2 <- sprintf(paste("The strongest association between a top-%d principal component",
-                      "and a technical covariate is **%s vs PC%d (Spearman r = %.2f)**."),
-                npc_check, worst$metric, worst$pc, worst$r)
-  if (abs(worst$r) >= 0.5) m2 <- paste(m2,
-    "**A correlation this strong means the embedding is partly reporting technical",
-    "variation, not biology.** Clusters split along this axis should be treated as",
-    "suspect until regression or integration removes it.")
-  else if (abs(worst$r) >= 0.3) m2 <- paste(m2,
-    "Moderate technical loading -- worth knowing, but not on its own a reason to act.")
-  else m2 <- paste(m2, "No top component is strongly driven by depth or",
-    "mitochondrial content, which is what you want to see here.")
-  scratch_finding(m2, type = if (abs(worst$r) >= 0.5) "caution" else "note",
-                  title = "Technical loading on the top PCs")
+# How many principal components {#sec-pcs}
+
+```{r pcs-text, results = 'asis'}
+pub_step(
+  what = sprintf("Scaled the variable genes and computed %d principal components. The pipeline passes the first %d to the neighbour graph that clustering is built on.", ncol(emb), n_used),
+  how = "Bars are each component's share of all the variance in the scaled variable genes; the line is the running total, which does not reach 100% because the remaining variance is spread over components that were not computed. Components after the knee each add little, and mostly noise. Using far more than the knee can fragment clusters; using fewer discards structure.")
+```
+
+```{r scree}
+sc <- data.frame(pc = seq_along(varexp), var = 100 * varexp, cum = 100 * cumvar)
+p <- plotly::plot_ly(sc, x = ~pc, y = ~var, type = "bar", name = "variance explained", marker = list(color = "#8fb7e6"),
+                     text = sprintf("PC%d<br>%.2f%% of variance<br>%.1f%% cumulative", sc$pc, sc$var, sc$cum), hoverinfo = "text",
+                     textposition = "none")
+p <- plotly::add_lines(p, x = ~pc, y = ~cum, yaxis = "y2", name = "cumulative", line = list(color = "#2a6bb8", width = 2),
+                       hoverinfo = "skip")
+p <- plotly::layout(p, yaxis2 = list(overlaying = "y", side = "right", range = c(0, 100), ticksuffix = "%",
+                                     title = list(text = "cumulative"), showgrid = FALSE),
+                    shapes = list(list(type = "line", x0 = n_knee, x1 = n_knee, yref = "paper", y0 = 0, y1 = 1, line = list(dash = "dot", color = "#6250d6")),
+                                  list(type = "line", x0 = n_used + 0.5, x1 = n_used + 0.5, yref = "paper", y0 = 0, y1 = 1, line = list(dash = "dash", color = "#c4412c"))),
+                    annotations = list(list(x = n_knee, y = 1.04, yref = "paper", text = sprintf("knee PC%d", n_knee), showarrow = FALSE, font = list(size = 10, color = "#6250d6")),
+                                       list(x = n_used, y = 1.04, yref = "paper", text = sprintf("used: %d", n_used), showarrow = FALSE, font = list(size = 10, color = "#c4412c"))))
+pub_fig(pub_layout(p, xlab = "principal component", ylab = "% of variance", height = 430, legend = list(orientation = "h", x = 0, y = -0.2),
+                   margin = list(r = 70)),
+        "Variance explained per principal component",
+        sprintf("The knee falls at PC%d (%.1f%% cumulative). The %d components used hold %.1f%%.", n_knee, 100 * cumvar[n_knee], n_used,
+                100 * cumvar[min(n_used, length(cumvar))]))
+```
+
+```{r loadings}
+nl <- min(6L, ncol(emb))
+ld <- Loadings(seurat_object, reduction = "pca")
+figs <- lapply(seq_len(nl), function(i) {
+  v <- ld[, i]; o <- c(head(order(v), 6), rev(tail(order(v), 6)))
+  d <- data.frame(label = rownames(ld)[o], value = v[o])
+  d$colour <- ifelse(d$value > 0, "#2a78d6", "#e34948")
+  p <- plotly::plot_ly(d, y = ~factor(label, levels = rev(label)), x = ~value, type = "bar", orientation = "h",
+                       marker = list(color = ~colour), hovertext = sprintf("%s: %.3f", d$label, d$value), hoverinfo = "text")
+  pub_layout(p, title = sprintf("PC%d · %.1f%%", i, 100 * varexp[i]), xlab = "loading", height = 330, legend = FALSE,
+             margin = list(l = 90, r = 10, t = 40, b = 45), yaxis = list(title = list(text = ""), tickfont = list(size = 10)))
+})
+pub_fig(htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px;", figs),
+        "Genes defining the first principal components",
+        "The six genes with the most negative (red) and most positive (blue) loading on each component. A component whose genes form a recognisable cell-type programme (immune, epithelial, stromal...) separates cell types; one made of mitochondrial, ribosomal or stress genes separates cell states or quality.")
+```
+
+# What drives the top components {#sec-drivers}
+
+```{r drivers-text, results = 'asis'}
+pub_step(
+  what = sprintf("For each of the first %d components, measured how much of its variation is explained by the library a cell came from%s and by technical measures (sequencing depth, genes detected%s).",
+                 npc, if (has_patient) ", the individual" else "", if (!is.na(mito)) ", mitochondrial share" else ""),
+  how = "Each cell of the heatmap is the share of that component's variance explained by that covariate (R² from a one-way model for library and individual, squared rank correlation for the numeric measures). Biology should dominate the top components; a dark cell in the library or individual column means that component separates samples, which is batch effect unless the samples differ biologically. The PCA plots show the same thing directly.")
+```
+
+```{r drivers-heat}
+M <- t(R2)
+hm <- pub_heatmap(M, M, colourbar = "share of variance", height = 90 + 34 * nrow(M),
+                  text_fmt = function(v) sprintf("%.0f%% of the component's variance", 100 * v))
+hm <- plotly::layout(hm, margin = list(l = 120, b = 60), xaxis = list(tickangle = 0))
+pub_fig(hm, sprintf("Share of each component's variance explained by sample and technical covariates (PC1–PC%d)", npc),
+        sprintf("Weighted by each component's variance, the first %d components are explained %s.", npc,
+                paste(sprintf("%.0f%% by %s", 100 * weighted, names(weighted)), collapse = ", ")))
+```
+
+```{r pca-scatter}
+set.seed(2203)
+n <- nrow(emb); idx <- if (n > 40000) sample.int(n, 40000) else seq_len(n)
+grp_col <- if (has_patient && length(unique(md$individual)) > 1) "individual" else "library"
+gv <- md[[grp_col]][idx]; levs <- names(sort(table(gv), decreasing = TRUE))
+pal <- setNames(pub_cols(length(levs)), levs)
+p1 <- plotly::plot_ly()
+for (g in levs) {
+  k <- idx[gv == g]
+  p1 <- plotly::add_trace(p1, x = emb[k, 1], y = emb[k, 2], type = "scattergl", mode = "markers", name = g,
+                          marker = list(size = 3, color = pal[[g]], opacity = 0.6), hoverinfo = "name")
 }
+p1 <- pub_layout(p1, xlab = sprintf("PC1 (%.1f%%)", 100 * varexp[1]), ylab = sprintf("PC2 (%.1f%%)", 100 * varexp[2]),
+                 height = 470, legend = list(orientation = "v", x = 1.02, y = 1, font = list(size = 10)), margin = list(r = 150))
+dep <- log10(md$nCount_RNA[idx])
+p2 <- plotly::plot_ly(x = emb[idx, 1], y = emb[idx, 2], type = "scattergl", mode = "markers",
+                      marker = list(size = 3, color = dep, opacity = 0.7,
+                                    colorscale = list(c(0, "#2a6bb8"), c(0.5, "#eda100"), c(1, "#c4412c")),
+                                    colorbar = list(title = list(text = "log10 UMIs"), thickness = 12, len = 0.8)),
+                      text = sprintf("%s UMIs", pub_fmt(md$nCount_RNA[idx])), hoverinfo = "text")
+p2 <- pub_layout(p2, xlab = sprintf("PC1 (%.1f%%)", 100 * varexp[1]), ylab = sprintf("PC2 (%.1f%%)", 100 * varexp[2]),
+                 height = 470, legend = FALSE)
+pub_fig(htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:8px;", p1, p2),
+        "The first two components, by sample and by sequencing depth",
+        sprintf("Left: coloured by %s. Separate clouds per %s on PC1 or PC2 mean the leading axis of variation is the sample. Right: coloured by library size; a smooth gradient along an axis means that axis tracks depth.%s",
+                grp_col, grp_col, if (n > 40000) sprintf(" A random 40,000 of %s cells are drawn.", pub_fmt(n)) else ""))
 ```
-
-```{r scree-figure, message = FALSE, warning = FALSE}
-#| fig-width: 8.5
-#| fig-height: 4
-sc <- data.table(pc = seq_along(varexp), var = 100 * varexp, cum = 100 * cumvar)
-sc <- sc[pc <= min(60, .N)]
-sc[, tip := sprintf("PC%d\n%.2f%% of variance\n%.1f%% cumulative", pc, var, cum)]
-ggplot(sc, aes(pc, var, text = tip)) +
-  geom_col(fill = "#3f6fa8", width = .8) +
-  geom_vline(xintercept = n_knee, linetype = "dotted", colour = "#0d366b") +
-  geom_vline(xintercept = n_used, linetype = "dashed", colour = "#8a5a00") +
-  labs(title = "Variance explained per principal component",
-       subtitle = sprintf("dotted = knee (PC%d); dashed = PCs used downstream (%d)",
-                          n_knee, n_used),
-       x = "principal component", y = "% of total variance") +
-  theme_scratch()
-```
-
-```{r pc-qc-figure, message = FALSE, warning = FALSE}
-#| fig-width: 9
-#| fig-height: 3.2
-if (!is.null(cor_dt) && nrow(cor_dt)) {
-  cd <- copy(cor_dt)
-  cd[, tip := sprintf("PC%d vs %s\nSpearman r = %.2f", pc, metric, r)]
-  ggplot(cd, aes(factor(pc), metric, fill = r, text = tip)) +
-    geom_tile(colour = "white", linewidth = .4) +
-    scale_fill_gradient2(low = "#8c1d18", mid = "#f4f4f4", high = "#0d366b",
-                         midpoint = 0, limits = c(-1, 1), name = "Spearman r") +
-    labs(title = "Correlation of each principal component with QC metrics",
-         subtitle = "strong colour = that component is tracking a technical covariate",
-         x = "principal component", y = NULL) +
-    theme_scratch()
-}
-```
-
-```{r norm-figure, message = FALSE, warning = FALSE}
-#| fig-width: 9
-#| fig-height: 3.6
-# Best practice asks for the raw and normalised distributions side by side --
-# the point of normalisation is to remove the depth-driven spread, and the only
-# way to see whether it did is to look at both.
-cnt <- suppressWarnings(as.numeric(seurat_object$nCount_RNA))
-lay <- tryCatch(SeuratObject::LayerData(seurat_object, layer = "data"),
-                error = function(e) NULL)
-cell_sum <- if (!is.null(lay)) Matrix::colSums(lay) else NULL
-if (!is.null(cell_sum)) {
-  nd <- rbind(
-    data.table(stage = "raw UMIs per cell (log10)",        value = log10(cnt + 1)),
-    data.table(stage = "log-normalised total per cell",    value = as.numeric(cell_sum)))
-  ggplot(nd, aes(value, fill = stage)) +
-    geom_histogram(bins = 60, show.legend = FALSE) +
-    facet_wrap(~ stage, scales = "free") +
-    scale_fill_manual(values = c("#8fb4dd", "#0d366b")) +
-    labs(title = "Count distribution before and after normalisation",
-         subtitle = "normalisation should compress the depth-driven spread on the left",
-         x = NULL, y = "cells") +
-    theme_scratch()
-}
-```
-
-## Saving Seurat object
 
 ```{r object_dump}
-
-if(auto_save) {
-  
-  saveRDS(seurat_object, file = paste0('data/', project_name, '_reduction_object.RDS'))
-  
-}
-
+if (auto_save) saveRDS(seurat_object, file = paste0('data/', project_name, '_reduction_object.RDS'))
 ```
 
-## Parameters log
+# Outputs {#sec-outputs}
 
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-params
-
+```{r outputs, results = 'asis'}
+fwrite(data.table(pc = seq_along(varexp), variance_explained = varexp, cumulative = cumvar), file.path("data", paste0(project_name, "_pca_variance.csv")))
+fwrite(data.table(pc = rownames(R2), R2), file.path("data", paste0(project_name, "_pca_covariate_r2.csv")))
+pub_outputs(
+  list(sprintf("cluster/data/%s_reduction_object.RDS", project_name), "Normalised, scaled object with the PCA; the clustering step reads it."),
+  list(sprintf("cluster/data/%s_pca_variance.csv", project_name), "Variance explained per principal component."),
+  list(sprintf("cluster/data/%s_pca_covariate_r2.csv", project_name), "Share of each component's variance explained by library, individual and technical measures."))
 ```
 
-## Session info
+<details><summary>Session info</summary>
 
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
-
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>
