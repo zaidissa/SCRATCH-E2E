@@ -174,21 +174,25 @@ pub_caption <- function(title, text = "", prefix = "") {
 # ---- tables ------------------------------------------------------------------
 #' Searchable, sortable, exportable table with a numbered caption.
 pub_table <- function(df, title = NULL, text = "", page = 10, digits = 2,
-                      prefix = "", rownames = FALSE, scroll_x = TRUE) {
+                      prefix = "", rownames = FALSE, scroll_x = NULL) {
   df <- as.data.frame(df)
+  if (is.null(scroll_x)) scroll_x <- ncol(df) > 9
   num <- vapply(df, is.numeric, logical(1))
   .pub$tab <- .pub$tab + 1L
   cap <- if (!is.null(title))
     htmltools::HTML(sprintf('<p class="pub-caption pub-tabcap"><strong>Table %s%d. %s.</strong> %s</p>',
                             prefix, .pub$tab, title, text)) else NULL
   if (!requireNamespace("DT", quietly = TRUE))
-    return(htmltools::tagList(cap, htmltools::HTML(knitr::kable(df, format = "html", digits = digits))))
+    return(htmltools::tagList(cap, pub_table_html(df, page = page, digits = digits)))
   small <- nrow(df) <= max(page, 15)
   if (small) page <- max(page, nrow(df))
   w <- DT::datatable(df, rownames = rownames, class = "compact stripe hover",
          extensions = "Buttons", filter = if (small) "none" else "top",
          options = list(pageLength = page, dom = if (small) "Bt" else "Bfrtip", scrollX = scroll_x,
                         buttons = list(list(extend = "csv", text = "CSV"), list(extend = "copy", text = "Copy")),
+                        # Sideways scrolling splits the header into its own table, which
+                        # misaligns when the page font loads after the table is drawn;
+                        # only wide tables need it.
                         autoWidth = FALSE, columnDefs = list(list(className = "dt-right", targets = which(num) - !rownames))))
   if (any(num)) {
     ints <- names(df)[num][vapply(df[num], function(v) all(is.na(v) | v == round(v)), logical(1))]
@@ -197,6 +201,37 @@ pub_table <- function(df, title = NULL, text = "", page = 10, digits = 2,
     if (length(dbls)) w <- DT::formatRound(w, dbls, digits = digits, mark = ",")
   }
   htmltools::tagList(cap, w)
+}
+
+
+# Interactive table WITHOUT the DT package (absent from the cnv,
+# celltrajectory, cellcommunication, tumorheterogenity and batchcorr images):
+# filter box, numeric-aware click-to-sort, CSV download; self-contained HTML.
+pub_table_html <- function(df, page = 10, digits = 2) {
+  df <- as.data.frame(df)
+  num <- vapply(df, is.numeric, logical(1))
+  shown <- df
+  for (j in which(num)) shown[[j]] <- pub_fmt(df[[j]], digits)
+  esc <- function(x) { x <- as.character(x); x[is.na(x)] <- ""; htmltools::htmlEscape(x) }
+  id <- paste0("pt", paste(sample(c(letters, 0:9), 10, TRUE), collapse = ""))
+  head <- paste0(sprintf("<th data-c='%d' class='%s'>%s</th>", seq_along(df) - 1L, ifelse(num, "num", ""), esc(names(df))), collapse = "")
+  body <- paste0(apply(shown, 1, function(r) paste0("<tr>", paste0(sprintf("<td class='%s'>%s</td>", ifelse(num, "num", ""), esc(r)), collapse = ""), "</tr>")), collapse = "")
+  q <- function(v) { v <- as.character(v); v[is.na(v)] <- ""; ifelse(grepl('[,"\n]', v), paste0('"', gsub('"', '""', v), '"'), v) }
+  csv <- paste(c(paste(q(names(df)), collapse = ","), apply(df, 1, function(r) paste(q(r), collapse = ","))), collapse = "\n")
+  htmltools::HTML(paste0(
+    "<div class='pt-wrap' id='", id, "'><div class='pt-bar'><input class='pt-q' placeholder='Filter rows…'>",
+    "<span class='pt-n'></span><a class='pt-dl' download='table.csv' href='data:text/csv;charset=utf-8,",
+    utils::URLencode(csv, reserved = TRUE), "'>CSV</a></div>",
+    "<div class='pt-scroll' style='max-height:", 32 * max(page, 6) + 40, "px'><table class='pt'><thead><tr>", head,
+    "</tr></thead><tbody>", body, "</tbody></table></div></div>",
+    "<script>(function(){var w=document.getElementById('", id, "');if(!w)return;var tb=w.querySelector('tbody'),",
+    "rows=[].slice.call(tb.rows),n=w.querySelector('.pt-n');function c(k){n.textContent=k+' of ", nrow(df), " rows';}c(rows.length);",
+    "w.querySelector('.pt-q').addEventListener('input',function(e){var q=e.target.value.toLowerCase(),k=0;",
+    "rows.forEach(function(r){var h=r.textContent.toLowerCase().indexOf(q)>-1;r.style.display=h?'':'none';if(h)k++;});c(k);});",
+    "var d={};w.querySelectorAll('th').forEach(function(th){th.addEventListener('click',function(){var i=+th.dataset.c;d[i]=!d[i];",
+    "var s=d[i]?1:-1;rows.sort(function(a,b){var x=a.cells[i].textContent,y=b.cells[i].textContent,",
+    "nx=parseFloat(x.replace(/[,%\u00d7 ]/g,'')),ny=parseFloat(y.replace(/[,%\u00d7 ]/g,''));",
+    "if(!isNaN(nx)&&!isNaN(ny))return(nx-ny)*s;return x.localeCompare(y)*s;});rows.forEach(function(r){tb.appendChild(r);});});});})();</script>"))
 }
 
 # ---- figure builders ---------------------------------------------------------
@@ -456,7 +491,8 @@ pub_ridges <- function(df, xlab, title = NULL, log = FALSE, vlines = NULL, colou
 #' The report's CSS and the figure "Expand" control. Emit ONCE per report,
 #' from a `results: asis` chunk near the top.
 pub_page_assets <- function() {
-  cat('\n\n```{=html}\n<style>
+  .pub$assets_done <- TRUE
+  cat('\n\n```{=html}\n<!--pub-assets--><style>
 :root { --pub-accent:#2a78d6; --pub-ink:#1a1a1a; --pub-muted:#6b6b6b; }
 body, p, li, td, th, .callout, #TOC, .sidebar, h1, h2, h3, h4, h5, .title, .subtitle {
   font-family: Inter, "Helvetica Neue", Helvetica, Arial, sans-serif !important; }
@@ -482,6 +518,17 @@ h1.title { font-weight: 700; }
 details.pub-outputs { margin:.4rem 0 1.6rem; }
 details.pub-outputs summary { color: var(--pub-accent); font-weight:600; cursor:pointer; }
 details.pub-outputs table { font-size:.85rem; margin-top:.5rem; }
+.pt-wrap { margin:.2rem 0 1.2rem; font-size:.85rem; }
+.pt-bar { display:flex; gap:.6rem; align-items:center; margin-bottom:.35rem; }
+.pt-q { flex:0 1 240px; padding:4px 8px; border:1px solid #d6d6d6; border-radius:6px; font:inherit; }
+.pt-n { color:#888; font-size:.8rem; }
+.pt-dl { margin-left:auto; font-size:.8rem; text-decoration:none; border:1px solid #d6d6d6; padding:2px 10px; border-radius:4px; color:#444; }
+.pt-scroll { overflow:auto; border:1px solid #eee; border-radius:6px; }
+table.pt { border-collapse:collapse; width:100%; }
+table.pt th { position:sticky; top:0; background:#f7f7f8; font-weight:600; text-align:left; padding:6px 9px; cursor:pointer; white-space:nowrap; border-bottom:1px solid #e3e3e3; }
+table.pt td { padding:5px 9px; border-bottom:1px solid #f0f0f0; white-space:nowrap; }
+table.pt .num { text-align:right; font-variant-numeric: tabular-nums; }
+table.pt tbody tr:nth-child(even) td { background:#fafafa; }
 details.pub-outputs td, details.pub-outputs th { padding:.25rem .6rem; border-bottom:1px solid #eee; vertical-align:top; }
 table.dataTable thead th { background:#f7f7f8; font-weight:600; font-size:.85rem; }
 table.dataTable tbody td { font-size:.85rem; }
@@ -502,10 +549,21 @@ table.dataTable tbody td { font-size:.85rem; }
   function scan(){ document.querySelectorAll(".pub-figbox .js-plotly-plot, .pub-figbox .html-widget").forEach(wrap); }
   document.addEventListener("fullscreenchange", function(){
     setTimeout(function(){ window.dispatchEvent(new Event("resize")); }, 120); });
+  function adjust(){ try { if (window.jQuery && jQuery.fn.dataTable) jQuery.fn.dataTable.tables({visible:true, api:true}).columns.adjust(); } catch(e){} }
+  window.addEventListener("load", function(){ adjust(); if (document.fonts) document.fonts.ready.then(adjust); });
+  document.addEventListener("shown.bs.tab", adjust);
   document.addEventListener("DOMContentLoaded", function(){ scan();
     new MutationObserver(scan).observe(document.body, {childList:true, subtree:true}); });
 })();
 </script>\n```\n\n')
+}
+
+#' The same assets as an HTML object, for helpers that return widgets.
+pub_assets_tag <- function() {
+  if (isTRUE(.pub$assets_done)) return(NULL)
+  html <- paste(utils::capture.output(pub_page_assets()), collapse = "\n")
+  html <- sub("^\\s*```\\{=html\\}\\s*", "", html); html <- sub("```\\s*$", "", html)
+  htmltools::HTML(html)
 }
 
 #' A coloured verdict banner: status word + one-sentence reason.
@@ -516,4 +574,21 @@ pub_verdict <- function(state = c("good", "warning", "critical"), word, text) {
   cat(sprintf(paste0('\n\n```{=html}\n<div class="pub-verdict" style="border-color:%s;background:%s">',
                      '<span class="pv-badge" style="background:%s">%s</span><span class="pv-text">%s</span></div>\n```\n\n'),
               col, bg, col, htmlEscape(word), text))
+}
+
+
+# Reports not yet rebuilt on this system still get its look: when this file is
+# sourced inside a knitr render, the page CSS and the figure Expand control are
+# added to the document once, unless the notebook already emitted them.
+if (isTRUE(getOption("knitr.in.progress")) && requireNamespace("knitr", quietly = TRUE)) {
+  local({
+    prev <- knitr::knit_hooks$get("document")
+    knitr::knit_hooks$set(document = function(x) {
+      if (!any(grepl("<!--pub-assets-->", x, fixed = TRUE))) {
+        assets <- paste(utils::capture.output(pub_page_assets()), collapse = "\n")
+        x <- c(assets, x)
+      }
+      if (is.function(prev)) prev(x) else x
+    })
+  })
 }

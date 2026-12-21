@@ -26,6 +26,15 @@ suppressPackageStartupMessages({ library(ggplot2) })
 
 .have <- function(pkg) requireNamespace(pkg, quietly = TRUE)
 
+# The publication report system (scratch_pub.R) is loaded with this file, so a
+# notebook that predates it still gets its page style and its tables.
+if (!exists("pub_table", mode = "function")) local({
+  for (r in c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))) {
+    f <- file.path(r, "scratch_pub.R")
+    if (file.exists(f)) { source(f, local = FALSE); break }
+  }
+})
+
 # -----------------------------------------------------------------------------
 # Summary-first: a KPI row
 # -----------------------------------------------------------------------------
@@ -77,6 +86,9 @@ scratch_finding <- function(text, type = c("note", "tip", "important", "warning"
   # "info" reads more naturally at a call site than "note"; quarto has no
   # callout-info, so alias it rather than emitting an unstyled callout.
   if (type == "info") type <- "note"
+  # The first callout of a report not yet rebuilt also carries the page style
+  # (scratch_finding is always called from a results='asis' chunk).
+  if (exists("pub_page_assets", mode = "function") && exists(".pub") && !isTRUE(.pub$assets_done)) pub_page_assets()
   hdr <- sprintf('::: {.callout-%s%s%s}', type,
                  if (!is.null(title)) sprintf(' title="%s"', title) else "",
                  if (collapse) ' collapse="true"' else "")
@@ -218,6 +230,15 @@ scratch_table <- function(df, caption = NULL, page = 10, searchable = TRUE,
   df <- as.data.frame(df)
   num <- vapply(df, is.numeric, logical(1))
   if (any(num)) df[num] <- lapply(df[num], function(x) round(x, digits))
+
+  # One table style across every report: the publication system's table
+  # (thousands separators, CSV export, and an interactive fallback in images
+  # without DT).
+  if (exists("pub_table", mode = "function")) {
+    # The first table of a report not yet rebuilt also carries the page style.
+    a <- if (exists("pub_assets_tag", mode = "function")) pub_assets_tag() else NULL
+    return(htmltools::tagList(a, pub_table(df, title = caption, page = page, digits = min(digits, 2))))
+  }
 
   if (.have("DT")) {
     w <- DT::datatable(

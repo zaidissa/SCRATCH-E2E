@@ -836,7 +836,9 @@ has_sct <- !is.null(.sct_md) && nrow(.sct_md) > 0
   if (length(x) <= n) return(paste(x, collapse = ", "))
   sprintf("%s and %d more", paste(head(x, n), collapse = ", "), length(x) - n)
 }
-.is_unk <- function(x) is.na(x) | tolower(trimws(x)) %in% c("unknown", "unassigned", "na", "")
+# "<lineage>@Unknown" is the aggregation's label for a cell whose lineage is
+# known but whose state call failed; it is Unknown at the state level.
+.is_unk <- function(x) is.na(x) | tolower(trimws(x)) %in% c("unknown", "unassigned", "na", "") | grepl("@unknown$", tolower(trimws(x)))
 .safe_plot <- function(f, what) {
   tryCatch({ p <- f(); if (!is.null(p)) invisible(ggplot2::ggplot_build(p)); p },
            error = function(e) {
