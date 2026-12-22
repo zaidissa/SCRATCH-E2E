@@ -274,6 +274,27 @@ if (!is.na(max_cells_per_group) && max_cells_per_group > 0L) {
   }
 }
 
+# Groups too small for inferCNV are left out of the run. inferCNV takes
+# per-group means as expr[, cells] without drop = FALSE, so a group of ONE cell
+# collapses to a vector and run() dies in .build_and_add_hspike with
+# "rowMeans: 'x' must be an array of at least two dimensions" -- 3 of 10
+# patients on Cirro, 2026-12-22. Per-patient runs make such groups common (a
+# rare lineage with one or two cells in one patient), and subclusters mode
+# builds a kNN graph inside each group, so a handful of cells is no better.
+# Cells this few carry no CNV signal of their own; they get no inferCNV call
+# and STRATIFY uses Numbat or the annotation for them.
+.min_group  <- 10L
+.grp_size   <- table(seurat_object$reference_label)
+.tiny       <- names(.grp_size)[.grp_size < .min_group]
+infercnv_small_groups <- .grp_size[.tiny]
+if (length(.tiny)) {
+  warning(sprintf("inferCNV: %d group(s) with fewer than %d cells left out of this run (%d cells): %s",
+                  length(.tiny), .min_group, sum(infercnv_small_groups),
+                  paste(sprintf("%s (%d)", .tiny, as.integer(infercnv_small_groups)), collapse = ", ")),
+          call. = FALSE)
+  seurat_object <- seurat_object[, !seurat_object$reference_label %in% .tiny]
+}
+
 # No keep-list: every cell is retained. Reference cells form the baseline, all
 # others are observations.
 .present   <- unique(seurat_object$reference_label)
@@ -715,7 +736,9 @@ pub_tiles(list(
 
 ```{r input-text, results = 'asis'}
 pub_step(
-  what = sprintf("Ran inferCNV (%s mode, HMM on, denoised) on %s cells, scoring every observed group against the reference lineages <b>%s</b>. Expression is averaged over windows of neighbouring genes, so a gain or loss of a chromosome segment shows up as a long run of higher or lower expression than the reference.", input_analysis_mode, pub_fmt(ncol(infercnv_object@expr.data)), paste(.ref_found, collapse = ", ")),
+  what = sprintf("Ran inferCNV (%s mode, HMM on, denoised) on %s cells, scoring every observed group against the reference lineages <b>%s</b>. Expression is averaged over windows of neighbouring genes, so a gain or loss of a chromosome segment shows up as a long run of higher or lower expression than the reference.%s", input_analysis_mode, pub_fmt(ncol(infercnv_object@expr.data)), paste(.ref_found, collapse = ", "),
+    if (length(infercnv_small_groups)) sprintf(" <b>Left out:</b> %s, each under %d cells in this input, too few for inferCNV (it fails on a one-cell group, and subclusters mode needs neighbours within a group); these %d cells get no inferCNV call.",
+      paste(sprintf("%s (%d)", names(infercnv_small_groups), as.integer(infercnv_small_groups)), collapse = ", "), .min_group, sum(infercnv_small_groups)) else ""),
   how = "inferCNV infers copy number from expression, so it is indirect: a strong, chromosome-arm-long block shared by many cells is a copy-number change; short or scattered signal is usually transcriptional. The reference must be genuinely diploid, or every call is shifted.")
 ```
 

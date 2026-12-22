@@ -1,6 +1,6 @@
 process INFERCNV {
 
-    tag "Performing INFERCNV analysis"
+    tag { patient ? "inferCNV: ${patient}" : "inferCNV: whole cohort" }
     label 'process_high'
     label 'process_high_memory'
 
