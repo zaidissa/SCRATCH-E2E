@@ -202,6 +202,28 @@ def resolveStages() {
 // Declared as a top-level FUNCTION, not a closure variable inside the workflow
 // body: Nextflow 26.x's strict parser reports "`stagePack` is not defined" for
 // the latter. Functions are declarations and resolve normally.
+// A copy of `path` whose location is fixed by its CONTENT, so -resume can
+// reuse the tasks that read it. Cirro's preprocess writes the merged metadata
+// table into a fresh launch directory on every run, and Nextflow's standard
+// cache keys a file by path, size and modification time -- so each relaunch
+// looked like new metadata and reran SEURAT_MERGE, doublets, normalization and
+// clustering (~7 h, Cirro 2026-12-22) with byte-identical input. The copy lives
+// under workDir/<md5 of the contents>/ and is written only when absent, so the
+// same table keeps the same path and timestamp across runs; an edited table
+// gets a new path and reruns, as it should. Same file name, so the task
+// scripts see exactly what they saw before.
+def contentAddressed(String path) {
+    def src = file(path, checkIfExists: true)
+    def md5 = java.security.MessageDigest.getInstance('MD5')
+                  .digest(src.bytes).encodeHex().toString()
+    def dst = file("${workflow.workDir}/scratch-inputs/${md5}/${src.name}")
+    if (!dst.exists()) {
+        dst.parent.mkdirs()
+        src.copyTo(dst)
+    }
+    return dst
+}
+
 def stagePack(ch, id, title) {
             ch.collect().ifEmpty([]).map { f ->
                 def files = (f instanceof List) ? f : [f]
@@ -368,7 +390,7 @@ workflow {
     if (run['qc']) {
         if (!params.input_exp_table)
             error "Stage 'qc' requires --input_exp_table <PATH/TO/metadata.csv>."
-        QC(ch_gex, Channel.fromPath(params.input_exp_table, checkIfExists: true), ch_page_config)
+        QC(ch_gex, Channel.of(contentAddressed(params.input_exp_table)), ch_page_config)
         ch_seurat = QC.out.seurat_rds
         // first(): a VALUE channel, so every stage that stages the store (cluster,
         // annotation, CNV) can read it, including per-population scType states.
