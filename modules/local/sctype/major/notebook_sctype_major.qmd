@@ -94,7 +94,10 @@ library(future)
 library(data.table)
 
 # Setting plan and memory limit
-options(future.globals.maxSize = n_memory*1024^3)
+# At least 64 GiB: Seurat sizes the closure it hands future by the frames that
+# hold the whole object (~3x the object), and this plan forks, so nothing is
+# copied. The 16 GiB default stopped ScaleData on Cirro (2026-10-16).
+options(future.globals.maxSize = max(64, n_memory) * 1024^3)
 plan("multicore", workers = n_threads)
 
 ```

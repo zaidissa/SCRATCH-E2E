@@ -69,6 +69,12 @@ thr_fold_change <- params$thr_fold_change
 # Dataflow/Computational parameters
 n_threads <- params$n_threads
 n_memory <- params$n_memory
+# Seurat's FindNeighbors, ScaleData and markers go through future.apply, which
+# refuses to start past future.globals.maxSize (500 MiB default). A large
+# lineage's PCA plus the object-sized closure Seurat hands over passes that
+# (SEURAT_CLUSTER died on it at ~1M cells, 2026-12-21). No plan is set here,
+# so nothing is copied; the cap only blocks.
+options(future.globals.maxSize = max(64, n_memory) * 1024^3)
 
 # Output parameters
 work_directory <- params$work_directory
