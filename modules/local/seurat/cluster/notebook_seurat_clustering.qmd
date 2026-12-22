@@ -68,6 +68,10 @@ thr_quantile <- params$thr_quantile
 # Dataflow/Computational parameters
 n_threads <- params$n_threads
 n_memory <- params$n_memory
+# FindNeighbors searches the Annoy index through future.apply, which refuses
+# to start past future.globals.maxSize (500 MiB default); at ~1M cells the PCA
+# matrix alone is 400 MiB. The plan is sequential, so nothing is copied.
+options(future.globals.maxSize = max(64, n_memory) * 1024^3)
 
 # Output parameters
 work_directory <- params$work_directory

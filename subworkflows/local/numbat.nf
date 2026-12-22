@@ -212,7 +212,15 @@ workflow NUMBAT {
                     def matched  = bam_keys.intersect(obj_keys)
                     def bam_only = bam_keys - obj_keys
                     def obj_only = obj_keys - bam_keys
-                    if (bam_only || obj_only) {
+                    if (!obj_keys) {
+                        // No library barcodes at all means NUMBAT_PREP never ran
+                        // (an earlier stage failed), not that every library was
+                        // dropped -- listing all BAMs as "dropped at QC" misled
+                        // the 2026-12-21 Cirro run, where SEURAT_CLUSTER failed.
+                        println "Numbat: no per-library barcodes were produced, so none of the " +
+                            "${bam_keys.size()} BAM librar(ies) can be phased. This follows from an " +
+                            "earlier failure (NUMBAT_PREP needs the annotated object); fix that error first."
+                    } else if (bam_only || obj_only) {
                         println "WARNING: Numbat will phase ${matched.size()} of " +
                             "${bam_keys.size()} BAM librar(ies). " +
                             (bam_only ? "No post-QC cells for: ${bam_only.join(', ')} -- dropped at QC " +

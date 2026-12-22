@@ -26,6 +26,16 @@ suppressPackageStartupMessages({ library(ggplot2) })
 
 .have <- function(pkg) requireNamespace(pkg, quietly = TRUE)
 
+# Seurat runs several steps through future.apply even with no parallel plan
+# (FindNeighbors' Annoy search, ScaleData, FindMarkers). future refuses to start
+# when the data a step would hand its workers exceeds future.globals.maxSize
+# (500 MiB by default), and a ~1M-cell PCA alone is 400 MiB, so FindNeighbors
+# aborted clustering on the 106-library cohort. Under the sequential and
+# multicore plans nothing is copied, so the cap protects nothing here. Notebooks
+# that set their own value afterwards still win.
+if (is.null(getOption("future.globals.maxSize")) || getOption("future.globals.maxSize") < 64 * 1024^3)
+  options(future.globals.maxSize = 64 * 1024^3)
+
 # The publication report system (scratch_pub.R) is loaded with this file, so a
 # notebook that predates it still gets its page style and its tables.
 if (!exists("pub_table", mode = "function")) local({
