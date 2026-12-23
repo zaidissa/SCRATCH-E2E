@@ -34,7 +34,7 @@
 #
 # Usage: numbat_figures.R <out_dir> <sample_id> <figdir> <datadir>
 #                         [genome] [n_cut_max] [min_clone_cells] [min_llr]
-#                         [exp_roll_k] [max_vector_cells]
+#                         [exp_roll_k] [max_vector_cells] [max_draw_cells]
 # ---------------------------------------------------------------------------
 
 suppressPackageStartupMessages({
@@ -47,7 +47,7 @@ suppressPackageStartupMessages({
 
 a <- commandArgs(trailingOnly = TRUE)
 if (length(a) < 4L) {
-  stop("usage: numbat_figures.R <out_dir> <sample_id> <figdir> <datadir> [genome] [n_cut_max] [min_clone_cells] [min_llr] [exp_roll_k] [max_vector_cells]")
+  stop("usage: numbat_figures.R <out_dir> <sample_id> <figdir> <datadir> [genome] [n_cut_max] [min_clone_cells] [min_llr] [exp_roll_k] [max_vector_cells] [max_draw_cells]")
 }
 
 out_dir    <- a[[1]]
@@ -63,6 +63,14 @@ exp_roll_k <- if (length(a) >= 9)  as.integer(a[[9]])  else 3L
 # cell per segment, so 10,000 cells x 60 segments is 600,000 vector rectangles
 # -- a PDF no viewer will open. The PNG is still drawn at full size.
 max_vec    <- if (length(a) >= 10) as.integer(a[[10]]) else 3000L
+# The per-cell heatmaps draw one segment per cell per CNV segment. At 140k
+# cells that is ~8M segments per heatmap, and the by-n_cut figure draws it
+# four more times: DFCI3 and DFCI5 ran into the 10 h limit (Cirro, 2026-12-20)
+# and lost their figures. Above this many cells both heatmaps are drawn from
+# a sample of cells, spread over the clones (every clone keeps at least 50
+# cells, or all of them), on Numbat's own tree pruned to those cells. The CNV
+# calls, tables and every other figure use all cells.
+max_draw   <- if (length(a) >= 11) as.integer(a[[11]]) else 20000L
 
 dir.create(figdir,  recursive = TRUE, showWarnings = FALSE)
 dir.create(datadir, recursive = TRUE, showWarnings = FALSE)
@@ -143,6 +151,83 @@ n_segs  <- if (!is.null(segs_consensus)) nrow(segs_consensus) else 0L
 message(sprintf("[%s] %s cell(s), %d consensus segment(s)",
                 sample_id, if (is.na(n_cells)) "?" else format(n_cells, big.mark = ","), n_segs))
 
+# ---- cell sample for the per-cell heatmaps --------------------------------
+# Numbat's single-cell tree restricted to `keep` cells, for drawing only.
+# Every node with no kept leaf below it is dropped; every remaining unary node
+# without a mutation is spliced out (parent and child joined, branch lengths
+# summed), so the tree stays binary as ape/ggtree expect. Mutation-bearing
+# nodes (`site` set) are kept, since mark_tumor_lineage() places the tumour
+# root on them. One top-down pass, O(nodes).
+prune_gtree <- function(g, keep) {
+  N  <- as.data.frame(tidygraph::activate(g, "nodes"))
+  E  <- as.data.frame(tidygraph::activate(g, "edges"))
+  n  <- nrow(N)
+  par <- rep(NA_integer_, n); par[E$to] <- E$from
+  len <- rep(0, n);           len[E$to] <- E$length
+  ig  <- igraph::graph_from_edgelist(cbind(E$from, E$to), directed = TRUE)
+  topo <- as.integer(igraph::topo_sort(ig, mode = "out"))
+  has <- N$leaf & N$name %in% keep
+  for (v in rev(topo)) if (!is.na(par[v]) && has[v]) has[par[v]] <- TRUE
+  nkid <- tabulate(par[has & !is.na(par)], nbins = n)      # kept children per node
+  site_ok <- if ("site" %in% names(N)) !is.na(N$site) else rep(FALSE, n)
+  stay <- has & (N$leaf | nkid >= 2 | (nkid == 1 & site_ok))
+  # nearest kept ancestor, and the summed branch length to it
+  anc <- rep(NA_integer_, n); dist <- rep(0, n)
+  for (v in topo) {
+    p <- par[v]; if (is.na(p)) next
+    if (stay[p]) { anc[v] <- p; dist[v] <- len[v] } else { anc[v] <- anc[p]; dist[v] <- dist[p] + len[v] }
+  }
+  ids  <- which(stay)
+  root <- ids[is.na(anc[ids])]
+  if (length(root) != 1) stop("pruned tree has ", length(root), " roots")
+  new  <- match(seq_len(n), ids)
+  ch   <- setdiff(ids, root)
+  E2 <- data.frame(from = new[anc[ch]], to = new[ch], leaf = N$leaf[ch], length = dist[ch])
+  if ("compartment" %in% names(N)) E2$compartment <- N$compartment[ch]
+  N2 <- N[ids, , drop = FALSE]
+  # carry mutations of a dropped root path onto the new root's root edge
+  if (!is.na(par[root]) && "n_mut" %in% names(N)) {
+    a <- par[root]; while (!is.na(a)) { N2$n_mut[new[root]] <- N2$n_mut[new[root]] + N$n_mut[a]; a <- par[a] }
+  }
+  # scistreer::to_phylo numbers internal nodes in sorted-name order and ape
+  # needs the root first; numbat's root is "Node1", which sorts first. Rename
+  # so the (possibly new) root is Node1.
+  inner <- which(!N2$leaf); r2 <- new[root]
+  N2$name[inner] <- paste0("Node", match(inner, c(r2, setdiff(inner, r2))))
+  if ("root" %in% names(N2)) N2$root <- seq_len(nrow(N2)) == r2
+  if ("id" %in% names(N2)) N2$id <- seq_len(nrow(N2))
+  rownames(N2) <- NULL
+  tidygraph::tbl_graph(nodes = N2, edges = E2, directed = TRUE)
+}
+
+draw_cells <- NULL
+if (!is.na(n_cells) && n_cells > max_draw && max_draw > 0) {
+  set.seed(1)
+  cl <- if (!is.null(clone_post) && nrow(clone_post) > 0 && "clone_opt" %in% names(clone_post))
+          setNames(as.character(clone_post$clone_opt), clone_post$cell) else NULL
+  all_cells <- unique(joint_post$cell)
+  grp <- if (!is.null(cl)) cl[all_cells] else rep("all", length(all_cells))
+  grp[is.na(grp)] <- "none"
+  per <- split(all_cells, grp)
+  want <- vapply(per, function(x) min(length(x), max(50L, round(max_draw * length(x) / length(all_cells)))), numeric(1))
+  draw_cells <- unlist(Map(function(x, k) if (length(x) <= k) x else sample(x, k), per, want), use.names = FALSE)
+  message(sprintf("[%s] per-cell heatmaps drawn from %s of %s cells (per clone: %s)", sample_id,
+                  format(length(draw_cells), big.mark = ","), format(n_cells, big.mark = ","),
+                  paste(sprintf("%s %d/%d", names(per), as.integer(want), lengths(per)), collapse = ", ")))
+}
+# The tree, posteriors and clone table restricted to draw_cells (unchanged
+# when no sample is needed). A pruning failure falls back to all cells.
+draw_set <- function(g, jp, cp) {
+  if (is.null(draw_cells)) return(list(g = g, jp = jp, cp = cp))
+  g2 <- tryCatch(prune_gtree(g, draw_cells), error = function(e) {
+    message(sprintf("[%s] tree pruning failed (%s); drawing all cells", sample_id, conditionMessage(e))); NULL })
+  if (is.null(g2)) return(list(g = g, jp = jp, cp = cp))
+  list(g = g2, jp = jp[jp$cell %in% draw_cells, ],
+       cp = if (is.null(cp)) NULL else cp[cp$cell %in% draw_cells, ])
+}
+drawn_note <- if (is.null(draw_cells)) NA_character_ else
+  sprintf("drawn from %d of %d cells (sampled across clones)", length(draw_cells), n_cells)
+
 # ---- figure harness -------------------------------------------------------
 manifest <- list()
 
@@ -203,7 +288,8 @@ fig <- function(name, need, width, height, expr, vector = TRUE, dpi = 300) {
     message(sprintf("[%s] %-24s FAILED on write: %s", sample_id, name,
                     trimws(gsub("\\s+", " ", as.character(ok)))))
   } else {
-    manifest[[name]] <<- data.table(sample = sample_id, figure = name, status = "drawn", reason = NA_character_)
+    manifest[[name]] <<- data.table(sample = sample_id, figure = name, status = "drawn",
+                                    reason = if (name %in% c("phylo_heatmap", "phylo_heatmap_by_ncut")) drawn_note else NA_character_)
     message(sprintf("[%s] %-24s drawn", sample_id, name))
   }
   invisible(NULL)
@@ -228,10 +314,13 @@ fig("phylo_heatmap",
     list(gtree = gtree, joint_post = joint_post, segs_consensus = segs_consensus),
     width = 12, height = max(5, min(12, 4 + n_segs / 15)),
     vector = !dense,
-    plot_phylo_heatmap(gtree = gtree, joint_post = joint_post,
-                       segs_consensus = segs_consensus, clone_post = clone_post,
-                       clone_bar = TRUE, clone_stack = clone_stack,
-                       p_min = 0.9))
+    {
+      ds <- draw_set(gtree, joint_post, clone_post)
+      plot_phylo_heatmap(gtree = ds$g, joint_post = ds$jp,
+                         segs_consensus = segs_consensus, clone_post = ds$cp,
+                         clone_bar = TRUE, clone_stack = clone_stack,
+                         p_min = 0.9)
+    })
 
 # 2. The same heatmap re-cut at 1..n clones. Numbat's clone count is a CHOICE,
 #    not a measurement: this is the figure that shows what that choice costs.
@@ -243,13 +332,40 @@ if (n_cut_max >= 2L) {
       width = 7 * min(2, n_cut_max), height = 5 * ceiling(n_cut_max / 2),
       vector = FALSE,
       {
-        plots <- lapply(seq_len(n_cut_max), function(k) {
-          nb$cutree(n_cut = k)
-          nb$plot_phylo_heatmap() + ggtitle(paste0("n_cut = ", k))
+        # nb$cutree(k) = get_gtree(treeML, P, n_cut = k), and get_gtree first
+        # recomputes the posterior over the WHOLE single-cell tree
+        # (get_tree_post), which does not depend on k -- only
+        # simplify_history() does. Four cuts paid for it four times; at
+        # 100k+ cells that alone ran this figure into the 10 h limit. Compute
+        # it once and run the k-specific steps per cut, with the same
+        # functions in the same order, so each tree is the one cutree() would
+        # build. Clone posteriors are needed only for the cells drawn.
+        # Falls back to cutree() if this numbat build lacks the internals.
+        ns <- asNamespace("numbat"); nf <- function(x) get(x, envir = ns)
+        ep <- nb$exp_post; ap <- nb$allele_post
+        if (!is.null(draw_cells)) { ep <- ep[ep$cell %in% draw_cells, ]; ap <- ap[ap$cell %in% draw_cells, ] }
+        cut_tree <- tryCatch({
+          tp <- nf("get_tree_post")(nb$treeML, nb$P)
+          function(k) {
+            G_m <- nf("simplify_history")(nf("get_mut_graph")(tp$gtree), tp$l_matrix, max_cost = 0, n_cut = k)
+            G_m <- nf("label_genotype")(G_m)
+            mut_nodes <- igraph::as_data_frame(G_m, "vertices") %>%
+              dplyr::select(name = node, site = label, clone = clone, GT = GT)
+            gk <- nf("mark_tumor_lineage")(nf("mut_to_tree")(tp$gtree, mut_nodes))
+            list(g = gk, cp = nf("get_clone_post")(gk, ep, ap))
+          }
+        }, error = function(e) {
+          message(sprintf("[%s] shared tree posterior unavailable (%s); using cutree() per cut",
+                          sample_id, conditionMessage(e)))
+          function(k) { nb$cutree(n_cut = k); out <- list(g = nb$gtree, cp = nb$clone_post); nb$cutree(n_cut = 0); out }
         })
-        # cutree() mutates the object, so put it back the way it was found;
-        # anything drawn after this would otherwise silently use n_cut_max.
-        nb$cutree(n_cut = 0)
+        plots <- lapply(seq_len(n_cut_max), function(k) {
+          ck <- cut_tree(k)
+          ds <- draw_set(ck$g, nb$joint_post, ck$cp)
+          plot_phylo_heatmap(gtree = ds$g, joint_post = ds$jp,
+                             segs_consensus = nb$segs_consensus, clone_post = ds$cp) +
+            ggtitle(paste0("n_cut = ", k))
+        })
         wrap_plots(plots, ncol = min(2, n_cut_max))
       })
 }
