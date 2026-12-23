@@ -134,7 +134,7 @@ workflow NUMBAT {
             ch_helpers = Channel.value(
                 file("${projectDir}/assets/viz/scratch_report.R", checkIfExists: true))
 
-            NUMBAT_PREP(ch_annotated_object.first(), ch_helpers, ch_bpcells_store)
+            NUMBAT_PREP(ch_annotated_object.collect(flat: false).map { it[0] }, ch_helpers, ch_bpcells_store)
 
             // ---------------------------------------------------------------
             // GROUPING. Numbat runs per INDIVIDUAL, over all of that

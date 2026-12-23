@@ -22,7 +22,7 @@ workflow STRATIFY {
             "${projectDir}/modules/local/stratify/stratify_compartments.qmd", checkIfExists: true)
 
         STRATIFY_COMPARTMENTS(
-            ch_annotated_object.first(),
+            ch_annotated_object.collect(flat: false).map { it[0] },
             ch_bpcells_store,
             ch_notebook,
             ch_page_config,
