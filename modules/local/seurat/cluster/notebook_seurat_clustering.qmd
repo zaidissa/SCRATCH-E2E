@@ -255,6 +255,15 @@ reduction_variable <- integration_method(method = input_integration_dimension)
 
 ```{r finding_neighbors, results = "hide"}
 
+# Seurat sizes its parallelism by future::nbrOfWorkers(): FindNeighbors splits
+# the Annoy search over future workers, and RunUMAP hands uwot
+# n_threads = nbrOfWorkers(). With no plan set that is 1, so the task's CPUs
+# sat idle through both. A forking plan (nothing is copied) uses them. Neither
+# result depends on the thread count: the Annoy search is deterministic, and
+# uwot's SGD stays single-threaded (n_sgd_threads is not raised), so the
+# graph, clusters and UMAP are unchanged.
+.prev_plan <- future::plan(future::multicore, workers = max(1L, as.integer(n_threads)))
+
 # Finding clusters
 seurat_object <- FindNeighbors(
   object = seurat_object, 
@@ -276,6 +285,7 @@ seurat_object <- RunUMAP(
   dims = 1:thr_npc,
   seed.use = random_seed
 )
+future::plan(.prev_plan)
 
 ```
 
@@ -414,7 +424,7 @@ cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s
             htmltools::htmlEscape(project_name), pub_fmt(n_cells), n_lib, if (has_pt) sprintf(" · %d individuals", length(inds)) else ""))
 nflag <- sum(pur$flag); nlow <- sum(qc$low_q)
 pub_verdict(if (nflag > K / 3 || nlow) "warning" else "good", sprintf("%d CLUSTERS", K),
-            sprintf("Leiden clustering at resolution <b>%s</b> on the first <b>%s</b> dimensions of <code>%s</code> found %d clusters, from %s to %s cells.%s%s",
+            sprintf("Louvain clustering at resolution <b>%s</b> on the first <b>%s</b> dimensions of <code>%s</code> found %d clusters, from %s to %s cells.%s%s",
                     thr_resolution, thr_npc, reduction_variable, K, pub_fmt(min(pur$cells)), pub_fmt(max(pur$cells)),
                     if (nflag) sprintf(" <b>%d %s drawn almost entirely (≥ 90%%) from one %s</b>; in a tumour that is expected for malignant cells, elsewhere it points to batch.", nflag, if (nflag == 1) "cluster is" else "clusters are", grp) else "",
                     if (nlow) sprintf(" <b>%d %s few genes or a high mitochondrial share</b> for the cohort: damaged cells, or naturally small cells such as platelets, red cells or neutrophils (check its marker genes before removing it).", nlow, if (nlow == 1) "cluster has" else "clusters have") else ""))
@@ -437,7 +447,7 @@ if (length(.kept_ondisk))
 
 ```{r umap-text, results = 'asis'}
 pub_step(
-  what = sprintf("Built a shared-nearest-neighbour graph on the first %s dimensions of <code>%s</code>, cut it into clusters with the Leiden algorithm at resolution %s, and drew a UMAP from the same dimensions.", thr_npc, reduction_variable, thr_resolution),
+  what = sprintf("Built a shared-nearest-neighbour graph on the first %s dimensions of <code>%s</code>, cut it into clusters with the Louvain algorithm (Seurat default, 10 random starts) at resolution %s, and drew a UMAP from the same dimensions.", thr_npc, reduction_variable, thr_resolution),
   how = "UMAP places similar cells near each other, but distances between distant groups and the size of a cloud carry no meaning. Use it to see which clusters are distinct and which blend; read cluster sizes and compositions from the bar charts, not from the picture. Click a legend entry to hide a cluster; double-click to show only that one.")
 ```
 

@@ -112,6 +112,32 @@ seurat_object <- ScaleData(seurat_object)
 ```
 
 ```{r dimensionality_reduction, results = "hide"}
+# On a BPCells object scale.data is a LAZY chain (subset to the variable genes
+# -> log-normalise -> centre/scale/clip) over the counts on disk, and irlba
+# multiplies by it a few hundred times -- every multiplication re-reads and
+# re-transforms the whole counts store. That was most of this step's ~3.5 h on
+# the 106-library cohort; on a 20x-replicated test store RunPCA took 565 s lazy
+# against 23 s for normalisation, variable genes and scaling together.
+# So the scaled matrix (variable genes x cells, ~17 GB at 1M cells) is held in
+# memory for the PCA when it fits, and the lazy layer is put back afterwards so
+# the saved object is the same as before. Same values, so the same PCs.
+.mem_limit_gb <- tryCatch({
+  f <- c("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
+  v <- suppressWarnings(as.numeric(readLines(f[file.exists(f)][1], n = 1)))
+  if (is.na(v) || v > 2^50) NA_real_ else v / 1024^3
+}, error = function(e) NA_real_)
+.lazy_scale <- SeuratObject::LayerData(seurat_object, layer = "scale.data")
+.dense_gb <- 8 * as.numeric(nrow(.lazy_scale)) * ncol(.lazy_scale) / 1024^3
+.densify <- methods::is(.lazy_scale, "IterableMatrix") &&
+  (is.na(.mem_limit_gb) || 3 * .dense_gb < .mem_limit_gb)
+if (.densify) {
+  message(sprintf("scale.data held in memory for PCA: %.1f GB (task limit %s GB)", .dense_gb,
+                  if (is.na(.mem_limit_gb)) "unknown" else round(.mem_limit_gb)))
+  SeuratObject::LayerData(seurat_object, layer = "scale.data") <- as.matrix(.lazy_scale)
+} else if (methods::is(.lazy_scale, "IterableMatrix")) {
+  message(sprintf("scale.data (%.1f GB dense) does not fit in %s GB; PCA streams it from disk",
+                  .dense_gb, round(.mem_limit_gb)))
+}
 seurat_object <- RunPCA(seurat_object, verbose = FALSE, npcs = thr_n_dimensions)
 ```
 
@@ -149,6 +175,12 @@ total_var <- tryCatch({
   }
 }, error = function(e) length(VariableFeatures(seurat_object)))
 varexp <- sdev^2 / total_var; cumvar <- cumsum(varexp)
+# Put the on-disk scale.data back (see dimensionality_reduction): the saved
+# object stays as small as before and downstream steps see the same layer.
+if (isTRUE(.densify)) {
+  SeuratObject::LayerData(seurat_object, layer = "scale.data") <- .lazy_scale
+  gc()
+}
 # Knee: the point furthest from the straight line joining the first and last
 # PC of the scree curve. Reproducible, unlike an elbow chosen by eye.
 knee_of <- function(y) {
