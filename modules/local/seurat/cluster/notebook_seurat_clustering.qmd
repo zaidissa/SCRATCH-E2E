@@ -282,7 +282,7 @@ seurat_object <- FindNeighbors(
 # parameter -- the same RBConfiguration objective Seurat's Leiden optimises --
 # so `resolution` keeps its meaning. Labels follow Seurat's FindClusters
 # conventions: 0-based by decreasing size, singletons merged into their
-# nearest cluster (Seurat's own GroupSingletons), stored as
+# nearest cluster (Seurat's GroupSingletons rule), stored as
 # <graph>_res.<resolution> (or cluster.name), in seurat_clusters and Idents.
 scratch_leiden <- function(object, graph.name, resolution, cluster.name = NULL,
                            seed = 0, n_iter = 10) {
@@ -295,8 +295,25 @@ scratch_leiden <- function(object, graph.name, resolution, cluster.name = NULL,
   sz <- sort(table(m), decreasing = TRUE)
   ids <- setNames(seq_along(sz) - 1L, names(sz))[as.character(m)]
   names(ids) <- colnames(A)
-  ids <- Seurat:::GroupSingletons(ids = factor(ids), SNN = A, group.singletons = TRUE, verbose = FALSE)
-  ids <- setNames(as.character(ids), colnames(A))   # GroupSingletons drops the names
+  # Singletons (clusters of one cell) join the cluster they are most connected
+  # to: mean SNN weight to that cluster's cells, ties broken at random with
+  # seed 1 -- Seurat's GroupSingletons rule. Seurat's own function is not
+  # called: given a factor it loses the cell names (`ids == i` drops them), so
+  # it errors as soon as a singleton exists, and its cell-by-cluster loop is
+  # far too slow for a million cells. Here it is one sparse product.
+  tab <- table(ids)
+  single <- as.integer(names(tab)[tab == 1L])
+  if (length(single) && length(single) < length(tab)) {
+    keep <- setdiff(as.integer(names(tab)), single)
+    si <- which(ids %in% single)
+    kk <- match(ids, keep); ok <- !is.na(kk)
+    Ind <- Matrix::sparseMatrix(i = which(ok), j = kk[ok], x = 1, dims = c(length(ids), length(keep)))
+    conn <- as.matrix(A[si, , drop = FALSE] %*% Ind)
+    conn <- sweep(conn, 2, as.numeric(tab[as.character(keep)]), "/")
+    pick <- apply(conn, 1, function(r) { w <- which(r == max(r)); set.seed(1); w[sample.int(length(w), 1L)] })
+    ids[si] <- keep[pick]
+  }
+  ids <- setNames(as.character(ids), colnames(A))
   ids <- setNames(factor(ids, levels = as.character(sort(as.integer(unique(ids))))), names(ids))
   col <- if (is.null(cluster.name)) sprintf("%s_res.%s", graph.name, resolution) else cluster.name
   object[[col]] <- ids[colnames(object)]
