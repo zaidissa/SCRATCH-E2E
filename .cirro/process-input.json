@@ -51,5 +51,7 @@
   "data_type": "$.params.dataset.paramJson.stage_range.data_type",
   "numbat_gene_min_frac": "$.params.dataset.paramJson.cnv_parameters.numbat_gene_min_frac",
   "numbat_min_snp_reads": "$.params.dataset.paramJson.cnv_parameters.numbat_min_snp_reads",
-  "numbat_retry_min_snp_reads": "$.params.dataset.paramJson.cnv_parameters.numbat_retry_min_snp_reads"
+  "numbat_retry_min_snp_reads": "$.params.dataset.paramJson.cnv_parameters.numbat_retry_min_snp_reads",
+  "numbat_min_cpm": "$.params.dataset.paramJson.cnv_parameters.numbat_min_cpm",
+  "numbat_retry_min_cpm": "$.params.dataset.paramJson.cnv_parameters.numbat_retry_min_cpm"
 }

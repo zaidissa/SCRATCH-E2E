@@ -510,6 +510,7 @@ process NUMBAT_RUN {
         # too few SNP reads: from attempt 1 if numbat_min_snp_reads > 0, and on a
         # retry at max(retry threshold, first-attempt threshold).
         export NUMBAT_GENE_MIN_FRAC=${params.numbat_gene_min_frac}
+        export NUMBAT_MIN_CPM=${task.attempt > 1 ? params.numbat_retry_min_cpm : params.numbat_min_cpm}
         export NUMBAT_CELL_MIN_SNP_READS=${task.attempt > 1 ? Math.max(params.numbat_retry_min_snp_reads as int, params.numbat_min_snp_reads as int) : (params.numbat_min_snp_reads as int)}
 
         # Echo the parameters BEFORE running. bin/ IS hashed per referenced
@@ -518,7 +519,7 @@ process NUMBAT_RUN {
         # anywhere, and an earlier 3-hour run reported a result for a threshold
         # it never used. This line puts the values in .command.log within
         # seconds of the task starting.
-        echo "[numbat] group=${group_id} libraries=${alleleList.size()} min_LLR=${params.numbat_min_llr} max_entropy=${params.numbat_max_entropy} min_cells=${params.numbat_min_cells} t=${params.numbat_t} max_iter=${params.numbat_max_iter} init_dist=${params.numbat_init_dist} init_k=${params.numbat_init_k} skip_nj=${params.numbat_skip_nj} cpus=${task.cpus} attempt=${task.attempt} gene_min_frac=${params.numbat_gene_min_frac} min_snp_reads=${task.attempt > 1 ? Math.max(params.numbat_retry_min_snp_reads as int, params.numbat_min_snp_reads as int) : (params.numbat_min_snp_reads as int)}"
+        echo "[numbat] group=${group_id} libraries=${alleleList.size()} min_LLR=${params.numbat_min_llr} max_entropy=${params.numbat_max_entropy} min_cells=${params.numbat_min_cells} t=${params.numbat_t} max_iter=${params.numbat_max_iter} init_dist=${params.numbat_init_dist} init_k=${params.numbat_init_k} skip_nj=${params.numbat_skip_nj} cpus=${task.cpus} attempt=${task.attempt} gene_min_frac=${params.numbat_gene_min_frac} min_cpm=${task.attempt > 1 ? params.numbat_retry_min_cpm : params.numbat_min_cpm} min_snp_reads=${task.attempt > 1 ? Math.max(params.numbat_retry_min_snp_reads as int, params.numbat_min_snp_reads as int) : (params.numbat_min_snp_reads as int)}"
 
         # If the R parent is killed (OOM), its forked mclapply workers survive,
         # keep the task's stdout open, and the Batch job never ends: on Cirro

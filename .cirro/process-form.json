@@ -417,9 +417,23 @@
           "numbat_retry_min_snp_reads": {
             "type": "integer",
             "title": "Numbat cell filter on a retry: minimum SNP reads per cell",
-            "default": 20,
+            "default": 10,
             "minimum": 0,
-            "description": "Applied only when an individual's first Numbat attempt failed (usually memory): the retry leaves out cells below this many SNP reads. 0 disables the retry filter. If the first-attempt value above is higher, that value is used."
+            "description": "Applied only when an individual's first Numbat attempt failed (usually memory): the retry leaves out cells below this many SNP reads (10 removed ~8% of cells in testing; 20 removed ~24%). 0 disables it. If the first-attempt value above is higher, that value is used."
+          },
+          "numbat_min_cpm": {
+            "type": "number",
+            "title": "Numbat gene cutoff: counts per million (first attempt)",
+            "default": 2,
+            "minimum": 0.5,
+            "description": "Numbat keeps a gene only if its pooled expression reaches this many counts per million (Numbat's own default is 2). Higher keeps fewer genes: 3 keeps ~93%, 5 ~82%, 10 ~62% (lower resolution for short focal CNVs)."
+          },
+          "numbat_retry_min_cpm": {
+            "type": "number",
+            "title": "Numbat gene cutoff on a retry: counts per million",
+            "default": 3,
+            "minimum": 0.5,
+            "description": "Used instead of the value above only when an individual's first Numbat attempt failed. 3 keeps ~93% of genes."
           }
         }
       },

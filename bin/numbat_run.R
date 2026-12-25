@@ -327,6 +327,29 @@ local({
                   group_id, max_len))
 })
 
+# numbat:::filter_genes keeps a gene when its pooled expression reaches
+# min_both = 2 counts per million in both the observed cells and the
+# reference (or is above average in either). The 2 is hard-coded; expose it as
+# NUMBAT_MIN_CPM (the pipeline sets 2 on the first attempt and
+# numbat_retry_min_cpm, default 3, on a retry). Measured on a 10,624-cell
+# library: 2 -> 11,096 genes, 3 -> 10,303 (93%), 5 -> 9,067, 10 -> 6,918.
+local({
+  min_cpm <- suppressWarnings(as.numeric(Sys.getenv("NUMBAT_MIN_CPM", "2")))
+  if (is.na(min_cpm) || min_cpm <= 0) min_cpm <- 2
+  if (min_cpm != 2) {
+    f <- get("filter_genes", envir = asNamespace("numbat"))
+    src <- deparse(f)
+    if (sum(grepl("min_both = 2", src, fixed = TRUE)) == 1L) {
+      g <- eval(parse(text = sub("min_both = 2", sprintf("min_both = %s", min_cpm), src, fixed = TRUE)))
+      environment(g) <- environment(f)
+      utils::assignInNamespace("filter_genes", g, ns = "numbat")
+      message(sprintf("[%s] Numbat gene cutoff: %s counts per million (Numbat default 2)", group_id, min_cpm))
+    } else {
+      message(sprintf("[%s] WARNING: could not set Numbat's gene cutoff (filter_genes changed in this numbat build); using its default 2", group_id))
+    }
+  }
+})
+
 init_dist <- tolower(Sys.getenv("NUMBAT_INIT_DIST", "numbat"))
 init_pcs  <- suppressWarnings(as.integer(Sys.getenv("NUMBAT_INIT_PCS", "50")))
 # Numbat's own exp_hclust calls stats::hclust, so above the limit it cannot be
@@ -472,7 +495,7 @@ data.table::fwrite(data.table(
   group = group_id, genes_before = f_genes0, genes_after = nrow(count_mat),
   genes_removed_low_detection = n_lowgene, genes_removed_hla = n_hla, gene_min_detect_frac = gene_min_frac,
   cells_before = f_cells0, cells_after = ncol(count_mat), cells_removed_low_snp_reads = n_lowcell,
-  cell_min_snp_reads = cell_min_reads,
+  cell_min_snp_reads = cell_min_reads, numbat_min_cpm = suppressWarnings(as.numeric(Sys.getenv("NUMBAT_MIN_CPM", "2"))),
   dense_values_before = as.numeric(f_genes0) * f_cells0, dense_values_after = as.numeric(nrow(count_mat)) * ncol(count_mat)),
   file.path(out_sub, "numbat_input_filters.tsv"), sep = "\t")
 message(sprintf(paste("[%s] input filters: genes %s -> %s (%s below %.1f%% detection, %s HLA);",
