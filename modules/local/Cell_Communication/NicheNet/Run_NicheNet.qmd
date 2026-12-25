@@ -1,30 +1,23 @@
 ---
-title: "SCRATCH CellComm - NicheNet"
-author: "Syed Shujaat Ali Zaidi"
+title: "Cell–cell communication: NicheNet ligand activity"
+subtitle: "SCRATCH · cell communication stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
-  message: true
+  message: false
   daemon: false
 format:
   html:
-    embed-resources: true  # Change this to true
-    self-contained: true    # Keep for compatibility
-    keep-md: false
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-  match: auto
-  effect: zoom
-  loop: true
+    number-sections: true
+    embed-resources: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   # -----------------
   # Required inputs
@@ -124,7 +117,7 @@ params:
 # staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -134,6 +127,7 @@ local({
 ```
 
 ```{r}
+#| include: false
 suppressPackageStartupMessages({
 library(Seurat)
 library(SeuratObject)
@@ -505,13 +499,9 @@ weighted_networks = weighted_networks)
 }
 ```
 
-##What this notebook does
-##Takes an analysis-ready Seurat object (batch corrected, annotated).
-##Uses NicheNet to rank ligands that best explain a receiver’s response gene program.
-##Uses LIANA (expected upstream) to restrict candidate ligands to LR-supported ligands (sender→receiver). If LIANA is missing or too restrictive, it falls back to expression+LR prior only.
-##Automatically selects receivers and senders unless the user provides a genes of interest program or manual receivers/senders.
 
 ```{r}
+#| include: false
 # ---- required ----
 
 stopifnot(!is.null(params$seurat_object), file.exists(params$seurat_object))
@@ -640,9 +630,8 @@ all_receptors <- unique(lr_network$to)
 ```
 
 
-##Receiver program mode
-##If genes_of_interest is provided (non-empty), we use it as the receiver program and switch to "geneset" mode automatically. Otherwise we use receiver-specific DE (Case vs Control) like the tutorial.
 ```{r}
+#| include: false
 goi <- parse_list(params$genes_of_interest)
 
 receiver_program_mode <- params$receiver_program_mode
@@ -657,11 +646,9 @@ if (length(goi) > 10) " ..." else "")
 ```
 
 
-##Automatic receiver selection (default)
-##If receiver_program_mode == "geneset": receivers are selected by GOI expression enrichment (average GOI expression per celltype).
-##If receiver_program_mode == "de": receivers are selected by DE burden (number of up genes in Case vs Control) — same idea as the vignette where you define a receiver response.
 
 ```{r problem}
+#| include: false
 # Score receiver candidates
 
 score_receivers_by_goi <- function(ct) {
@@ -712,6 +699,7 @@ receiver_metrics <- tibble(celltype = celltypes)
 ```
 
 ```{r problem 1}
+#| include: false
 # Always use layer if present; fallback to slot for older objects
 `%||%` <- function(a, b) if (!is.null(a)) a else b
 slot_or_layer <- params$layer %||% params$slot %||% "data"
@@ -842,6 +830,7 @@ write_csv(receiver_metrics, file.path("data/nichenet", "auto_receiver_metrics.cs
 ```
 
 ```{r problem2}
+#| include: false
 p_recv <- receiver_metrics %>%
 mutate(celltype = factor(celltype, levels = rev(celltype))) %>%
 ggplot(aes(x = celltype, y = receiver_score)) +
@@ -873,10 +862,9 @@ receivers
 ```
 
 
-##Automatic sender selection (default)
-##Senders are chosen as the top celltypes by outgoing LR count from LIANA (preferred) or by abundance if LIANA is missing.
 
 ```{r}
+#| include: false
 manual_senders <- parse_list(params$manual_senders)
 
 sender_score_table <- tibble(celltype = celltypes) %>%
@@ -922,16 +910,12 @@ if (length(out_sorted) == 0) all_others else out_sorted
 }
 ```
 
-##NicheNet per receiver (tutorial-aligned core steps)
-##For each receiver:
-##define response program (DE or GOI)
-##define expressed ligands in senders and expressed receptors in receiver
-##compute candidate ligands (expression + LR prior), then restrict using LIANA (directional), fallback if too few
-##compute ligand activities (AUPR)
-##visualize: activity ranking, ligand-target heatmap, ligand-receptor heatmap, LR support plot, network graph
 
 ```{r}
+#| include: false
 niche_summary <- list()
+# Kept for the report section only; nothing here is written to disk.
+nn_keep <- list(); nn_skip <- list()
 
 for (receiver_ct in receivers) {
 
@@ -968,6 +952,7 @@ if (!(condition_ref %in% names(tab_cond)) ||
     tab_cond[[condition_ref]] < params$min_cells_per_condition_in_receiver ||
     tab_cond[[condition_test]] < params$min_cells_per_condition_in_receiver) {
   warning("Skipping receiver ", receiver_ct, ": insufficient cells per condition.")
+  nn_skip[[receiver_ct]] <- "fewer than min_cells_per_condition_in_receiver cells in one of the two conditions"
   next
 }
 
@@ -1018,6 +1003,7 @@ de_tbl <- de
 
 if (length(geneset_oi) < 10) {
 warning("Skipping receiver ", receiver_ct, ": geneset_oi too small after filtering (", length(geneset_oi), ").")
+nn_skip[[receiver_ct]] <- paste0("only ", length(geneset_oi), " response genes after filtering (10 needed)")
 next
 }
 
@@ -1084,6 +1070,7 @@ write_csv(
 
 if (length(potential_ligands) < 5) {
 warning("Skipping receiver ", receiver_ct, ": too few potential ligands (", length(potential_ligands), ").")
+nn_skip[[receiver_ct]] <- paste0("only ", length(potential_ligands), " candidate ligands (5 needed)")
 next
 }
 
@@ -1244,17 +1231,21 @@ if (nrow(lr_supported) > 0) {
 
 if (isTRUE(params$plot_ligand_target_heatmap)) {
 top_ligs_hm <- ligand_activities %>% slice_head(n = as.integer(params$heatmap_ligands)) %>% pull(test_ligand)
-top_ligs_hm <- intersect(top_ligs_hm, rownames(ligand_target_matrix))
+# ligand_target_matrix is TARGETS (rows) x LIGANDS (columns), the nichenetr
+# convention (33,354 x 1,226 here). This used to index it [ligand, ], which
+# returned the ligands REGULATING the gene of that name (ICAM1 -> IFNG, TNF,
+# IL1B ...) and plotted them as its targets. Ligand activities were unaffected.
+top_ligs_hm <- intersect(top_ligs_hm, colnames(ligand_target_matrix))
 
 
 top_targets <- function(lig, n = 40) {
-  v <- ligand_target_matrix[lig, , drop = TRUE]
+  v <- ligand_target_matrix[, lig, drop = TRUE]
   names(sort(v, decreasing = TRUE))[1:min(n, length(v))]
 }
 
 targets_union <- unique(unlist(map(top_ligs_hm, top_targets, n = as.integer(params$heatmap_targets_per_ligand))))
 
-lt_mat <- ligand_target_matrix[top_ligs_hm, targets_union, drop = FALSE]
+lt_mat <- t(as.matrix(ligand_target_matrix[targets_union, top_ligs_hm, drop = FALSE]))
 
 # Prefer targets that are in the receiver program if enough overlap
 lt_in_prog <- lt_mat[, colnames(lt_mat) %in% geneset_oi, drop = FALSE]
@@ -1409,8 +1400,9 @@ lr_edges <- lr_network %>%
 
 # ligand->targets (top targets per ligand, intersect program if possible)
 top_targets_per_lig <- function(lig, n = 20) {
-  if (!lig %in% rownames(ligand_target_matrix)) return(character(0))
-  v <- ligand_target_matrix[lig, , drop = TRUE]
+  # Column, not row: see the orientation note on the ligand-target heatmap above.
+  if (!lig %in% colnames(ligand_target_matrix)) return(character(0))
+  v <- ligand_target_matrix[, lig, drop = TRUE]
   tg <- names(sort(v, decreasing = TRUE))[1:min(n, length(v))]
   tg <- intersect(tg, geneset_oi)
   if (length(tg) < 5) tg <- names(sort(v, decreasing = TRUE))[1:min(n, length(v))]
@@ -1456,10 +1448,15 @@ if (nrow(edges) > 0) {
 # -----------------------------
 
 niche_summary[[receiver_ct]] <- gene_set_summary
+nn_keep[[receiver_ct]] <- list(senders = senders, geneset_oi = geneset_oi,
+                               ligand_activities = ligand_activities,
+                               expressed_receptors = expressed_receptors,
+                               sender_cells = sender_cells, receiver_cells = receiver_cells)
 }
 ```
 
 ```{r summary}
+#| include: false
 niche_summary_df <- bind_rows(niche_summary)
 write_csv(niche_summary_df, file.path("data/nichenet", "nichenet_summary.csv"))
 write_csv(niche_summary_df, file.path("data", "nichenet_summary.csv"))
@@ -1469,6 +1466,7 @@ niche_summary_df
 ```
 
 ```{r}
+#| include: false
 out_rds <- paste0(params$project_name, "_nichenet_done.rds")
 saveRDS(list(done=TRUE,
 receivers=receivers,
@@ -1479,231 +1477,401 @@ out_rds
 ```
 
 ```{r}
+#| include: false
 sessionInfo()
 ```
 
-
-
-# What NicheNet found
-
-NicheNet asks a different question from LIANA. LIANA ranks ligand-receptor pairs
-by co-expression; NicheNet asks which **sender ligands best explain the genes a
-receiver population actually changed**, by propagating through a prior
-signalling network. Its output is a ranked ligand list per receiver, not a pair
-list — so the two are complementary rather than competing.
-
-```{r nn-report-prepare}
-#| code-fold: true
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
-
-nn_sum <- tryCatch(fread(file.path("data", "nichenet_summary.csv")), error = function(e) NULL)
-if (!is.null(nn_sum) && !nrow(nn_sum)) nn_sum <- NULL
-
-# Per-receiver ligand activities, if the receiver directories were written.
-act_files <- list.files(file.path("data", "nichenet"), pattern = "^ligand_activities\\.csv$",
-                        recursive = TRUE, full.names = TRUE)
-acts <- NULL
-if (length(act_files)) {
-  acts <- rbindlist(lapply(act_files, function(f) {
-    d <- tryCatch(fread(f), error = function(e) NULL)
-    if (is.null(d) || !nrow(d)) return(NULL)
-    d[, receiver := sub("^receiver_", "", basename(dirname(f)))]
-    d
-  }), fill = TRUE)
-  if (!is.null(acts) && !nrow(acts)) acts <- NULL
+```{r rb-helpers, include = FALSE}
+# =============================================================================
+# REPORT. Everything below reads what the compute chunks above produced
+# (receiver_metrics, receivers, nn_keep, sender_score_table, ligand_target_matrix,
+# exprs_all, meta_all and the per-receiver CSVs) and changes none of it.
+# =============================================================================
+suppressPackageStartupMessages(library(data.table))
+if (!exists("pub_fig", mode = "function")) {
+  for (r in c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", ".")))
+    if (file.exists(file.path(r, "scratch_pub.R"))) { source(file.path(r, "scratch_pub.R")); break }
 }
-cat("receivers summarised:", if (is.null(nn_sum)) 0 else nrow(nn_sum),
-    "| ligand activity rows:", if (is.null(acts)) 0 else nrow(acts), "\n")
+ARROW <- "→"
+esc <- function(x) htmltools::htmlEscape(as.character(x))
+sig3 <- function(v) ifelse(is.na(v), "–", ifelse(v == 0, "0", formatC(signif(v, 3), format = "g", digits = 3)))
+SEQ_CS <- lapply(seq_along(PUB_SEQ), function(i) list((i - 1) / (length(PUB_SEQ) - 1), PUB_SEQ[i]))
+rec_dir <- function(r) file.path("data/nichenet", paste0("receiver_", make.names(r)))
+read_rec <- function(r, f) { p <- file.path(rec_dir(r), f); if (file.exists(p) && file.size(p) > 0) tryCatch(fread(p), error = function(e) NULL) else NULL }
+h3 <- function(txt) htmltools::h3(txt, style = "margin-top:2rem")
 ```
 
-```{r nn-empty-guard, results = 'asis'}
-if (is.null(nn_sum)) {
-  scratch_finding(paste(
-    "**NicheNet produced no summary.** The stage completed, but",
-    "`data/nichenet_summary.csv` is empty — so no receiver got a gene set of",
-    "interest. The usual cause is that the differential expression underlying the",
-    "receiver programme returned nothing; check `receiver_*/receiver_DE.csv` and",
-    "`auto_receiver_metrics.csv`. An empty summary with a zero exit code is the",
-    "shape this failure takes."),
-    type = "caution", title = "No NicheNet output")
-}
+```{r rb-prepare, include = FALSE}
+done <- names(nn_keep)
+skipped <- setdiff(receivers, done)
+nn_sum <- if (length(niche_summary)) as.data.table(dplyr::bind_rows(niche_summary)) else NULL
+
+acts <- rbindlist(lapply(done, function(r) {
+  a <- as.data.table(nn_keep[[r]]$ligand_activities); a[, receiver := r]; a[, rank := seq_len(.N)]; a
+}), fill = TRUE)
+de_all <- rbindlist(lapply(done, function(r) { d <- read_rec(r, "receiver_DE.csv"); if (is.null(d)) NULL else d[, receiver := r] }), fill = TRUE)
+
+# Design: cells per condition, samples per condition.
+cond_tab <- as.data.table(table(population = meta_all$celltype, condition = meta_all$condition))
+smp_col <- intersect(c("sample_id", "orig.ident", "sample", "patient_id"), names(seu@meta.data))
+smp_col <- smp_col[vapply(smp_col, function(c_) length(unique(seu@meta.data[[c_]])) > 0, logical(1))][1]
+n_samples <- if (is.na(smp_col)) NA_integer_ else length(unique(seu@meta.data[[smp_col]]))
+smp_per_cond <- if (is.na(smp_col)) NULL else
+  as.data.table(unique(data.frame(s = seu@meta.data[[smp_col]], c = seu@meta.data[[condition_col]])))[, .N, by = c]
+unreplicated <- receiver_program_mode == "de" && !is.null(smp_per_cond) &&
+  all(smp_per_cond[c %in% c(condition_ref, condition_test)]$N <= 1)
+cond_same_as_sample <- !is.na(smp_col) && receiver_program_mode == "de" &&
+  nrow(unique(data.frame(seu@meta.data[[smp_col]], seu@meta.data[[condition_col]]))) == length(unique(seu@meta.data[[smp_col]])) &&
+  length(unique(seu@meta.data[[smp_col]])) == length(unique(seu@meta.data[[condition_col]]))
+auto_cond <- !(as.character(params$condition_ref) %in% names(lvl_counts) && as.character(params$condition_test) %in% names(lvl_counts))
+meta_full <- seu@meta.data
 ```
 
-```{r nn-design-caveat, results = 'asis'}
-# The contrast is only as strong as the design behind it. This cohort has ONE
-# sample per condition, so "condition" and "patient" are the same variable and
-# nothing here can separate them.
-if (!is.null(nn_sum) && all(c("condition_ref", "condition_test") %in% names(nn_sum))) {
-  n_samples <- tryCatch({
-    smp_col <- intersect(c("sample_id", "orig.ident", "sample", "patient_id"),
-                         names(seu@meta.data))[1]
-    if (is.na(smp_col)) NA_integer_ else length(unique(seu@meta.data[[smp_col]]))
-  }, error = function(e) NA_integer_)
-  n_cond <- length(unique(c(nn_sum$condition_ref, nn_sum$condition_test)))
-
-  if (!is.na(n_samples) && n_samples <= n_cond) {
-    scratch_finding(sprintf(paste(
-      "The receiver programmes come from a **%s vs %s** contrast, but this cohort has",
-      "**%d sample(s) across %d condition(s)** — one sample per group. Condition and",
-      "patient are the same variable here, so these genes are differences between",
-      "individuals, not a replicated condition effect. The ligand rankings below are",
-      "still a valid description of *this* pair of samples; they are not evidence of",
-      "a treatment or subtype effect."),
-      unique(nn_sum$condition_test)[1], unique(nn_sum$condition_ref)[1], n_samples, n_cond),
-      type = "caution", title = "Unreplicated design")
-  }
-}
+```{r page-assets, results = 'asis'}
+pub_page_assets()
 ```
 
-```{r nn-summary-finding, results = 'asis'}
-if (!is.null(nn_sum)) {
-  top_recv <- nn_sum[order(-n_geneset_oi)][1]
-  scratch_finding(sprintf(paste(
-    "**%d receiver population(s)** analysed against %s sender(s). The largest",
-    "response is in **%s**: %s genes in its gene set of interest, %s expressed",
-    "receptors, and %s candidate ligands retained. Its top ligands are **%s**."),
-    nrow(nn_sum),
-    length(unique(unlist(strsplit(paste(nn_sum$senders, collapse = "; "), "\\s*;\\s*")))),
-    top_recv$receiver, format(top_recv$n_geneset_oi, big.mark = ","),
-    format(top_recv$n_receptors_expressed_receiver, big.mark = ","),
-    format(top_recv$n_candidate_ligands_final, big.mark = ","),
-    paste(head(strsplit(as.character(top_recv$top_ligands), "\\s*;\\s*")[[1]], 5), collapse = ", ")),
-    type = "note", title = "Receiver programmes")
-}
-```
-
-```{r nn-summary-table}
-if (!is.null(nn_sum)) {
-  keep <- intersect(c("receiver", "n_receiver_cells", "n_geneset_oi",
-                      "n_receptors_expressed_receiver", "n_candidate_ligands_final",
-                      "top_ligands"), names(nn_sum))
-  scratch_table(nn_sum[, ..keep], caption = "NicheNet receiver summary")
-}
-```
-
-```{r}
-#| label: fig-nn-activity
-#| fig-cap: "Top ligands by predicted activity, per receiver"
-#| fig-width: 10
-#| fig-height: 6.5
-if (!is.null(acts) && "aupr_corrected" %in% names(acts)) {
-  top <- acts[order(receiver, -aupr_corrected)][, head(.SD, 12), by = receiver]
-  top[, lig := factor(test_ligand, levels = rev(unique(test_ligand)))]
-
-  ggplot(top, aes(x = aupr_corrected, y = lig, fill = receiver,
-                  text = sprintf("%s \u2192 %s\nAUPR (corrected): %.4f\nAUROC: %.3f",
-                                 test_ligand, receiver, aupr_corrected, auroc))) +
-    geom_col(width = .72) +
-    facet_wrap(~ receiver, scales = "free_y") +
-    scale_fill_scratch(guide = "none") +
-    labs(title = "Predicted ligand activity per receiver",
-         subtitle = "AUPR corrected for the background rate — higher means the ligand better explains the receiver's response",
-         x = "AUPR (corrected)", y = NULL) +
-    theme_scratch()
-}
-```
-
-```{r nn-activity-finding, results = 'asis'}
-if (!is.null(acts) && "aupr_corrected" %in% names(acts)) {
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells in %d populations · response programme: %s</p>\n\n",
+            esc(params$project_name), pub_fmt(nrow(meta_all)), length(celltypes),
+            if (receiver_program_mode == "de") sprintf("genes up in <b>%s</b> vs <b>%s</b> (<code>%s</code>)", esc(condition_test), esc(condition_ref), esc(condition_col))
+            else sprintf("the gene set <b>%s</b>", esc(params$geneset_name))))
+if (length(done)) {
   best <- acts[order(-aupr_corrected)][1]
-  # AUROC near 0.5 means the ligand explains the response no better than chance.
-  weak <- acts[, .(m = max(auroc, na.rm = TRUE)), by = receiver][m < 0.6]
-  scratch_finding(sprintf(paste(
-    "Strongest predicted ligand overall is **%s** for **%s** (AUPR corrected %.4f,",
-    "AUROC %.3f).%s"),
-    best$test_ligand, best$receiver, best$aupr_corrected, best$auroc,
-    if (nrow(weak))
-      sprintf(paste(" **%s** peak below AUROC 0.6 — for those receivers no ligand explains",
-                    "the response much better than chance, and the ranking should not be",
-                    "read as causal."), paste(weak$receiver, collapse = ", "))
-    else ""),
-    type = if (nrow(weak)) "caution" else "note",
-    title = "Ligand activity")
+  shared <- acts[rank <= 5, .N, by = test_ligand][N > 1]$test_ligand
+  pub_verdict(if (unreplicated) "warning" else "good",
+              if (unreplicated) "UNREPLICATED CONTRAST" else sprintf("%d RECEIVERS", length(done)),
+              sprintf(paste0("NicheNet ranked the sender ligands that best explain the response of <b>%s</b>. ",
+                             "The best-supported ligand is <b>%s</b> for %s (AUROC %.2f, corrected AUPR %.3f)%s. ",
+                             "AUROC values of %.2f–%.2f mean the ligands' predicted targets are enriched in the response, but moderately.%s"),
+                      paste(esc(done), collapse = ", "), esc(best$test_ligand), esc(best$receiver), best$auroc, best$aupr_corrected,
+                      if (length(shared)) sprintf("; %s rank in the top five for more than one receiver", paste(esc(shared), collapse = ", ")) else "",
+                      min(acts[rank == 1]$auroc), max(acts[rank == 1]$auroc),
+                      if (unreplicated) sprintf(" <b>Each condition is a single %s</b>, so the response being explained is the difference between two individuals, not a replicated condition effect.",
+                                                if (cond_same_as_sample) "sample (condition = patient)" else "sample") else ""))
+} else {
+  pub_verdict("critical", "NO RECEIVER ANALYSED", sprintf("Every selected receiver was skipped (%s). See the reasons below.", paste(esc(skipped), collapse = ", ")))
+}
+pub_tiles(list(
+  list(value = sprintf("%d / %d", length(done), length(receivers)), label = "receivers analysed", state = if (length(skipped)) "warning" else "good"),
+  list(value = if (receiver_program_mode == "de") sprintf("%s vs %s", condition_test, condition_ref) else params$geneset_name,
+       label = if (receiver_program_mode == "de") "contrast (test vs reference)" else "gene set", sub = if (auto_cond && receiver_program_mode == "de") "auto-selected" else NULL,
+       state = if (unreplicated) "warning" else "info"),
+  list(value = if (!is.null(nn_sum)) paste(range(nn_sum$n_geneset_oi), collapse = "–") else "–", label = "genes per response programme", state = "info"),
+  list(value = if (!is.null(nn_sum)) paste(range(nn_sum$n_candidate_ligands_final), collapse = "–") else "–", label = "candidate ligands per receiver",
+       sub = if (has_liana) "restricted by LIANA" else "expression + prior only", state = "info"),
+  list(value = if (length(done)) best$test_ligand else "–", label = "top ligand", sub = if (length(done)) best$receiver else NULL, state = "info"),
+  list(value = if (length(done)) sprintf("%.2f", max(acts$auroc)) else "–", label = "best AUROC", sub = "0.5 = chance",
+       state = if (length(done) && max(acts$auroc) >= 0.7) "good" else "warning")))
+```
+
+# What was compared {#sec-design}
+
+```{r design-text, results = 'asis'}
+pub_step(what = if (receiver_program_mode == "de")
+  sprintf("NicheNet explains a <b>response</b> in a receiver population. Here the response is the set of genes significantly up (adjusted p &lt; %s, log2 fold change &gt; %s; at most %s genes) in <b>%s</b> compared with <b>%s</b>, within each receiver, using the <code>%s</code> column%s. Cells were grouped into populations by <code>%s</code>; populations under %s cells were dropped.",
+          params$padj_max, params$logfc_min, params$max_geneset, esc(condition_test), esc(condition_ref), esc(condition_col),
+          if (auto_cond) sprintf(" (the configured levels <code>%s</code> / <code>%s</code> are not in the data, so its two most frequent levels were used)", esc(params$condition_test), esc(params$condition_ref)) else "",
+          esc(celltype_col), params$min_cells_per_group)
+  else sprintf("The response is the supplied gene set <b>%s</b> (%d genes).", esc(params$geneset_name), length(goi)),
+  how = "Each bar is one population split by condition. A population present in only one condition cannot have a within-population contrast and is never chosen as a receiver; a strongly unbalanced one gives an unreliable response.")
+```
+
+```{r design-fig}
+if (receiver_program_mode == "de") {
+  d <- cond_tab[, .(grp = condition, val = N / sum(N), n = N), by = population]
+  ord <- cond_tab[, .(t = sum(N)), by = population][order(-t)]$population
+  cols <- setNames(PUB_PAL[c(1, 2, 3, 4, 5)][seq_along(unique(d$grp))], unique(d$grp))
+  w <- pub_sbar(as.data.frame(d[, .(cat = population, grp, val)]), xlab = "share of the population's cells", order = ord, colours = cols)
+  pub_fig(w, sprintf("Cells per population in each level of %s", esc(condition_col)),
+          sprintf("%s. Hover for shares.", paste(sprintf("%s: %s cells", esc(names(lvl_counts)), pub_fmt(as.integer(lvl_counts))), collapse = "; ")))
 }
 ```
 
-## Differential expression driving each receiver programme
-
-The ligand rankings above are explanations of a **response** — the genes each
-receiver population changed. This is that response, per receiver.
-
-```{r nn-de-prepare}
-#| code-fold: true
-de_files <- list.files(file.path("data", "nichenet"), pattern = "^receiver_DE\\.csv$",
-                       recursive = TRUE, full.names = TRUE)
-de_all <- NULL
-if (length(de_files)) {
-  de_all <- rbindlist(lapply(de_files, function(f) {
-    d <- tryCatch(fread(f), error = function(e) NULL)
-    if (is.null(d) || !nrow(d)) return(NULL)
-    d[, receiver := sub("^receiver_", "", basename(dirname(f)))]
-    d
-  }), fill = TRUE)
-  if (!is.null(de_all) && !nrow(de_all)) de_all <- NULL
-}
-cat("receivers with DE:", if (is.null(de_all)) 0 else uniqueN(de_all$receiver),
-    "| rows:", if (is.null(de_all)) 0 else nrow(de_all), "\n")
+```{r design-note, results = 'asis'}
+if (unreplicated)
+  pub_note(sprintf(paste(
+    "The two conditions contain <b>%s</b>. %s Differences between the conditions therefore mix the condition with everything else that differs between",
+    "those individuals (genotype, sampling site, dissociation, sequencing batch). The ligand rankings are a valid description of what could explain the",
+    "difference between <i>these</i> samples; they are not evidence of a condition effect, and the DE p-values treat cells as independent replicates, which overstates confidence."),
+    paste(sprintf("%s %s", smp_per_cond[c %in% c(condition_ref, condition_test)]$N, ifelse(smp_per_cond[c %in% c(condition_ref, condition_test)]$N == 1, "sample", "samples")), collapse = " and "),
+    if (cond_same_as_sample) sprintf("Each condition level is exactly one value of <code>%s</code>: condition and individual are the same variable.", esc(smp_col)) else ""),
+    type = "warning", title = "Unreplicated design")
 ```
 
-```{r}
-#| label: fig-nn-volcano
-#| fig-cap: "Differential expression per receiver population"
-#| fig-width: 12
-#| fig-height: 5.5
+# Which receivers and senders {#sec-selection}
+
+```{r sel-text, results = 'asis'}
+pub_step(what = sprintf("%s %s",
+  if (params$receiver_mode == "manual") sprintf("Receivers were set by hand: %s.", esc(paste(receivers, collapse = ", ")))
+  else if (receiver_program_mode == "de") sprintf("Receivers were chosen automatically as the %s populations with the largest response: the number of genes up in %s vs %s within the population (at least %s cells per condition required).",
+                                                    params$auto_k_receivers, esc(condition_test), esc(condition_ref), params$min_cells_per_condition_in_receiver)
+  else sprintf("Receivers were the %s populations with the highest mean expression of the gene set.", params$auto_k_receivers),
+  if (params$sender_mode == "manual") sprintf("Senders were set by hand (%s).", esc(params$manual_senders))
+  else if (params$sender_mode == "all_other") "Every other population was a sender."
+  else sprintf("For each receiver, the senders were the %s other populations that send the most interactions in the LIANA table%s.", params$auto_m_senders, if (has_liana) "" else " (LIANA was unavailable, so the most abundant populations were used)")),
+  how = "Orange bars are the populations analysed as receivers. Response size also grows with cell number (more cells, more power to call a gene), so a large bar is not by itself a large biological change.")
+```
+
+```{r sel-fig}
+rm_ <- as.data.table(receiver_metrics)
+val_col <- if ("de_burden" %in% names(rm_)) "de_burden" else "goi_score"
+d <- rm_[, .(label = celltype, value = get(val_col),
+             colour = ifelse(celltype %in% done, PUB_PAL[2], ifelse(celltype %in% skipped, "#e34948", "#9ab8dd")))]
+ncell <- setNames(as.data.table(ct_counts2)[[2]], as.character(as.data.table(ct_counts2)[[1]]))
+d[, hover := sprintf("<b>%s</b><br>%s: %s<br>%s cells<br>%s", label, if (val_col == "de_burden") "genes up" else "mean gene-set expression",
+                     pub_fmt(value, 2), pub_fmt(ncell[label]), ifelse(label %in% done, "analysed as receiver", ifelse(label %in% skipped, "selected but skipped", "not selected")))]
+pub_fig(pub_hbar(as.data.frame(d), xlab = if (val_col == "de_burden") sprintf("genes up in %s vs %s (adj. p < %s, log2FC > %s)", condition_test, condition_ref, params$padj_max, params$logfc_min) else "mean gene-set expression"),
+        "Response size per population, used to pick receivers",
+        sprintf("%s were analysed%s.", paste(esc(done), collapse = ", "),
+                if (length(skipped)) sprintf("; %s were selected but skipped (reasons below)", paste(esc(skipped), collapse = ", ")) else ""))
+```
+
+```{r skip-note, results = 'asis'}
+if (length(skipped)) pub_note(paste(sprintf("<b>%s</b>: %s", esc(skipped), esc(unlist(nn_skip[skipped]))), collapse = "<br>"),
+                              type = "caution", title = "Receivers skipped")
+```
+
+```{r funnel-fig}
+if (!is.null(nn_sum)) {
+  cc_ <- rbindlist(lapply(done, function(r) { x <- read_rec(r, "ligand_candidate_counts.csv"); if (is.null(x)) NULL else x }), fill = TRUE)
+  d <- merge(nn_sum[, .(receiver, base = n_candidate_ligands_base, final = n_candidate_ligands_final)],
+             if (nrow(cc_)) cc_[, .(receiver, liana = n_liana_ligands_dir)] else data.table(receiver = character(), liana = integer()),
+             by = "receiver", all.x = TRUE)
+  d[, receiver := factor(receiver, levels = rev(done))]
+  p <- plotly::plot_ly(d, y = ~receiver, x = ~base, type = "bar", orientation = "h", name = "expressed ligand with an expressed receptor",
+                       marker = list(color = "#9ab8dd"), hovertext = ~sprintf("%s: %s ligands expressed by the senders with a receptor expressed by the receiver", receiver, base), hoverinfo = "text")
+  if (has_liana) p <- plotly::add_trace(p, x = ~liana, name = "ligand LIANA reports for these senders → this receiver", marker = list(color = PUB_PAL[4]),
+                                        hovertext = ~sprintf("%s: %s ligands in LIANA from the chosen senders", receiver, liana))
+  p <- plotly::add_trace(p, x = ~final, name = "tested by NicheNet", marker = list(color = PUB_PAL[1]),
+                         hovertext = ~sprintf("%s: %s candidate ligands tested", receiver, final))
+  pub_fig(pub_layout(plotly::layout(p, barmode = "group", bargap = 0.3), xlab = "ligands", height = 120 + 95 * nrow(d),
+                     legend = list(orientation = "h", x = 0, y = 1.04, yanchor = "bottom"), margin = list(l = 130, r = 30, t = 60, b = 50)),
+          "Candidate ligands per receiver",
+          if (has_liana) "Ligands tested = expressed ligands with an expressed receptor that LIANA also scored for these senders → this receiver (the LIANA restriction is skipped when it would leave fewer than 5)." else "LIANA was unavailable, so every expressed ligand with an expressed receptor was tested.")
+}
+```
+
+```{r sel-table}
+if (!is.null(nn_sum)) {
+  tb <- nn_sum[, .(receiver, senders, `receiver cells` = n_receiver_cells, `sender cells` = n_sender_cells,
+                   `response genes` = n_geneset_oi, `background genes` = n_background_expressed,
+                   `receptors expressed` = n_receptors_expressed_receiver, `ligands tested` = n_candidate_ligands_final)]
+  pub_table(tb, "Receivers, their senders and the size of each analysis")
+}
+```
+
+# Prioritised ligands {#sec-ligands}
+
+```{r lig-text, results = 'asis'}
+pub_step(what = "For each receiver, every candidate ligand was scored by how well its <b>predicted target genes</b> (NicheNet's prior model of ligand → receptor → signalling → gene regulation, built from public databases) pick out the response genes among all genes expressed by the receiver. The score is the area under the precision–recall curve, corrected by subtracting what a random ligand would get (<b>corrected AUPR</b>); AUROC is reported alongside.",
+         how = "Rows are ligands (the leading ones of each receiver), columns receivers; the number is the corrected AUPR, darker is better. A blank cell means the ligand was not a candidate for that receiver (its senders do not express it, or the receiver lacks its receptor). Ligands strong in several columns explain the response of several populations at once.")
+```
+
+```{r lig-fig}
+if (length(done)) {
+  topk <- 12
+  ligs <- unique(acts[rank <= topk][order(rank)]$test_ligand)
+  A <- dcast(acts[test_ligand %in% ligs], test_ligand ~ receiver, value.var = "aupr_corrected")
+  M <- as.matrix(A, rownames = "test_ligand")[, done, drop = FALSE]
+  R <- as.matrix(dcast(acts[test_ligand %in% ligs], test_ligand ~ receiver, value.var = "auroc"), rownames = "test_ligand")[rownames(M), done, drop = FALSE]
+  RK <- as.matrix(dcast(acts[test_ligand %in% ligs], test_ligand ~ receiver, value.var = "rank"), rownames = "test_ligand")[rownames(M), done, drop = FALSE]
+  M <- M[order(-apply(M, 1, max, na.rm = TRUE)), , drop = FALSE]; R <- R[rownames(M), , drop = FALSE]; RK <- RK[rownames(M), , drop = FALSE]
+  hov <- matrix(sprintf("<b>%s</b> → %s<br>corrected AUPR %s<br>AUROC %s<br>rank %s of %s", rep(rownames(M), ncol(M)), rep(colnames(M), each = nrow(M)),
+                        sig3(as.numeric(M)), sig3(as.numeric(R)), ifelse(is.na(as.numeric(RK)), "–", as.numeric(RK)),
+                        rep(vapply(colnames(M), function(r) nrow(nn_keep[[r]]$ligand_activities), integer(1)), each = nrow(M))), nrow(M))
+  hov[is.na(M)] <- sprintf("%s: not a candidate for %s", rep(rownames(M), ncol(M)), rep(colnames(M), each = nrow(M)))[is.na(M)]
+  p <- plotly::plot_ly(x = colnames(M), y = rownames(M), z = M, type = "heatmap", colorscale = SEQ_CS,
+                       zmin = min(M, na.rm = TRUE), zmax = max(M, na.rm = TRUE), text = hov, hoverinfo = "text", xgap = 2, ygap = 1,
+                       colorbar = list(title = list(text = "corrected<br>AUPR", font = list(size = 11)), thickness = 12, len = 0.6))
+  Ml <- M; Ml[is.na(Ml)] <- min(M, na.rm = TRUE)
+  p <- pub_heat_labels(p, Ml, labels = matrix(ifelse(is.na(M), "", formatC(M, format = "f", digits = 3)), nrow(M)), size = 10)
+  pub_fig(pub_layout(p, height = max(420, 21 * nrow(M) + 160), legend = FALSE,
+                     xaxis = list(side = "top", showgrid = FALSE, title = list(text = "")),
+                     yaxis = list(autorange = "reversed", showgrid = FALSE, tickfont = list(size = 11), title = list(text = "")),
+                     margin = list(l = 110, r = 20, t = 60, b = 20)),
+          sprintf("Ligand activity: the top %d ligands of each receiver", topk),
+          sprintf("Ordered by best score across receivers. <b>%s</b> leads overall. Differences in the third decimal place are within the noise of this score; read the top group, not the exact order.",
+                  esc(rownames(M)[1])))
+}
+```
+
+```{r lig-table}
+if (length(done)) {
+  tb <- acts[rank <= as.integer(params$top_ligands)][order(receiver, rank), .(receiver, rank, ligand = test_ligand,
+             `corrected AUPR` = signif(aupr_corrected, 3), AUROC = signif(auroc, 3), AUPR = signif(aupr, 3), pearson = signif(pearson, 3))]
+  pub_table(tb, sprintf("Top %s ligands per receiver", params$top_ligands), "Full lists: <code>data/nichenet/receiver_*/ligand_activities.csv</code>.", page = 15, digits = 3)
+}
+```
+
+# Ligands, receptors and target genes, per receiver {#sec-receivers}
+
+```{r rec-text, results = 'asis'}
+pub_step(what = sprintf("For the %s best ligands of each receiver: which response genes each is predicted to regulate (regulatory potential from NicheNet's prior model, restricted to genes in the receiver's response); which receptors on the receiver it can bind (prior interaction weight, receptors expressed by the receiver only); and which sender populations actually express it.", params$heatmap_ligands),
+         how = "Target map: rows ligands, columns response genes; darker = stronger predicted regulation. Receptor map: same rows, columns receptors. Sender dot plot: dot size is the share of a population's cells expressing the ligand, colour its mean expression. A credible signal has all three: a sender that expresses the ligand, a receptor on the receiver, and targets in the response.")
+```
+
+```{r rec-blocks}
+blocks <- list()
+for (r in done) {
+  k <- nn_keep[[r]]
+  la <- as.data.table(k$ligand_activities)
+  ligs <- head(la$test_ligand, as.integer(params$heatmap_ligands))
+  ligs <- intersect(ligs, colnames(ligand_target_matrix))
+  de_r <- de_all[receiver == r]
+  fc <- setNames(de_r$avg_log2FC, de_r$gene)
+  out <- list(h3(sprintf("Receiver: %s", r)))
+
+  # --- ligand -> target regulatory potential (targets in the response) ---
+  if (length(ligs) >= 2) {
+    tg <- unique(unlist(lapply(ligs, function(l) { v <- ligand_target_matrix[, l]; names(sort(v, decreasing = TRUE))[seq_len(min(as.integer(params$heatmap_targets_per_ligand), length(v)))] })))
+    tg_in <- intersect(tg, k$geneset_oi)
+    in_prog <- length(tg_in) >= 10
+    if (in_prog) tg <- tg_in
+    LT <- t(as.matrix(ligand_target_matrix[tg, ligs, drop = FALSE]))
+    capped <- ncol(LT) > 60
+    if (capped) LT <- LT[, order(-apply(LT, 2, max))[1:60], drop = FALSE]
+    LT <- LT[, order(apply(LT, 2, which.max), -apply(LT, 2, max)), drop = FALSE]
+    # Colour is scaled within each ligand (its strongest target = 1): one
+    # ligand with a strong prior (VEGFA, SPP1) otherwise washes every other row out.
+    rmx <- apply(LT, 1, max); rmx[rmx == 0] <- 1
+    LTs <- sweep(LT, 1, rmx, "/")
+    hov <- matrix(sprintf("<b>%s</b> → %s<br>regulatory potential %s<br>log2FC in %s: %s", rep(rownames(LT), ncol(LT)), rep(colnames(LT), each = nrow(LT)),
+                          sig3(as.numeric(LT)), r, ifelse(is.na(fc[rep(colnames(LT), each = nrow(LT))]), "not in DE table", sprintf("%.2f", fc[rep(colnames(LT), each = nrow(LT))]))), nrow(LT))
+    p <- plotly::plot_ly(x = colnames(LT), y = rownames(LT), z = LTs, type = "heatmap", colorscale = SEQ_CS, zmin = 0, zmax = 1,
+                         text = hov, hoverinfo = "text", xgap = 1, ygap = 1,
+                         colorbar = list(title = list(text = "potential,<br>relative to<br>ligand max", font = list(size = 11)), thickness = 12, len = 0.7))
+    out[[length(out) + 1]] <- pub_fig(pub_layout(p, height = max(380, 20 * nrow(LT) + 190), legend = FALSE,
+                                                 xaxis = list(tickangle = -60, tickfont = list(size = 9), showgrid = FALSE, title = list(text = if (in_prog) "<b>response genes (predicted targets)</b>" else "<b>predicted targets</b>")),
+                                                 yaxis = list(autorange = "reversed", showgrid = FALSE, title = list(text = "")),
+                                                 margin = list(l = 100, r = 20, t = 20, b = 120)),
+      sprintf("%s: predicted target genes of the top ligands", esc(r)),
+      sprintf("%s For each ligand its %s highest-potential targets were taken; %s%s Colour is scaled within each row (1 = that ligand's strongest target); hover for the unscaled regulatory potential and each gene's log2 fold change in %s.",
+              sprintf("Ligands in order of activity (top = best)."), params$heatmap_targets_per_ligand,
+              if (in_prog) sprintf("the %d of those that are in the response programme are shown.", length(tg_in)) else "fewer than 10 fell in the response programme, so all are shown (not restricted to the response).",
+              if (capped) " The 60 with the highest potential are drawn." else "", esc(r)))
+  }
+
+  # --- ligand -> receptor prior weight ---
+  lrw <- read_rec(r, "weighted_ligand_receptor_links.csv")
+  if (!is.null(lrw) && nrow(lrw)) {
+    lrw <- lrw[from %in% ligs]
+    if (nrow(lrw)) {
+      rcv_mean <- Matrix::rowMeans(exprs_all[intersect(unique(lrw$to), rownames(exprs_all)), k$receiver_cells, drop = FALSE])
+      LR <- as.matrix(dcast(lrw, from ~ to, value.var = "weight", fill = 0), rownames = "from")
+      LR <- LR[intersect(ligs, rownames(LR)), , drop = FALSE]
+      LR <- LR[, order(apply(LR, 2, which.max), -apply(LR, 2, max)), drop = FALSE]
+      hov <- matrix(sprintf("<b>%s</b> → %s<br>prior weight %s<br>%s mean expression in %s: %s", rep(rownames(LR), ncol(LR)), rep(colnames(LR), each = nrow(LR)),
+                            sig3(as.numeric(LR)), rep(colnames(LR), each = nrow(LR)), r, sig3(rcv_mean[rep(colnames(LR), each = nrow(LR))])), nrow(LR))
+      hov[LR == 0] <- "no prior link"
+      LRp <- LR; LRp[LRp == 0] <- NA
+      p <- plotly::plot_ly(x = colnames(LR), y = rownames(LR), z = LRp, type = "heatmap", colorscale = SEQ_CS, zmin = 0, zmax = max(LR),
+                           text = hov, hoverinfo = "text", xgap = 1, ygap = 1,
+                           colorbar = list(title = list(text = "prior<br>weight", font = list(size = 11)), thickness = 12, len = 0.7))
+      out[[length(out) + 1]] <- pub_fig(pub_layout(p, height = max(360, 20 * nrow(LR) + 170), legend = FALSE,
+                                                   xaxis = list(tickangle = -60, tickfont = list(size = 10), showgrid = FALSE, title = list(text = sprintf("<b>receptors expressed by %s</b>", esc(r)))),
+                                                   yaxis = list(autorange = "reversed", showgrid = FALSE, title = list(text = "")),
+                                                   margin = list(l = 100, r = 20, t = 20, b = 110)),
+        sprintf("%s: receptors the top ligands can bind", esc(r)),
+        sprintf("Prior ligand–receptor weight from NicheNet's network (evidence strength, unitless); blank = no known link. Only receptors expressed by at least %.0f%% of %s cells are included. Hover shows the receptor's mean expression.",
+                100 * params$expressed_pct, esc(r)))
+    }
+  }
+
+  # --- which senders express the ligands ---
+  ligs_e <- intersect(ligs, rownames(exprs_all))
+  if (length(ligs_e) >= 2) {
+    snd <- k$senders
+    dd <- rbindlist(lapply(snd, function(s) {
+      cells <- rownames(meta_all)[meta_all$celltype == s]
+      sub <- exprs_all[ligs_e, cells, drop = FALSE]
+      data.table(sender = s, ligand = ligs_e, mean = as.numeric(Matrix::rowMeans(sub)), pct = as.numeric(Matrix::rowMeans(sub > 0)), n = length(cells))
+    }))
+    dd[, hov := sprintf("<b>%s</b> in %s<br>expressed by %.0f%% of %s cells<br>mean expression %s", ligand, sender, 100 * pct, pub_fmt(n), sig3(mean))]
+    p <- plotly::plot_ly(dd, x = ~sender, y = ~ligand, type = "scatter", mode = "markers", showlegend = FALSE,
+                         marker = list(size = 4 + 24 * sqrt(dd$pct), color = dd$mean, colorscale = SEQ_CS, cmin = 0, cmax = max(dd$mean, 1e-6),
+                                       line = list(width = 0.5, color = "#9a9a9a"),
+                                       colorbar = list(title = list(text = "mean<br>expression", font = list(size = 11)), thickness = 12, len = 0.6)),
+                         text = ~hov, hoverinfo = "text")
+    for (q in c(0.1, 0.5, 1)) p <- plotly::add_trace(p, x = 0, y = 0, xaxis = "x2", yaxis = "y2", type = "scatter", mode = "markers", name = sprintf("%.0f%% of cells", 100 * q),
+                                                    hoverinfo = "skip", inherit = FALSE,
+                                                    marker = list(size = 4 + 24 * sqrt(q), color = "rgba(0,0,0,0)", line = list(color = "#777", width = 1)))
+  p <- plotly::layout(p, xaxis2 = list(overlaying = "x", range = c(10, 11), visible = FALSE), yaxis2 = list(overlaying = "y", range = c(10, 11), visible = FALSE))
+    out[[length(out) + 1]] <- pub_fig(pub_layout(p, height = max(360, 22 * length(ligs_e) + 170),
+                                                 xaxis = list(categoryorder = "array", categoryarray = snd, tickangle = -30, title = list(text = "<b>sender population</b>"), gridcolor = "#f2f2f2"),
+                                                 yaxis = list(categoryorder = "array", categoryarray = rev(ligs_e), title = list(text = ""), gridcolor = "#f2f2f2"),
+                                                 legend = list(orientation = "v", x = 1.02, y = 0.02, yanchor = "bottom", itemsizing = "trace", font = list(size = 10)),
+                                                 margin = list(l = 100, r = 30, t = 20, b = 110)),
+      sprintf("%s: which senders express the top ligands", esc(r)),
+      sprintf("Senders for this receiver: %s. A ligand that no sender expresses well is supported by the prior model only.", esc(paste(snd, collapse = ", "))))
+  }
+
+  # --- the response itself ---
+  if (nrow(de_r)) {
+    de_r[, nlp := -log10(pmax(p_val_adj, 1e-300))]
+    de_r[, grp := ifelse(gene %in% k$geneset_oi, "response programme (explained)", ifelse(avg_log2FC > 0, "up, not in programme", "down"))]
+    lab <- de_r[gene %in% k$geneset_oi][order(-nlp * abs(avg_log2FC))][seq_len(min(8, .N))]
+    colmap <- c("response programme (explained)" = "#c4412c", "up, not in programme" = "#f3a77f", "down" = "#2a6bb8")
+    p <- plotly::plot_ly()
+    for (gname in names(colmap)) {
+      x <- de_r[grp == gname]; if (!nrow(x)) next
+      p <- plotly::add_trace(p, data = x, x = ~avg_log2FC, y = ~nlp, type = "scattergl", mode = "markers", name = sprintf("%s (%s)", gname, pub_fmt(nrow(x))),
+                             marker = list(size = 5, color = colmap[[gname]], opacity = 0.7),
+                             text = ~sprintf("<b>%s</b><br>log2FC %.2f<br>adj. p %s", gene, avg_log2FC, sig3(p_val_adj)), hoverinfo = "text")
+    }
+    p <- plotly::layout(p, annotations = lapply(seq_len(nrow(lab)), function(i) list(x = lab$avg_log2FC[i], y = lab$nlp[i], text = lab$gene[i],
+                                                                                  showarrow = TRUE, arrowsize = 0.4, ax = c(30, -30)[(i %% 2) + 1], ay = c(-14, 14, -30, 30)[(i %% 4) + 1], font = list(size = 10))))
+    out[[length(out) + 1]] <- pub_fig(pub_layout(p, xlab = sprintf("log2 fold change, %s vs %s", condition_test, condition_ref), ylab = "−log10 adjusted p",
+                                                 height = 440, legend = list(orientation = "h", x = 0, y = 1.04, yanchor = "bottom"),
+                                                 yaxis = list(range = c(0, max(de_r$nlp) * 1.12))),
+      sprintf("%s: the response NicheNet explains", esc(r)),
+      sprintf("Only genes passing the thresholds (adjusted p &lt; %s, |log2FC| &gt; %s) are saved, so the centre of the plot is empty by construction. %s up and %s down; red are the %d up genes used as the response (the strongest %s, intersected with the prior model's genes).",
+              params$padj_max, params$logfc_min, pub_fmt(sum(de_r$avg_log2FC > 0)), pub_fmt(sum(de_r$avg_log2FC < 0)), length(k$geneset_oi), params$max_geneset))
+  }
+  blocks[[r]] <- htmltools::tagList(out)
+}
+htmltools::tagList(blocks)
+```
+
+```{r de-table}
 if (!is.null(de_all) && nrow(de_all)) {
-  # One receiver per panel would need facets over a repel layer, which fights
-  # itself; draw the largest response, and the table below carries the rest.
-  top_recv <- de_all[, .N, by = receiver][order(-N)]$receiver[1]
-  d1 <- de_all[receiver == top_recv]
-  scratch_volcano(d1, lfc = "avg_log2FC", p = "p_val_adj", label = "gene",
-                  lfc_cut = as.numeric(params$logfc_min),
-                  p_cut = as.numeric(params$padj_max),
-                  n_label = 24,
-                  direction_labels = c(as.character(params$condition_ref),
-                                       as.character(params$condition_test))) +
-    labs(title = sprintf("%s: genes changed between conditions", top_recv),
-         subtitle = "Red is the direction NicheNet explains with sender ligands")
+  bal <- de_all[, .(`genes up` = sum(avg_log2FC > 0), `genes down` = sum(avg_log2FC < 0)), by = receiver]
+  bal <- merge(bal, data.table(receiver = done, `response programme` = vapply(done, function(r) length(nn_keep[[r]]$geneset_oi), integer(1))), by = "receiver")
+  pub_table(bal, "Differential expression behind each receiver's response",
+            sprintf("Significant genes (adjusted p &lt; %s, |log2FC| &gt; %s, presto Wilcoxon test). Full tables: <code>data/nichenet/receiver_*/receiver_DE.csv</code>.", params$padj_max, params$logfc_min))
 }
 ```
 
-```{r nn-de-finding, results = 'asis'}
-if (!is.null(de_all) && nrow(de_all)) {
-  bal <- de_all[, .(up = sum(avg_log2FC > 0), down = sum(avg_log2FC < 0),
-                    n = .N), by = receiver][order(-n)]
-  one_sided <- bal[down == 0 | up == 0]
-
-  scratch_finding(sprintf(paste(
-    "Differential expression per receiver: %s.%s"),
-    paste(sprintf("**%s** %s up / %s down", bal$receiver,
-                  format(bal$up, big.mark = ","), format(bal$down, big.mark = ",")),
-          collapse = "; "),
-    if (nrow(one_sided))
-      sprintf(paste(" **%s returned genes in one direction only** — that is a filter,",
-                    "not a result, and a volcano of it would imply the other side is",
-                    "empty. Check `logfc_min` is applied to |log2FC| rather than the",
-                    "signed value."), paste(one_sided$receiver, collapse = ", "))
-    else ""),
-    type = if (nrow(one_sided)) "caution" else "note",
-    title = "Receiver differential expression")
-}
+```{r methods-note, results = 'asis'}
+pub_note(paste(
+  "NicheNet scores a ligand by its <i>prior</i> potential to regulate the response genes, from curated signalling and gene-regulatory networks; it does not",
+  "measure signalling in these cells. A high-ranking ligand is a hypothesis that fits the response, and broadly acting ligands (MHC, adhesion molecules,",
+  "growth factors with many known targets) rank well in many contexts. Expressed genes are those detected in at least",
+  sprintf("%.0f%% of a population's cells (layer <code>%s</code>).", 100 * params$expressed_pct, esc(slot_or_layer)),
+  "Target and receptor maps show the prior model, not expression in the receiver, except where stated."),
+  type = "note", title = "Methods and caveats")
 ```
 
-```{r nn-de-table}
-if (!is.null(de_all) && nrow(de_all)) {
-  keep <- intersect(c("receiver", "gene", "avg_log2FC", "p_val", "p_val_adj", "direction"),
-                    names(de_all))
-  out <- de_all[order(p_val_adj)][1:min(300, nrow(de_all)), ..keep]
-  num <- intersect(c("avg_log2FC", "p_val", "p_val_adj"), names(out))
-  out[, (num) := lapply(.SD, function(x) signif(as.numeric(x), 4)), .SDcols = num]
-  scratch_table(out, caption = "Differentially expressed genes per receiver")
-}
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list("cellcomm/data/nichenet_summary.csv (also data/nichenet/)", "One row per analysed receiver: senders, cell counts, response size, candidates, top 10 ligands."),
+  list("cellcomm/data/nichenet/auto_receiver_metrics.csv", "Response size per population, used to choose receivers."),
+  list("cellcomm/data/nichenet/receiver_*/ligand_activities.csv", "Every candidate ligand's AUROC, AUPR, corrected AUPR and Pearson score."),
+  list("cellcomm/data/nichenet/receiver_*/receiver_DE.csv", "The differential expression defining the response (both directions)."),
+  list("cellcomm/data/nichenet/receiver_*/weighted_ligand_receptor_links.csv, ligand_receptor_supported_pairs.csv, ligand_receptor_support_top_pairs.csv", "Ligand–receptor links for the top ligands, with prior weights and expression support."),
+  list("cellcomm/data/nichenet/receiver_*/network_edges.csv", "Ligand → receptor and ligand → target edges behind the network graph."),
+  list("cellcomm/data/nichenet/receiver_*/gene_set_summary.csv, ligand_candidate_counts.csv", "Per-receiver bookkeeping."),
+  list("cellcomm/figures/cellcomm/nichenet/receiver_*/*.png", "Static figures per receiver: ligand activity bars, ligand–target and ligand–receptor heatmaps, sender and receiver expression dot plots, network graph."),
+  list("cellcomm/data/nichenet/run_manifest.csv, resolved_columns_nichenet.csv, celltype_counts_filtered.csv", "Run bookkeeping."))
 ```
 
-```{r nn-activity-table}
-if (!is.null(acts)) {
-  keep <- intersect(c("receiver", "test_ligand", "auroc", "aupr", "aupr_corrected", "pearson"),
-                    names(acts))
-  scratch_table(acts[order(-aupr_corrected)][1:min(200, nrow(acts)), ..keep],
-                caption = "Ligand activities across receivers")
-}
+<details><summary>Parameters and session info</summary>
+
+```{r session-info}
+str(params[setdiff(names(params), "seurat_object")], give.attr = FALSE)
+sessionInfo()
 ```
+
+</details>

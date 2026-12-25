@@ -1,26 +1,22 @@
 ---
-title: "SCRATCH CellComm - CellChat"
-author: "Syed Shujaat Ali Zaidi"
+title: "Cell–cell communication: CellChat signalling pathways"
+subtitle: "SCRATCH · cell communication stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-  match: auto
-  effect: zoom
-  loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   seurat_object: null
   project_name: "project"
@@ -43,6 +39,7 @@ params:
   targets_use: ["cDC1","cDC2","LC","Inflam. DC","TC","Inflam. TC","CD40LG+ TC","NKT"]
 ---
 
+
 ```{r scratch-viz-setup, include=FALSE}
 # Publication figure system: house theme, validated colour-vision-safe palette,
 # and vector (PDF) output alongside every raster figure. Applied globally, so
@@ -50,7 +47,7 @@ params:
 # staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -76,8 +73,8 @@ suppressPackageStartupMessages({
 ```
 
 
-##Helper
 ```{r Helper}
+#| include: false
 #| echo: false
 #| warning: false
 ####
@@ -172,6 +169,7 @@ plot_dir <- "figures/cellcomm/cellchat"
 ```
 
 ```{r Load Seurat}
+#| include: false
 #| echo: false
 #| warning: false
 ####
@@ -204,6 +202,7 @@ CELLTYPE_CANDIDATES <- c(
 
 
 ```{r Preprocess}
+#| include: false
 #| echo: false
 #| warning: false
 md <- seu@meta.data
@@ -308,6 +307,7 @@ safe_pdf(file.path(plot_dir, "db_category_pies.pdf"), width=12, height=4, {
 ```
 
 ```{r Inference}
+#| include: false
 #| echo: false
 #| warning: false
 
@@ -338,6 +338,7 @@ saveRDS(cellchat, file = "data/cellchat_object.rds")
 ```
 
 ```{r Global network plots}
+#| include: false
 #| echo: false
 #| warning: false
 
@@ -366,6 +367,7 @@ safe_pdf(file.path(plot_dir, "net_circle_count_weight.pdf"), width=12, height=6,
 ```
 
 ```{r Aggregate}
+#| include: false
 #| echo: false
 #| warning: false
 # ----------------------------
@@ -421,6 +423,7 @@ safe_pdf(file.path(plot_dir, "chord_gene_netP_sources_to_targets.pdf"), width=10
 ```
 
 ```{r GeneExpression}
+#| include: false
 #| echo: false
 #| warning: false
 # ----------------------------
@@ -468,6 +471,7 @@ if (isTRUE(params$do_centrality)) {
 ```
 
 ```{r Communication Patterns}
+#| include: false
 #| echo: false
 #| warning: false
 # ----------------------------
@@ -552,110 +556,393 @@ saveRDS(list(done=TRUE, timestamp=Sys.time()), file = out_rds)
 
 ```
 
-# What CellChat found
-
-CellChat aggregates ligand-receptor pairs into signalling **pathways** and
-quantifies how much signal flows between populations. Its `net` holds two
-matrices: the number of inferred interactions between each sender-receiver pair,
-and their summed probability. Neither was reported here.
-
-```{r cc-net-prepare}
-#| code-fold: true
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
-
-cco <- NULL
-for (f in c(file.path("data", "cellchat_object.rds"),
-            file.path("data", "cellchat", "cellchat_object_with_centrality.rds"))) {
-  if (is.null(cco) && file.exists(f)) cco <- tryCatch(readRDS(f), error = function(e) NULL)
+```{r rb-helpers, include = FALSE}
+# =============================================================================
+# REPORT. Everything below reads what the compute chunks above produced
+# (cellchat, ct_counts, ct_counts2, CellChatDB.use) and changes none of it.
+# =============================================================================
+suppressPackageStartupMessages(library(data.table))
+if (!exists("pub_fig", mode = "function")) {
+  for (r in c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", ".")))
+    if (file.exists(file.path(r, "scratch_pub.R"))) { source(file.path(r, "scratch_pub.R")); break }
 }
+ARROW <- "→"
+esc <- function(x) htmltools::htmlEscape(as.character(x))
+sig3 <- function(v) ifelse(is.na(v), "–", ifelse(v == 0, "0", formatC(signif(v, 3), format = "g", digits = 3)))
+SEQ_CS <- lapply(seq_along(PUB_SEQ), function(i) list((i - 1) / (length(PUB_SEQ) - 1), PUB_SEQ[i]))
 
-net_count <- NULL; net_weight <- NULL; pathways <- NULL
-if (!is.null(cco)) {
-  net_count  <- tryCatch(cco@net$count,  error = function(e) NULL)
-  net_weight <- tryCatch(cco@net$weight, error = function(e) NULL)
-  pathways   <- tryCatch(cco@netP$pathways, error = function(e) NULL)
-}
-cat("populations:", if (is.null(net_count)) 0 else nrow(net_count),
-    "| pathways:", if (is.null(pathways)) 0 else length(pathways), "\n")
-```
-
-```{r}
-#| label: fig-cc-net
-#| fig-cap: "Inferred interactions between populations"
-#| fig-width: 9.5
-#| fig-height: 7
-if (!is.null(net_count)) {
-  m <- as.data.table(as.table(net_count))
-  setnames(m, c("sender", "receiver", "n"))
-  lv <- m[, .(t = sum(n)), by = sender][order(-t)]$sender
-  m[, sender := factor(sender, levels = lv)][, receiver := factor(receiver, levels = rev(lv))]
-
-  ggplot(m, aes(x = sender, y = receiver, fill = n,
-                text = sprintf("%s \u2192 %s\n%s inferred interactions", sender, receiver, n))) +
-    geom_tile(colour = "white", linewidth = .5) +
-    scale_fill_gradient(low = "#f2f6fa", high = "#1f4e79", name = "interactions") +
-    labs(title = "CellChat: inferred interactions between populations",
-         subtitle = "Rows receive, columns send",
-         x = "sender", y = "receiver") +
-    theme_scratch() +
-    theme(axis.text.x = element_text(angle = 35, hjust = 1), panel.grid = element_blank())
+rb_heat <- function(M, colourbar, xlab = "receiver", ylab = "sender", fmt = function(v) pub_fmt(v),
+                    labels = TRUE, label_size = 11, height = NULL, hover_fmt = fmt) {
+  M[is.na(M)] <- 0
+  w <- pub_heatmap(M, raw = M, colourbar = colourbar, height = height, text_fmt = hover_fmt)
+  if (labels) w <- pub_heat_labels(w, M, labels = matrix(ifelse(M == 0, "", fmt(as.numeric(M))), nrow(M)), size = label_size)
+  plotly::layout(w, xaxis = list(title = list(text = paste0("<b>", xlab, "</b>"))),
+                 yaxis = list(title = list(text = paste0("<b>", ylab, "</b>"))),
+                 margin = list(l = 170, b = 130))
 }
 ```
 
-```{r cc-net-finding, results = 'asis'}
-if (!is.null(net_count)) {
-  m <- as.data.table(as.table(net_count)); setnames(m, c("sender", "receiver", "n"))
-  out <- m[, .(sent = sum(n)), by = sender][order(-sent)]
-  inn <- m[, .(recv = sum(n)), by = receiver][order(-recv)]
-  self <- m[as.character(sender) == as.character(receiver), sum(n)]
-  tot  <- sum(m$n)
+```{r rb-prepare, include = FALSE}
+cco <- cellchat
+net_count  <- cco@net$count
+net_weight <- cco@net$weight
+pathways   <- as.character(cco@netP$pathways)
+pops       <- rownames(net_count)
 
-  scratch_finding(sprintf(paste(
-    "CellChat inferred **%s interactions** across %d populations%s. Busiest sender",
-    "**%s** (%s), busiest receiver **%s** (%s). **%.0f%%** are autocrine",
-    "(a population signalling to itself)."),
-    format(tot, big.mark = ","), nrow(net_count),
-    if (!is.null(pathways)) sprintf(" over **%d signalling pathways**", length(pathways)) else "",
-    out$sender[1], format(out$sent[1], big.mark = ","),
-    inn$receiver[1], format(inn$recv[1], big.mark = ","),
-    100 * self / max(tot, 1)),
-    type = "note", title = "CellChat interaction network")
+pre  <- as.data.table(ct_counts);  setnames(pre,  c("population", "n_cells"))
+post <- as.data.table(ct_counts2); setnames(post, c("population", "n_cells"))
+pre[, population := as.character(population)]; post[, population := as.character(population)]
+dropped <- pre[!population %in% post$population]
+n_cells <- sum(post$n_cells)
+
+# Significant ligand-receptor links (CellChat's default p < 0.05), and the
+# pathway-level table.
+lr  <- tryCatch(as.data.table(CellChat::subsetCommunication(cco)), error = function(e) NULL)
+pwy <- tryCatch(as.data.table(CellChat::subsetCommunication(cco, slot.name = "netP")), error = function(e) NULL)
+if (!is.null(lr) && nrow(lr)) {
+  lr[, source := as.character(source)][, target := as.character(target)]
+  lr[, edge := paste0(source, " ", ARROW, " ", target)]
+}
+
+# Information flow per pathway: the summed communication probability over
+# every sender-receiver pair (what CellChat's rankNet calls information flow).
+flow <- if (length(pathways)) {
+  pr <- cco@netP$prob
+  data.table(pathway = dimnames(pr)[[3]], flow = apply(pr, 3, sum),
+             links = apply(pr, 3, function(m) sum(m > 0)))[order(-flow)]
+} else NULL
+
+out_w <- rowSums(net_weight); in_w <- colSums(net_weight)
+out_n <- rowSums(net_count);  in_n <- colSums(net_count)
+roles <- data.table(population = pops, outgoing = out_w, incoming = in_w,
+                    links_out = out_n, links_in = in_n)
+roles <- merge(roles, post, by = "population", all.x = TRUE)
+total_links <- sum(net_count)
+autocrine <- sum(diag(net_count))
+
+has_centr <- length(cco@netP$centr) > 0
+role_mat <- function(slot) {
+  if (!has_centr) return(NULL)
+  M <- sapply(cco@netP$centr, function(x) x[[slot]])
+  if (is.null(dim(M))) return(NULL)
+  M <- t(M)                                  # pathways x populations
+  M[, pops, drop = FALSE]
+}
+OUT <- role_mat("outdeg"); INC <- role_mat("indeg")
+has_pat <- length(cco@netP$pattern) > 0
+db_n <- tryCatch(nrow(CellChatDB.use$interaction), error = function(e) NA_integer_)
+meta_full <- seu@meta.data
+```
+
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
+
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells in %d populations · CellChatDB %s (%s)</p>\n\n",
+            esc(params$project_name), pub_fmt(n_cells), length(pops), esc(params$organism),
+            if (tolower(params$db_mode) == "secreted") "secreted signalling only" else "all categories"))
+if (total_links > 0 && length(pathways)) {
+  s1 <- roles[order(-outgoing)][1]; r1 <- roles[order(-incoming)][1]
+  pub_verdict("good", sprintf("%d PATHWAYS", length(pathways)),
+              sprintf(paste0("CellChat found <b>%s</b> significant ligand–receptor links (p &lt; 0.05) between %d populations, grouped into <b>%d signalling pathways</b>. ",
+                             "<b>%s</b> carries the most information flow (%.0f%% of the total), followed by %s. ",
+                             "The strongest sender is <b>%s</b> and the strongest receiver <b>%s</b>; %.0f%% of links are autocrine. ",
+                             "These are predictions from expression; %s"),
+                      pub_fmt(total_links), length(pops), length(pathways),
+                      esc(flow$pathway[1]), 100 * flow$flow[1] / sum(flow$flow),
+                      paste(esc(flow$pathway[2:min(4, nrow(flow))]), collapse = ", "),
+                      esc(s1$population), esc(r1$population), 100 * autocrine / total_links,
+                      if (tolower(params$db_mode) == "secreted") "contact-dependent and ECM–receptor signalling were not tested (<code>db_mode = secreted</code>)." else "every CellChatDB category was tested."))
+} else {
+  pub_verdict("warning", "NO SIGNIFICANT LINKS", "CellChat found no ligand–receptor link above its significance threshold; the sections below have nothing to show.")
+}
+pub_tiles(list(
+  list(value = pub_fmt(n_cells), label = "cells analysed", state = "info"),
+  list(value = length(pops), label = "populations compared",
+       sub = if (nrow(dropped)) sprintf("%d dropped (< %s cells)", nrow(dropped), params$min_cells_per_group) else "none dropped",
+       state = if (nrow(dropped)) "warning" else "info"),
+  list(value = pub_fmt(total_links), label = "significant links", sub = "ligand–receptor × sender × receiver", state = "info"),
+  list(value = if (!is.null(lr)) pub_fmt(uniqueN(lr$interaction_name)) else "–", label = "distinct ligand–receptor pairs",
+       sub = if (!is.na(db_n)) sprintf("of %s in the database used", pub_fmt(db_n)) else NULL, state = "info"),
+  list(value = length(pathways), label = "signalling pathways", state = if (length(pathways)) "good" else "warning"),
+  list(value = sprintf("%.0f%%", 100 * autocrine / max(1, total_links)), label = "autocrine links", state = "info")))
+```
+
+# Which populations were compared {#sec-pops}
+
+```{r pops-text, results = 'asis'}
+pub_step(what = sprintf("Cells were grouped by <code>%s</code>%s; populations with fewer than %s cells were removed%s. CellChat then kept the signalling genes in CellChatDB, found those over-expressed in each population, and estimated a communication probability for every ligand–receptor pair between every ordered pair of populations (truncated-mean expression, permutation p-value). Links seen in fewer than %s cells of a population were filtered out.",
+                        esc(celltype_col),
+                        if (!identical(celltype_col, params$celltype_col)) sprintf(" (the requested column <code>%s</code> is not in this object)", esc(params$celltype_col)) else "",
+                        params$min_cells_per_group,
+                        if (nrow(dropped)) sprintf(", which removed <b>%s</b>", paste(esc(dropped$population), collapse = ", ")) else "",
+                        params$min_cells_comm),
+         how = "Bar length is the number of cells. Grey populations were excluded and appear in no figure below.")
+```
+
+```{r pops-fig}
+d <- rbind(post[, .(label = population, value = n_cells, colour = PUB_PAL[1])],
+           dropped[, .(label = population, value = n_cells, colour = "#b5b5b5")])
+d[, hover := sprintf("%s<br>%s cells<br>%s", label, pub_fmt(value), ifelse(colour == "#b5b5b5", "dropped", "analysed"))]
+pub_fig(pub_hbar(as.data.frame(d), xlab = "cells"), "Cells per population",
+        sprintf("Blue populations (%d) were analysed; grey ones fell under the %s-cell minimum.", length(pops), params$min_cells_per_group))
+```
+
+```{r comp-note, results = 'asis'}
+comp_col <- intersect(c("malignant_status", "compartment", "final_compartment", "malignancy"), names(meta_full))[1]
+if (!is.na(comp_col)) {
+  cv <- unique(as.character(meta_full[[comp_col]]))
+  if (length(cv) == 1)
+    pub_note(sprintf("Every cell in this object is <b>%s</b> (<code>%s</code>): the pipeline runs cell communication on the batch-corrected microenvironment compartment, so <b>tumour-to-microenvironment signalling is not assessed here</b>.",
+                     esc(gsub("_", "-", cv)), esc(comp_col)), type = "important", title = "Only one compartment is present")
 }
 ```
 
-```{r cc-net-table}
-if (!is.null(net_count)) {
-  m <- as.data.table(as.table(net_count)); setnames(m, c("sender", "receiver", "n"))
-  if (!is.null(net_weight)) {
-    w <- as.data.table(as.table(net_weight)); setnames(w, c("sender", "receiver", "weight"))
-    m <- merge(m, w, by = c("sender", "receiver"), all.x = TRUE)
-    m[, weight := round(weight, 5)]
+# How much signal flows between populations {#sec-network}
+
+```{r net-text, results = 'asis'}
+pub_step(what = "CellChat summarises the network as two sender × receiver matrices: the <b>number</b> of significant ligand–receptor links between each pair of populations, and their summed communication probability, the <b>strength</b>.",
+         how = "Rows send, columns receive; the diagonal is autocrine. Count and strength can disagree: many weak links (high count, low strength) are a broad but shallow conversation; a few strong ones a focused channel. The number in each cell is the value.")
+```
+
+```{r net-fig}
+lv <- roles[order(-(outgoing + incoming))]$population
+Mc <- net_count[lv, lv, drop = FALSE]; Mw <- net_weight[lv, lv, drop = FALSE]
+mc <- which(Mc == max(Mc), arr.ind = TRUE)[1, ]; mw <- which(Mw == max(Mw), arr.ind = TRUE)[1, ]
+htmltools::tagList(
+  pub_fig(rb_heat(Mc, "links", height = 40 * nrow(Mc) + 220),
+          "Number of significant ligand–receptor links per sender → receiver pair",
+          sprintf("%s → %s has the most links (%d).", esc(lv[mc[1]]), esc(lv[mc[2]]), max(Mc))),
+  pub_fig(rb_heat(Mw, "strength<br>(summed prob.)", fmt = function(v) ifelse(v == 0, "0", formatC(v, format = "f", digits = 2)),
+                  hover_fmt = sig3, label_size = 10, height = 40 * nrow(Mw) + 220),
+          "Interaction strength per sender → receiver pair",
+          sprintf("Summed communication probability (unitless, comparable within this run only). %s → %s is the strongest channel (%s).",
+                  esc(lv[mw[1]]), esc(lv[mw[2]]), sig3(max(Mw)))))
+```
+
+```{r roles-fig}
+d <- copy(roles)
+d[, hov := sprintf("<b>%s</b><br>outgoing strength %s (%d links)<br>incoming strength %s (%d links)<br>%s cells",
+                   population, sig3(outgoing), links_out, sig3(incoming), links_in, pub_fmt(n_cells))]
+d[, sz := 10 + 30 * sqrt((links_out + links_in) / max(links_out + links_in))]
+mx <- max(c(d$outgoing, d$incoming)) * 1.12
+p <- plotly::plot_ly(d, x = ~outgoing, y = ~incoming, type = "scatter", mode = "markers+text",
+                     text = ~population, textposition = "top center", textfont = list(size = 11),
+                     marker = list(size = d$sz, color = pub_cols(nrow(d)), opacity = 0.8, line = list(color = "white", width = 1)),
+                     hovertext = ~hov, hoverinfo = "text")
+p <- plotly::layout(p, shapes = list(list(type = "line", x0 = 0, y0 = 0, x1 = mx, y1 = mx, line = list(dash = "dot", color = "#b5b5b5"))))
+pub_fig(pub_layout(p, xlab = "outgoing interaction strength", ylab = "incoming interaction strength", height = 500, legend = FALSE,
+                   xaxis = list(range = c(-0.03 * mx, mx)), yaxis = list(range = c(-0.03 * mx, mx))),
+        "Signalling roles: what each population sends against what it receives",
+        "Each point is a population; size is its number of links. Points below the dotted diagonal send more than they receive (drivers); points above it mainly receive. Strength is the summed communication probability over all pathways.")
+```
+
+```{r net-table}
+tb <- roles[order(-outgoing), .(population, cells = n_cells, `outgoing strength` = signif(outgoing, 3), `incoming strength` = signif(incoming, 3),
+                                `links sent` = links_out, `links received` = links_in)]
+pub_table(tb, "Signalling totals per population")
+```
+
+# Which pathways carry the signal {#sec-pathways}
+
+```{r pw-text, results = 'asis'}
+pub_step(what = "CellChat groups ligand–receptor pairs into signalling pathways and sums their probabilities. <b>Information flow</b> is a pathway's total over every sender–receiver pair. The role heatmaps show, for each pathway, how strongly each population sends (outgoing) or receives (incoming) it, from CellChat's network-centrality analysis (weighted out-degree and in-degree).",
+         how = "First figure: longer bars carry more of the network. Role heatmaps: each row is scaled to its own maximum (1 = the population that dominates that pathway), so read a row to find who sends or receives a pathway; hover for the unscaled value. A pathway sent by one population and received by another is a directed channel between them.")
+```
+
+```{r pw-flow}
+if (!is.null(flow) && nrow(flow)) {
+  d <- flow[, .(label = pathway, value = flow / sum(flow),
+                hover = sprintf("<b>%s</b><br>information flow %s (%.1f%% of total)<br>%d sender–receiver pairs", pathway, sig3(flow), 100 * flow / sum(flow), links))]
+  w <- pub_hbar(as.data.frame(d), xlab = "share of total information flow", colour = PUB_PAL[3], suffix = "")
+  w <- plotly::style(w, text = ifelse(100 * d$value < 0.1, "<0.1%", sprintf("%.1f%%", 100 * d$value)))
+  w <- plotly::layout(w, xaxis = list(tickformat = ".0%"))
+  pub_fig(w, "Information flow per signalling pathway",
+          sprintf("The top three pathways (%s) carry %.0f%% of all inferred signal.",
+                  paste(esc(flow$pathway[1:min(3, nrow(flow))]), collapse = ", "), 100 * sum(flow$flow[1:min(3, nrow(flow))]) / sum(flow$flow)))
+}
+```
+
+```{r pw-roles}
+if (!is.null(OUT) && !is.null(INC)) {
+  ordp <- if (!is.null(flow)) intersect(flow$pathway, rownames(OUT)) else rownames(OUT)
+  sc <- function(M) { M <- M[ordp, , drop = FALSE]; mx <- apply(M, 1, max); mx[mx == 0] <- 1; sweep(M, 1, mx, "/") }
+  mk <- function(M, title) {
+    S <- sc(M)
+    w <- pub_heatmap(S, raw = M[ordp, , drop = FALSE], colourbar = "relative<br>strength", text_fmt = sig3,
+                     height = max(420, 19 * nrow(S) + 170))
+    plotly::layout(w, xaxis = list(title = list(text = "<b>population</b>")), yaxis = list(tickfont = list(size = 10)),
+                   margin = list(l = 110, b = 120))
   }
-  scratch_table(m[order(-n)][1:min(200, nrow(m))],
-                caption = "CellChat interactions per sender-receiver pair")
+  top_out <- vapply(ordp[1:min(3, length(ordp))], function(p) colnames(OUT)[which.max(OUT[p, ])], character(1))
+  top_in  <- vapply(ordp[1:min(3, length(ordp))], function(p) colnames(INC)[which.max(INC[p, ])], character(1))
+  htmltools::div(style = "display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start",
+    htmltools::div(pub_fig(mk(OUT), "Outgoing signalling role per pathway",
+                           sprintf("Main senders of the leading pathways: %s.", paste(sprintf("%s → <b>%s</b>", esc(names(top_out)), esc(top_out)), collapse = "; ")))),
+    htmltools::div(pub_fig(mk(INC), "Incoming signalling role per pathway",
+                           sprintf("Main receivers: %s.", paste(sprintf("%s → <b>%s</b>", esc(names(top_in)), esc(top_in)), collapse = "; ")))))
 }
 ```
 
-```{r cc-pathway-finding, results = 'asis'}
-if (!is.null(pathways) && length(pathways)) {
-  scratch_finding(sprintf(
-    "Pathways with inferred communication: **%s**%s.",
-    paste(head(pathways, 12), collapse = ", "),
-    if (length(pathways) > 12) sprintf(" and %d more", length(pathways) - 12) else ""),
-    type = "note", title = "Signalling pathways")
+```{r pw-explorer}
+if (!is.null(flow) && nrow(flow)) {
+  show <- flow$pathway[seq_len(min(12, nrow(flow)))]
+  pr <- cco@netP$prob
+  lvp <- lv
+  p <- plotly::plot_ly()
+  for (i in seq_along(show)) {
+    M <- pr[lvp, lvp, show[i]]
+    hov <- matrix(sprintf("%s → %s<br>%s: %s", rep(lvp, length(lvp)), rep(lvp, each = length(lvp)), show[i], sig3(as.numeric(M))), length(lvp))
+    p <- plotly::add_trace(p, x = lvp, y = lvp, z = M, type = "heatmap", colorscale = SEQ_CS, zmin = 0, zmax = max(M, 1e-9),
+                           visible = i == 1, text = hov, hoverinfo = "text", xgap = 1, ygap = 1, name = show[i],
+                           colorbar = list(title = list(text = "prob.", font = list(size = 11)), thickness = 12, len = 0.8))
+  }
+  btn <- lapply(seq_along(show), function(i) list(method = "restyle", label = sprintf("%s (%.1f%%)", show[i], 100 * flow$flow[i] / sum(flow$flow)),
+                                                  args = list("visible", as.list(seq_along(show) == i))))
+  p <- plotly::layout(p, updatemenus = list(list(buttons = btn, direction = "down", x = 0, xanchor = "left", y = 1.13, yanchor = "bottom",
+                                                 bgcolor = "white", bordercolor = "#cccccc", font = list(size = 12))))
+  pub_fig(pub_layout(p, height = 520, legend = FALSE,
+                     xaxis = list(tickangle = -40, showgrid = FALSE, title = list(text = "<b>receiver</b>")),
+                     yaxis = list(autorange = "reversed", showgrid = FALSE, title = list(text = "<b>sender</b>")),
+                     margin = list(l = 170, r = 20, t = 70, b = 130)),
+          "Sender → receiver map for one pathway at a time",
+          sprintf("Choose a pathway from the menu (the %d with the most information flow are listed; percentages are their share). Each map has its own colour scale. CellChat's own circle, chord and hierarchy plots of <b>%s</b> are in <code>figures/cellcomm/cellchat/</code>.",
+                  length(show), esc(pathways.show)))
 }
 ```
 
-```{r}
-#| label: Params
-#| warning: false
-params
+```{r pw-table}
+if (!is.null(lr) && nrow(lr)) {
+  contrib <- lr[, .(prob = sum(prob), links = .N, senders = uniqueN(source), receivers = uniqueN(target)), by = .(pathway = pathway_name, pair = interaction_name_2)]
+  contrib[, `share of pathway` := round(100 * prob / sum(prob), 1), by = pathway]
+  contrib <- merge(contrib, flow[, .(pathway, rk = seq_len(.N))], by = "pathway", all.x = TRUE)
+  setorder(contrib, rk, -prob)
+  tb <- contrib[, .(pathway, `ligand–receptor pair` = pair, `summed prob.` = signif(prob, 3), `share of pathway` = `share of pathway`,
+                    links, senders, receivers)]
+  pub_table(tb, "Ligand–receptor pairs inside each pathway",
+            "Pathways in order of information flow; within a pathway, pairs by their share of its summed probability ('share of pathway', %).", page = 12)
+}
 ```
 
-```{r}
-#| label: SessionInfo
-#| warning: false
+# Leading ligand–receptor pairs {#sec-pairs}
 
+```{r pairs-text, results = 'asis'}
+pub_step(what = "The individual ligand–receptor links with the highest communication probability, for the sender → receiver pairs that carry the most of them.",
+         how = "Rows are ligand–receptor pairs (with their pathway), columns sender → receiver pairs. Colour is the communication probability (magnitude); size is the permutation p-value band (specificity: larger = less likely under randomly shuffled population labels). An empty cell means the link was not significant there.")
+```
+
+```{r pairs-fig}
+if (!is.null(lr) && nrow(lr)) {
+  best <- lr[, .(m = max(prob)), by = .(interaction_name_2, pathway_name)][order(-m)]
+  pairs_show <- best$interaction_name_2[seq_len(min(25, nrow(best)))]
+  e <- lr[interaction_name_2 %in% pairs_show, .(s = sum(prob)), by = edge][order(-s)]
+  edges_show <- e$edge[seq_len(min(16, nrow(e)))]
+  g <- lr[interaction_name_2 %in% pairs_show & edge %in% edges_show]
+  g[, ylab := sprintf("%s  [%s]", interaction_name_2, pathway_name)]
+  ylv <- best[interaction_name_2 %in% pairs_show, sprintf("%s  [%s]", interaction_name_2, pathway_name)]
+  g[, band := ifelse(pval < 0.01, "p < 0.01", ifelse(pval < 0.05, "0.01 ≤ p < 0.05", "p ≥ 0.05"))]
+  g[, sz := c("p < 0.01" = 18, "0.01 ≤ p < 0.05" = 11, "p ≥ 0.05" = 6)[band]]
+  g[, hov := sprintf("<b>%s</b> (%s)<br>%s<br>probability %s<br>p-value %s", interaction_name_2, pathway_name, edge, sig3(prob),
+                     ifelse(pval == 0, "< 0.01 (none of the permutations reached it)", sig3(pval)))]
+  p <- plotly::plot_ly()
+  p <- plotly::add_trace(p, data = g, x = ~edge, y = ~ylab, type = "scatter", mode = "markers", showlegend = FALSE,
+                         marker = list(size = g$sz, color = g$prob, colorscale = SEQ_CS, cmin = 0, cmax = max(g$prob),
+                                       line = list(width = 0.5, color = "#9a9a9a"), opacity = 0.9,
+                                       colorbar = list(title = list(text = "communication<br>probability", font = list(size = 11)),
+                                                       thickness = 12, len = 0.6, y = 0.65)),
+                         text = g$hov, hoverinfo = "text")
+  for (b in c("p < 0.01", "0.01 ≤ p < 0.05")) if (any(g$band == b))
+    p <- plotly::add_trace(p, x = 0, y = 0, xaxis = "x2", yaxis = "y2", type = "scatter", mode = "markers", name = b, hoverinfo = "skip",
+                           marker = list(size = c("p < 0.01" = 18, "0.01 ≤ p < 0.05" = 11)[[b]], color = "rgba(0,0,0,0)", line = list(color = "#777", width = 1)))
+  p <- plotly::layout(p, xaxis2 = list(overlaying = "x", range = c(10, 11), visible = FALSE), yaxis2 = list(overlaying = "y", range = c(10, 11), visible = FALSE))
+  pub_fig(pub_layout(p, height = max(520, 24 * length(pairs_show) + 230),
+                     xaxis = list(categoryorder = "array", categoryarray = edges_show, tickangle = -40, title = list(text = "<b>sender → receiver</b>"), gridcolor = "#f2f2f2"),
+                     yaxis = list(categoryorder = "array", categoryarray = rev(ylv), title = list(text = ""), tickfont = list(size = 11), gridcolor = "#f2f2f2"),
+                     legend = list(orientation = "v", x = 1.02, y = 0.02, yanchor = "bottom", itemsizing = "trace", font = list(size = 10)),
+                     margin = list(l = 260, r = 40, t = 20, b = 170)),
+          sprintf("The %d strongest ligand–receptor links across the %d busiest sender → receiver pairs", length(pairs_show), length(edges_show)),
+          sprintf("Rows are ordered by their single strongest link; the strongest overall is <b>%s</b> (%s, probability %s). %s of the %s links drawn have p &lt; 0.01.",
+                  esc(lr[order(-prob)][1]$interaction_name_2), esc(lr[order(-prob)][1]$edge), sig3(max(lr$prob)),
+                  pub_fmt(sum(g$pval < 0.01)), pub_fmt(nrow(g))))
+}
+```
+
+```{r pairs-table}
+if (!is.null(lr) && nrow(lr)) {
+  tb <- lr[order(-prob)][seq_len(min(300, .N)), .(sender = source, receiver = target, ligand, receptor, pathway = pathway_name,
+                                                  probability = signif(prob, 3), `p-value` = pval)]
+  pub_table(tb, "Significant ligand–receptor links, strongest first",
+            sprintf("%s links in total (top 300 shown); p-value 0 means no permutation reached the observed probability. Full table: <code>CellChat::subsetCommunication()</code> on <code>data/cellchat_object.rds</code>.", pub_fmt(nrow(lr))),
+            page = 12)
+}
+```
+
+# Communication patterns {#sec-patterns}
+
+```{r pat-text, results = 'asis'}
+if (has_pat) {
+  pub_step(what = "CellChat factorises the population × pathway signalling matrix (non-negative matrix factorisation) into a few <b>communication patterns</b>: groups of pathways that tend to be sent (outgoing) or received (incoming) together, and the populations that use them. The number of patterns was fixed at 6 outgoing and 3 incoming by the notebook, not chosen from CellChat's <code>selectK</code> diagnostic (saved as <code>selectK_*.pdf</code>).",
+           how = "Left of each pair: how much each population contributes to each pattern. Right: which pathways define the pattern. A population and the pathways sharing its strongest pattern are its signalling programme. This is the information in CellChat's river plots, drawn as heatmaps so every value is readable.")
+} else pub_note("Communication patterns were not computed (NMF or ggalluvial unavailable, or the step failed).", type = "note")
+```
+
+```{r pat-fig}
+if (has_pat) {
+  pm_heat <- function(df, rowcol, title, ylab) {
+    df <- as.data.table(df); setnames(df, c(rowcol, "Pattern", "Contribution"), c("r", "Pattern", "Contribution"))
+    M <- as.matrix(dcast(df, r ~ Pattern, value.var = "Contribution", fill = 0), rownames = "r")
+    M <- M[order(apply(M, 1, which.max), -apply(M, 1, max)), , drop = FALSE]
+    w <- pub_heatmap(M, raw = M, colourbar = "contribution", text_fmt = function(v) formatC(v, format = "f", digits = 2),
+                     height = max(360, 18 * nrow(M) + 150))
+    plotly::layout(w, xaxis = list(tickangle = 0, title = list(text = "<b>pattern</b>")), yaxis = list(tickfont = list(size = 10)),
+                   margin = list(l = 120, b = 60))
+  }
+  blocks <- list()
+  for (dir_ in intersect(c("outgoing", "incoming"), names(cco@netP$pattern))) {
+    pt <- cco@netP$pattern[[dir_]]$pattern
+    if (is.null(pt$cell) || is.null(pt$signaling)) next
+    blocks[[dir_]] <- htmltools::div(style = "display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start",
+      htmltools::div(pub_fig(pm_heat(pt$cell, "CellGroup", "", "population"), sprintf("%s patterns: populations", tools::toTitleCase(dir_)),
+                             sprintf("Contribution of each population to each %s pattern; read across a row to find its dominant pattern.", dir_))),
+      htmltools::div(pub_fig(pm_heat(pt$signaling, "Signaling", "", "pathway"), sprintf("%s patterns: pathways", tools::toTitleCase(dir_)),
+                             sprintf("Pathways defining each %s pattern.", dir_))))
+  }
+  htmltools::tagList(blocks)
+}
+```
+
+```{r methods-note, results = 'asis'}
+pub_note(sprintf(paste(
+  "Expression came from the <code>%s</code> layer of the <code>%s</code> assay. Communication probability used the truncated mean (<code>type = 'triMean'</code>), which",
+  "treats a gene as off in a population unless roughly a quarter of its cells express it, so rare-but-real signals can be missed. Links in fewer than %s cells were",
+  "removed. Probabilities are comparable within this run, not across datasets. Predictions come from co-expression in dissociated cells and ignore",
+  "spatial proximity; they say a population <i>could</i> signal, not that it does."),
+  esc(params$layer), esc(params$assay), params$min_cells_comm), type = "note", title = "Methods and caveats")
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list("cellcomm/data/cellchat_object.rds", "The CellChat object after inference (<code>net</code>, <code>netP</code>); NicheNet reads it. Use <code>subsetCommunication()</code> for the link table."),
+  list("cellcomm/data/cellchat/cellchat_object_with_centrality.rds", "The same object with network centrality (signalling roles)."),
+  list("cellcomm/data/cellchat/cellchat_object_with_patterns.rds", "The same object with the outgoing and incoming communication patterns."),
+  list("cellcomm/data/cellchat/celltype_counts_prefilter.csv, celltype_counts_filtered.csv, resolved_columns.csv", "Cells per population before and after the size filter; annotation column used."),
+  list("cellcomm/figures/cellcomm/cellchat/net_circle_count_weight.pdf", "CellChat's circle plots of link count and strength (same data as the two heatmaps above)."),
+  list(sprintf("cellcomm/figures/cellcomm/cellchat/pathway_%s_*.pdf/.png", pathways.show), sprintf("Circle, chord and hierarchy plots, heatmap and ligand–receptor contribution for the example pathway <b>%s</b>.", esc(pathways.show))),
+  list("cellcomm/figures/cellcomm/cellchat/bubble_sources_to_targets.pdf, chord_gene_netP_sources_to_targets.pdf", sprintf("Bubble and gene-level chord plot for senders %s → receivers %s.", esc(paste(src, collapse = ", ")), esc(paste(tgt, collapse = ", ")))),
+  list("cellcomm/figures/cellcomm/cellchat/signalingRole_*.pdf/.png", "CellChat's signalling-role scatter and heatmaps."),
+  list("cellcomm/figures/cellcomm/cellchat/selectK_*.pdf, patterns_*_river.pdf, patterns_*_dot.pdf", "Pattern diagnostics and river / dot plots."),
+  list("cellcomm/figures/cellcomm/cellchat/db_category_pies.pdf", "Composition of the CellChatDB subset used."),
+  list(sprintf("%s_cellchat_done.rds", params$project_name), "Completion marker."))
+```
+
+<details><summary>Parameters and session info</summary>
+
+```{r session-info}
+str(params[setdiff(names(params), "seurat_object")], give.attr = FALSE)
 sessionInfo()
-
 ```
+
+</details>

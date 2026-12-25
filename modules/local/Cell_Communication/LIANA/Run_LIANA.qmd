@@ -1,26 +1,22 @@
 ---
-title: "SCRATCH CellComm - LIANA (Robust + Checkpoints)"
-author: "Syed Shujaat Ali Zaidi"
+title: "Cell–cell communication: LIANA consensus"
+subtitle: "SCRATCH · cell communication stage"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-  match: auto
-  effect: zoom
-  loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   seurat_object: null
   project_name: "project"
@@ -42,6 +38,7 @@ params:
   liana_dotplot_target: ""
 ---
 
+
 ```{r scratch-viz-setup, include=FALSE}
 # Publication figure system: house theme, validated colour-vision-safe palette,
 # and vector (PDF) output alongside every raster figure. Applied globally, so
@@ -49,7 +46,7 @@ params:
 # staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -59,6 +56,7 @@ local({
 ```
 
 ```{r setup}
+#| include: false
 # knitr::opts_chunk$set(echo = TRUE)
 knitr::opts_chunk$set(echo = FALSE)
 
@@ -95,6 +93,7 @@ set.seed(1)
 ```
 
 ```{r}
+#| include: false
 #| echo: false
 #| warning: false
 # ---------- Prevent plyr/dplyr conflicts ----------
@@ -215,6 +214,7 @@ validate_aggregate_how <- function(requested) {
 ```
 
 ```{r}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -266,6 +266,7 @@ print(sort(table(ct0), decreasing = TRUE)[1:10])
 ```
 
 ```{r FilterRareCellTypes}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -313,6 +314,7 @@ p_ct
 ```
 
 ```{r ResolveLianaMethods}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -369,6 +371,7 @@ file.path("data", "liana_resolved_resource_methods.csv"))
 ```
 
 ```{r CheckpointAndCleaning}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -400,6 +403,7 @@ checkpoint(nlevels(factor(seu@meta.data[[celltype_col]])) >= 2,
 
 
 ```{r ConvertSeurat}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -510,6 +514,7 @@ message("Assay diagnostic range: ", paste(expr_range, collapse=" "))
 ```
 
 ```{r RunLIANA}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -582,6 +587,7 @@ cat("Rows (per-method total):", nrow(liana_res_tbl), "\n")
 ```
 
 ```{r LIANAaggregation}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -907,6 +913,7 @@ print(head(liana_agg, 3))
 ```
 
 ```{r LIANAdotplot}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -996,6 +1003,7 @@ NULL
 ```
 
 ```{r TopLRinteractionDotPlot}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -1047,8 +1055,8 @@ p_top, width=10, height=8, dpi=300)
 p_top
 ```
 
-##EdgeCountHeatmap
 ```{r EdgeCountHeatmap}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -1101,6 +1109,7 @@ ht
 
 
 ```{r Marker}
+#| include: false
 #| echo: false
 #| warning: false
 # =========================
@@ -1113,208 +1122,481 @@ out_rds <- paste0(params$project_name, "_liana_done.rds")
 saveRDS(list(done=TRUE, timestamp=Sys.time()), file = out_rds)
 ```
 
-# Who is talking to whom?
-
-LIANA ranks ligand-receptor interactions between every pair of populations. The
-report used to stop at the ranked table: 14,317 interactions, no statement about
-which populations dominate, which pairs lead, or how well the five scoring
-methods agree. The sections below read `liana_results.csv` directly.
-
-```{r cc-prepare}
-#| code-fold: true
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
-
-cc <- tryCatch(fread(file.path("data", "liana_results.csv")), error = function(e) NULL)
-if (!is.null(cc) && nrow(cc)) {
-  setnames(cc, old = intersect(c("ligand.complex", "receptor.complex"), names(cc)),
-               new = intersect(c("ligand_c", "receptor_c"), c("ligand_c", "receptor_c")),
-           skip_absent = TRUE)
-  if (!"ligand" %in% names(cc) && "ligand_c" %in% names(cc))     cc[, ligand := ligand_c]
-  if (!"receptor" %in% names(cc) && "receptor_c" %in% names(cc)) cc[, receptor := receptor_c]
-  cc[, pair := paste0(ligand, " \u2192 ", receptor)]
-  cc[, edge := paste0(source, " \u2192 ", target)]
-  # aggregate_rank: lower is better. Guard against it being absent or all-NA.
-  rank_col <- intersect(c("aggregate_rank", "rank", "score_mean"), names(cc))[1]
-  cc[, rank_val := as.numeric(get(rank_col))]
+```{r rb-helpers, include = FALSE}
+# =============================================================================
+# REPORT. Everything below reads what the compute chunks above produced
+# (liana_agg, liana_res_tbl, ct_counts, ct_counts2, seu) and changes none of it.
+# =============================================================================
+suppressPackageStartupMessages(library(data.table))
+if (!exists("pub_fig", mode = "function")) {
+  for (r in c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", ".")))
+    if (file.exists(file.path(r, "scratch_pub.R"))) { source(file.path(r, "scratch_pub.R")); break }
 }
-cat("interactions:", if (is.null(cc)) 0 else nrow(cc),
-    "| populations:", if (is.null(cc)) 0 else uniqueN(c(cc$source, cc$target)), "\n")
-```
+ARROW <- "→"
+esc <- function(x) htmltools::htmlEscape(as.character(x))
 
-```{r cc-method-agreement, results = 'asis'}
-if (!is.null(cc) && nrow(cc) && "n_methods_ranked" %in% names(cc)) {
-  tot  <- if ("n_methods_total" %in% names(cc)) max(cc$n_methods_total, na.rm = TRUE) else NA_integer_
-  dist <- cc[, .N, by = n_methods_ranked][order(-n_methods_ranked)]
-  solo <- cc[n_methods_ranked <= 1, .N]
-
-  scratch_finding(sprintf(paste(
-    "**%s interactions** across %s populations. Method support: %s.%s"),
-    format(nrow(cc), big.mark = ","), uniqueN(c(cc$source, cc$target)),
-    paste(sprintf("%s ranked by %s method(s)", format(dist$N, big.mark = ","),
-                  dist$n_methods_ranked), collapse = "; "),
-    if (!is.na(tot) && solo == nrow(cc))
-      sprintf(paste(" **Every interaction is ranked by a single method of %s.** The aggregate is",
-                    "not a consensus: check `data/liana_score_diagnostics.csv` for methods whose",
-                    "score column resolved to all-NA."), tot)
-    else if (solo > 0.5 * nrow(cc))
-      sprintf(" **%.0f%% rest on one method** — treat the ranking as that method's, not a consensus.",
-              100 * solo / nrow(cc))
-    else ""),
-    type = if (solo > 0.5 * nrow(cc)) "caution" else "note",
-    title = "Interactions and method support")
+# Labelled sender x receiver heatmap (rows send, columns receive).
+rb_heat <- function(M, colourbar, xlab = "receiver", ylab = "sender", fmt = function(v) pub_fmt(v),
+                    hover_unit = "", label_size = 11, height = NULL) {
+  M[is.na(M)] <- 0
+  w <- pub_heatmap(M, raw = M, colourbar = colourbar, height = height,
+                   text_fmt = function(v) paste0(fmt(v), hover_unit))
+  w <- pub_heat_labels(w, M, labels = matrix(ifelse(M == 0, "", fmt(as.numeric(M))), nrow(M)),
+                       size = label_size)
+  plotly::layout(w, xaxis = list(title = list(text = paste0("<b>", xlab, "</b>"))),
+                 yaxis = list(title = list(text = paste0("<b>", ylab, "</b>"))),
+                 margin = list(l = 170, b = 130))
 }
 ```
 
-## Communication load per population
+```{r rb-prepare, include = FALSE}
+key <- c("source", "target", "ligand.complex", "receptor.complex")
 
-```{r}
-#| label: fig-cc-load
-#| fig-cap: "Interactions sent and received by each population"
-#| fig-width: 10
-#| fig-height: 5.5
-if (!is.null(cc) && nrow(cc)) {
-  snd <- cc[, .(n = .N), by = .(population = source)][, role := "as sender"]
-  rcv <- cc[, .(n = .N), by = .(population = target)][, role := "as receiver"]
-  ld  <- rbind(snd, rcv)
-  ord <- ld[, .(t = sum(n)), by = population][order(-t)]
-  ld[, population := factor(population, levels = rev(ord$population))]
+agg <- as.data.table(liana_agg)
+for (k in key) agg[[k]] <- as.character(agg[[k]])
+agg[, rank_val := suppressWarnings(as.numeric(get(rank_col)))]
+setorder(agg, rank_val, na.last = TRUE)
+agg[, cons_pos := seq_len(.N)]
+top_n <- min(nrow(agg), as.integer(params$liana_top_n_plot))
+agg[, in_top := cons_pos <= top_n & !is.na(rank_val)]
+agg[, pair := paste0(ligand.complex, " ", ARROW, " ", receptor.complex)]
+agg[, edge := paste0(source, " ", ARROW, " ", target)]
 
-  ggplot(ld, aes(x = population, y = n, fill = role,
-                 text = sprintf("%s\n%s: %s interactions", population, role,
-                                format(n, big.mark = ",")))) +
-    geom_col(position = "dodge", width = .74) +
-    coord_flip() +
-    scale_fill_scratch(name = NULL) +
-    labs(title = "Communication load per population",
-         subtitle = "Number of ranked ligand-receptor interactions in which each population participates",
-         x = NULL, y = "interactions") +
-    theme_scratch()
+# Per-method scores, joined beside the consensus so a figure can show a
+# magnitude and a specificity that are each on ONE method's scale. The
+# aggregate's `score_mean` averages five methods' raw scores (an expression
+# mean, a product of weights, a log fold change ...) and has no unit, so it is
+# kept in the table but never used as a colour scale.
+pm <- as.data.table(liana_res_tbl)
+if (!"ligand.complex" %in% names(pm))   pm[, ligand.complex := ligand]
+if (!"receptor.complex" %in% names(pm)) pm[, receptor.complex := receptor]
+for (k in key) pm[[k]] <- as.character(pm[[k]])
+grab <- function(meth, cols) {
+  d <- pm[method == meth]
+  cols <- intersect(cols, names(d))
+  if (!nrow(d) || !length(cols)) return(NULL)
+  d <- unique(d[, c(key, cols), with = FALSE], by = key)
+  setnames(d, cols, paste0(meth, "__", cols))
+  d
+}
+for (p in Filter(Negate(is.null), list(
+  grab("sca", "LRscore"), grab("natmi", c("edge_specificity", "prod_weight")),
+  grab("cellphonedb", c("lr.mean", "pvalue")), grab("connectome", "weight_sc"),
+  grab("logfc", "logfc_comb"))))
+  agg <- merge(agg, p, by = key, all.x = TRUE, sort = FALSE)
+setorder(agg, cons_pos)
+has <- function(col) col %in% names(agg) && any(is.finite(suppressWarnings(as.numeric(agg[[col]]))))
+
+mag_col <- c("sca__LRscore", "cellphonedb__lr.mean", "score_mean")[c(has("sca__LRscore"), has("cellphonedb__lr.mean"), has("score_mean"))][1]
+mag_lab <- c(sca__LRscore = "LRscore (SingleCellSignalR, 0–1)",
+             cellphonedb__lr.mean = "mean ligand/receptor expression (CellPhoneDB)",
+             score_mean = "mean of method scores (unitless)")[[mag_col]]
+spec_col <- c("natmi__edge_specificity", "cellphonedb__pvalue")[c(has("natmi__edge_specificity"), has("cellphonedb__pvalue"))][1]
+spec_lab <- if (is.na(spec_col)) NA_character_ else
+  c(natmi__edge_specificity = "edge specificity (NATMI, 0–1)",
+    cellphonedb__pvalue = "−log10 CellPhoneDB p")[[spec_col]]
+agg[, mag := as.numeric(get(mag_col))]
+agg[, spec := if (is.na(spec_col)) NA_real_ else if (spec_col == "cellphonedb__pvalue")
+  -log10(pmax(as.numeric(get(spec_col)), 1e-3)) else as.numeric(get(spec_col))]
+n_cpdb_sig <- if (has("cellphonedb__pvalue")) sum(agg$cellphonedb__pvalue < 0.05, na.rm = TRUE) else NA_integer_
+
+# Per-method ranks, built exactly as the consensus fallback builds them (the
+# score column each method actually filled, ranked best-first).
+meths <- unique(as.character(pm$method))
+mr <- rbindlist(lapply(meths, function(m) {
+  d <- pm[method == m]
+  sc <- pick_score_col(as.data.frame(d))
+  if (is.na(sc)) return(NULL)
+  s <- suppressWarnings(as.numeric(d[[sc]])); s[!is.finite(s)] <- NA
+  hi <- score_direction(sc)
+  r <- if (isTRUE(hi)) dplyr::min_rank(dplyr::desc(s)) else dplyr::min_rank(s)
+  data.table(d[, key, with = FALSE], method = m, score_col = sc,
+             direction = if (isTRUE(hi)) "higher is stronger" else "lower is stronger", mrank = r)
+}))
+mr <- unique(mr, by = c(key, "method"))
+rk <- dcast(mr, source + target + ligand.complex + receptor.complex ~ method, value.var = "mrank")
+rk <- merge(rk, agg[, c(key, "rank_val", "in_top"), with = FALSE], by = key, all.x = TRUE)
+m_used <- intersect(meths, names(rk))
+rk[, n_in := Reduce(`+`, lapply(m_used, function(m) !is.na(get(m)) & get(m) <= top_n))]
+multi <- rk[in_top == TRUE & n_in >= 2, .N]
+multi_frac <- multi / max(1, top_n)
+# Methods whose orderings are (near-)identical count twice in a mean of ranks.
+twins <- character(0)
+if (length(m_used) >= 2) for (i in 1:(length(m_used) - 1)) for (j in (i + 1):length(m_used)) {
+  rho <- suppressWarnings(stats::cor(rk[[m_used[i]]], rk[[m_used[j]]], method = "spearman", use = "pairwise.complete.obs"))
+  if (is.finite(rho) && rho > 0.995) twins <- c(twins, sprintf("%s and %s (Spearman ρ %.3f)", m_used[i], m_used[j], rho))
+}
+
+# Populations, cells and what the filter removed.
+pop_col  <- names(ct_counts)[1]
+pre      <- as.data.table(ct_counts);  setnames(pre,  c("population", "n_cells"))
+post     <- as.data.table(ct_counts2); setnames(post, c("population", "n_cells"))
+pre[, population := as.character(population)]; post[, population := as.character(population)]
+dropped  <- pre[!population %in% post$population]
+pops     <- post$population
+n_cells  <- sum(post$n_cells)
+
+# Compartment (malignant / non-malignant), when the object carries one.
+md_now <- md
+comp_col <- intersect(c("malignant_status", "compartment", "final_compartment", "malignancy"), names(md_now))[1]
+comp_tab <- NULL; pop_comp <- NULL
+if (!is.na(comp_col)) {
+  cv <- tolower(as.character(md_now[[comp_col]]))
+  cv <- ifelse(grepl("^non|normal|tme|micro", cv), "non-malignant",
+               ifelse(grepl("malig|tumou?r|cancer", cv), "malignant", NA_character_))
+  comp_tab <- as.data.table(table(population = as.character(md_now[[celltype_col]]), compartment = cv))
+  comp_tab <- comp_tab[N > 0]
+  # A population is assigned the compartment most of its cells belong to.
+  tot_ <- comp_tab[, .(tot = sum(N)), by = population]
+  pop_comp <- comp_tab[order(-N)][, .SD[1], by = population]
+  pop_comp <- merge(pop_comp, tot_, by = "population")[, .(population, compartment, purity = N / tot)]
+}
+n_comp <- if (is.null(comp_tab)) 0L else uniqueN(comp_tab$compartment)
+
+# Communication load.
+load <- merge(merge(agg[, .(sent = .N), by = .(population = source)],
+                    agg[, .(received = .N), by = .(population = target)], by = "population", all = TRUE),
+              merge(agg[in_top == TRUE, .(sent_top = .N), by = .(population = source)],
+                    agg[in_top == TRUE, .(received_top = .N), by = .(population = target)],
+                    by = "population", all = TRUE), by = "population", all = TRUE)
+for (c_ in c("sent", "received", "sent_top", "received_top")) load[is.na(get(c_)), (c_) := 0L]
+load <- merge(load, post, by = "population", all.x = TRUE)
+
+agg_note <- tryCatch(paste(readLines(file.path("data", "liana_aggregate_how_resolution.txt")), collapse = " "),
+                     error = function(e) "")
+used_fallback <- !isTRUE(agg_attempt$ok)
+n_meth_total <- length(methods_use)
+solo <- if ("n_methods_ranked" %in% names(agg)) sum(agg$n_methods_ranked <= 1, na.rm = TRUE) else NA_integer_
+full_support <- if ("n_methods_ranked" %in% names(agg)) sum(agg$n_methods_ranked == n_meth_total, na.rm = TRUE) else NA_integer_
+```
+
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
+
+```{r headline, results = 'asis'}
+t1 <- agg[1]
+top_edges <- agg[in_top == TRUE, .N, by = edge][order(-N)]
+busiest_s <- load[order(-sent_top)][1]; busiest_r <- load[order(-received_top)][1]
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells in %d populations · resource <b>%s</b></p>\n\n",
+            esc(params$project_name), pub_fmt(n_cells), length(pops), esc(resource_use)))
+consensus_ok <- !is.na(solo) && solo <= 0.5 * nrow(agg)
+agree_ok <- multi_frac >= 0.5
+pub_verdict(if (consensus_ok && agree_ok) "good" else "warning",
+            if (!consensus_ok) "SINGLE-METHOD RANKING" else if (!agree_ok) "LOW METHOD AGREEMENT" else sprintf("%d-METHOD CONSENSUS", length(m_used)),
+            sprintf(paste0("LIANA scored <b>%s</b> candidate ligand–receptor interactions between %d populations with %d methods%s. ",
+                           "The strongest is <b>%s</b> from <b>%s</b>; among the %d top-ranked interactions the most frequent sender→receiver pair is <b>%s</b> (%d), ",
+                           "the busiest sender is <b>%s</b> and the busiest receiver <b>%s</b>. ",
+                           "Only <b>%.0f%%</b> of the top-ranked set is also in the top %s of at least two individual methods%s, so treat single interactions as candidates and the population-level pattern as the robust result. ",
+                           "These are co-expression predictions from one snapshot of %s, not measured signalling%s."),
+                    pub_fmt(nrow(agg)), length(pops), length(m_used),
+                    if (!is.na(full_support)) sprintf(", %s of them ranked by all %d", pub_fmt(full_support), n_meth_total) else "",
+                    esc(t1$pair), esc(t1$edge), top_n, esc(top_edges$edge[1]), top_edges$N[1],
+                    esc(busiest_s$population), esc(busiest_r$population),
+                    100 * multi_frac, pub_fmt(top_n),
+                    if (length(twins)) sprintf("; %s rank interactions in practically the same order, so they weigh double in the consensus", paste(esc(twins), collapse = ", ")) else "",
+                    if (n_comp == 1) paste0(unique(comp_tab$compartment), " cells") else "the cells analysed",
+                    if (used_fallback) "; the consensus is the mean of per-method ranks because LIANA's own aggregation call failed (see Methods)" else ""))
+pub_tiles(list(
+  list(value = pub_fmt(n_cells), label = "cells analysed", state = "info"),
+  list(value = length(pops), label = "populations compared",
+       sub = if (nrow(dropped)) sprintf("%d dropped (< %s cells)", nrow(dropped), params$min_cells_per_group) else "none dropped",
+       state = if (nrow(dropped)) "warning" else "info"),
+  list(value = pub_fmt(nrow(agg)), label = "interactions scored", state = "info"),
+  list(value = pub_fmt(uniqueN(agg$pair)), label = "distinct ligand–receptor pairs", state = "info"),
+  list(value = length(m_used), label = "methods in the consensus", sub = paste(m_used, collapse = ", "),
+       state = if (consensus_ok) "good" else "warning"),
+  list(value = if (is.na(n_cpdb_sig)) "–" else pub_fmt(n_cpdb_sig), label = "CellPhoneDB p < 0.05",
+       sub = if (is.na(n_cpdb_sig)) NULL else sprintf("%.0f%% of interactions", 100 * n_cpdb_sig / nrow(agg)), state = "info"),
+  list(value = pub_fmt(top_n), label = "top-ranked set", sub = "used by the figures below", state = "info")))
+```
+
+# Which populations were compared {#sec-pops}
+
+```{r pops-text, results = 'asis'}
+pub_step(what = sprintf("Cells were grouped by <code>%s</code>%s. Populations with fewer than %s cells were removed before scoring, because a ligand or receptor 'expressed' by a handful of cells is noise; %s",
+                        esc(celltype_col),
+                        if (!identical(celltype_col, params$celltype_col)) sprintf(" (the requested column <code>%s</code> is not in this object, so the first available annotation column was used)", esc(params$celltype_col)) else "",
+                        params$min_cells_per_group,
+                        if (nrow(dropped)) sprintf("that removed <b>%s</b> (%s cells).", paste(esc(dropped$population), collapse = ", "), pub_fmt(sum(dropped$n_cells))) else "no population was removed."),
+         how = "Bar length is the number of cells in each population. Grey bars were dropped and take part in no interaction below. Small populations that survive the cut still produce noisier scores than large ones.")
+```
+
+```{r pops-fig}
+d <- rbind(post[, .(label = population, value = n_cells, colour = PUB_PAL[1])],
+           dropped[, .(label = population, value = n_cells, colour = "#b5b5b5")])
+d[, hover := sprintf("%s<br>%s cells<br>%s", label, pub_fmt(value), ifelse(colour == "#b5b5b5", "dropped", "analysed"))]
+pub_fig(pub_hbar(as.data.frame(d), xlab = "cells"),
+        "Cells per population",
+        sprintf("Blue populations (%d) were scored; grey ones fell under the %s-cell minimum and were excluded.", length(pops), params$min_cells_per_group))
+```
+
+```{r comp-note, results = 'asis'}
+if (n_comp == 1) {
+  pub_note(sprintf(paste(
+    "Every cell in this object is <b>%s</b> (column <code>%s</code>). The pipeline runs cell communication on the",
+    "batch-corrected microenvironment compartment, so <b>tumour-to-microenvironment signalling is not assessed here</b>:",
+    "malignant cells are not among the senders or receivers. %s"),
+    unique(comp_tab$compartment), esc(comp_col),
+    if (any(grepl("epithel", pops, ignore.case = TRUE))) "The epithelial population that remains was called non-malignant by the stratification stage." else ""),
+    type = "important", title = "Only one compartment is present")
+} else if (n_comp == 0) {
+  pub_note("The object carries no malignant / non-malignant compartment column, so communication cannot be split by compartment.",
+           type = "note")
 }
 ```
 
-```{r cc-load-finding, results = 'asis'}
-if (!is.null(cc) && nrow(cc)) {
-  snd <- cc[, .N, by = source][order(-N)]
-  rcv <- cc[, .N, by = target][order(-N)]
-  net <- merge(snd[, .(pop = source, sent = N)], rcv[, .(pop = target, received = N)],
-               by = "pop", all = TRUE)
-  net[is.na(sent), sent := 0][is.na(received), received := 0]
-  net[, balance := sent - received]
-  setorder(net, -balance)
-
-  scratch_finding(sprintf(paste(
-    "Busiest sender is **%s** (%s interactions); busiest receiver is **%s** (%s).",
-    "The most sender-skewed population is **%s** (%+d), the most receiver-skewed",
-    "is **%s** (%+d) — a population that mostly receives is being acted upon rather",
-    "than driving the microenvironment."),
-    snd$source[1], format(snd$N[1], big.mark = ","),
-    rcv$target[1], format(rcv$N[1], big.mark = ","),
-    # nrow(net), NOT .N: `.N` is only bound inside a data.table [...] expression.
-    # Outside one it is not the row count, the index returns nothing, and sprintf
-    # given a zero-length argument returns character(0) -- so scratch_finding
-    # cat()s an empty string and the callout silently never appears.
-    net$pop[1], net$balance[1], net$pop[nrow(net)], net$balance[nrow(net)]),
-    type = "note", title = "Senders and receivers")
+```{r comp-fig}
+if (n_comp >= 2) {
+  pc <- setNames(pop_comp$compartment, pop_comp$population)
+  d <- agg[in_top == TRUE, .(from = pc[source], to = pc[target])][!is.na(from) & !is.na(to)]
+  lv <- sort(unique(c(d$from, d$to)))
+  M <- as.matrix(as.data.frame.matrix(table(factor(d$from, lv), factor(d$to, lv))))
+  pub_fig(rb_heat(M, "interactions", xlab = "receiver compartment", ylab = "sender compartment", height = 360),
+          "Top-ranked interactions between compartments",
+          sprintf("Each population is assigned the compartment most of its cells belong to (lowest purity %.0f%%). Off-diagonal cells are malignant↔microenvironment signalling.",
+                  100 * min(pop_comp$purity)))
 }
 ```
 
-```{r cc-load-table}
-if (!is.null(cc) && nrow(cc)) {
-  snd <- cc[, .N, by = source][order(-N)]
-  rcv <- cc[, .N, by = target][order(-N)]
-  net <- merge(snd[, .(population = source, sent = N)], rcv[, .(population = target, received = N)],
-               by = "population", all = TRUE)
-  net[is.na(sent), sent := 0][is.na(received), received := 0]
-  net[, `sender-receiver balance` := sent - received]
-  scratch_table(net[order(-sent)], caption = "Interactions sent and received per population")
+```{r pops-table}
+tb <- merge(pre, post[, .(population, kept = n_cells)], by = "population", all.x = TRUE)
+tb[, status := ifelse(is.na(kept), sprintf("dropped (< %s cells)", params$min_cells_per_group), "analysed")]
+if (!is.null(pop_comp)) tb <- merge(tb, pop_comp[, .(population, compartment)], by = "population", all.x = TRUE)
+tb[, kept := NULL]
+setnames(tb, "n_cells", "cells")
+pub_table(tb[order(-cells)], "Populations and the minimum-size filter")
+```
+
+# Who signals to whom {#sec-matrix}
+
+```{r matrix-text, results = 'asis'}
+pub_step(what = sprintf("Every ligand–receptor pair from the <b>%s</b> resource was scored for every ordered pair of populations (sender → receiver) by %d methods, and the methods' ranks were combined into one consensus rank. The <b>top-ranked set</b> is the %s interactions with the best consensus rank (<code>liana_top_n_plot</code>).", esc(resource_use), length(m_used), pub_fmt(top_n)),
+         how = "Rows are senders, columns are receivers; the number in a cell is how many interactions between that pair reached the top-ranked set. The diagonal is autocrine signalling (a population talking to itself). A bright row is a population that drives many strong interactions; a bright column one that receives them.")
+```
+
+```{r matrix-fig}
+lv_pop <- load[order(-(sent_top + received_top), -(sent + received))]$population
+mk <- function(d) {
+  M <- as.matrix(as.data.frame.matrix(table(factor(d$source, lv_pop), factor(d$target, lv_pop))))
+  M
 }
+M_top <- mk(agg[in_top == TRUE]); M_all <- mk(agg)
+htmltools::tagList(
+  pub_fig(rb_heat(M_top, "top-ranked<br>interactions", height = 40 * nrow(M_top) + 220),
+          sprintf("Top-ranked interactions per sender → receiver pair (top %s)", pub_fmt(top_n)),
+          sprintf("%s → %s carries the most (%d). %.0f%% of the top-ranked set is autocrine. Empty cells had no interaction in the top set.",
+                  esc(rownames(M_top)[which(M_top == max(M_top), arr.ind = TRUE)[1, 1]]),
+                  esc(colnames(M_top)[which(M_top == max(M_top), arr.ind = TRUE)[1, 2]]), max(M_top),
+                  100 * sum(diag(M_top)) / max(1, sum(M_top)))),
+  pub_fig(rb_heat(M_all, "interactions<br>scored", label_size = 10, height = 40 * nrow(M_all) + 220),
+          "All scored interactions per sender → receiver pair",
+          "How many ligand–receptor pairs were expressed well enough to be scored at all. This measures the size of each pair's shared vocabulary, not its strength — large, transcriptionally rich populations score high here by default. Compare it with the figure above."))
 ```
 
-## Which population pairs interact most?
+# Senders and receivers {#sec-load}
 
-```{r}
-#| label: fig-cc-heatmap
-#| fig-cap: "Interaction count between population pairs"
-#| fig-width: 9.5
-#| fig-height: 7
-if (!is.null(cc) && nrow(cc)) {
-  hm <- cc[, .N, by = .(source, target)]
-  lv <- hm[, .(t = sum(N)), by = source][order(-t)]$source
-  hm[, source := factor(source, levels = lv)]
-  hm[, target := factor(target, levels = rev(lv))]
+```{r load-text, results = 'asis'}
+pub_step(what = "Each population's interactions in the top-ranked set were counted twice: as sender (its ligand) and as receiver (its receptor).",
+         how = "Bars to the right are counts. A population whose sending bar dominates is shaping its neighbours; one whose receiving bar dominates is being acted upon. Counts depend on how many ligand and receptor genes a population expresses, so compare like with like.")
+```
 
-  ggplot(hm, aes(x = source, y = target, fill = N,
-                 text = sprintf("%s \u2192 %s\n%s interactions",
-                                source, target, format(N, big.mark = ",")))) +
-    geom_tile(colour = "white", linewidth = .5) +
-    scale_fill_gradient(low = "#eef3f9", high = "#1f4e79", name = "interactions") +
-    labs(title = "Interaction count between population pairs",
-         subtitle = "Rows receive, columns send",
-         x = "sender", y = "receiver") +
-    theme_scratch() +
-    theme(axis.text.x = element_text(angle = 35, hjust = 1), panel.grid = element_blank())
+```{r load-fig}
+d <- load[order(-(sent_top + received_top))]
+d[, population := factor(population, levels = rev(population))]
+p <- plotly::plot_ly(d, y = ~population, x = ~sent_top, type = "bar", orientation = "h", name = "as sender",
+                     marker = list(color = PUB_PAL[2]),
+                     hovertext = sprintf("%s<br>sends %s top-ranked interactions<br>(%s scored)", d$population, d$sent_top, pub_fmt(d$sent)),
+                     hoverinfo = "text")
+p <- plotly::add_trace(p, x = ~received_top, name = "as receiver", marker = list(color = PUB_PAL[1]),
+                       hovertext = sprintf("%s<br>receives %s top-ranked interactions<br>(%s scored)", d$population, d$received_top, pub_fmt(d$received)))
+p <- plotly::layout(p, barmode = "group", bargap = 0.25)
+s1 <- d[order(-(sent_top - received_top))][1]; r1 <- d[order(sent_top - received_top)][1]
+pub_fig(pub_layout(p, xlab = "interactions in the top-ranked set", height = max(320, 44 * nrow(d) + 120),
+                   legend = list(orientation = "h", x = 0, y = 1.06, yanchor = "bottom"),
+                   margin = list(l = 140, r = 30, t = 40, b = 60)),
+        "Top-ranked interactions sent and received by each population",
+        sprintf("<b>%s</b> is the most sender-skewed population (%+d sent minus received) and <b>%s</b> the most receiver-skewed (%+d).",
+                esc(s1$population), s1$sent_top - s1$received_top, esc(r1$population), r1$sent_top - r1$received_top))
+```
+
+```{r load-table}
+tb <- load[order(-sent_top), .(population, cells = n_cells, `sent (top)` = sent_top, `received (top)` = received_top,
+                               `balance (top)` = sent_top - received_top, `sent (all scored)` = sent,
+                               `received (all scored)` = received)]
+pub_table(tb, "Interactions sent and received per population",
+          sprintf("'top' counts the %s best-ranked interactions; 'all scored' counts every interaction LIANA scored.", pub_fmt(top_n)))
+```
+
+# Leading ligand–receptor pairs {#sec-pairs}
+
+```{r pairs-text, results = 'asis'}
+pub_step(what = sprintf("The ligand–receptor pairs that reach the top of the consensus ranking, shown for the sender → receiver pairs that hold most of the top-ranked set. Colour is a <b>magnitude</b> (how strongly ligand and receptor are expressed): %s. Size is a <b>specificity</b> (how particular the interaction is to this sender–receiver pair rather than present everywhere): %s.", mag_lab, if (is.na(spec_lab)) "not available" else spec_lab),
+         how = "Read along a row to see which populations use a pair, down a column to see what one sender → receiver pair is built from. A large dark dot is strong and specific. A black ring marks an interaction inside the top-ranked set; dots without a ring were scored but ranked lower. A missing dot means the pair was not expressed in that sender–receiver combination.")
+```
+
+```{r pairs-fig}
+tp <- agg[in_top == TRUE]
+pairs_show <- unique(tp$pair)[seq_len(min(25, uniqueN(tp$pair)))]
+edges_show <- tp[, .N, by = edge][order(-N)]$edge
+edges_show <- edges_show[seq_len(min(16, length(edges_show)))]
+g <- agg[pair %in% pairs_show & edge %in% edges_show]
+spec_v <- if (all(is.na(g$spec))) rep(1, nrow(g)) else g$spec
+smax <- max(spec_v, na.rm = TRUE); if (!is.finite(smax) || smax <= 0) smax <- 1
+size_of <- function(v) 5 + 17 * pmin(1, pmax(0, v / smax))
+g[, sz := size_of(ifelse(is.na(spec_v), 0, spec_v))]
+g[, hov := sprintf("<b>%s</b><br>%s<br>consensus rank %s (position %s of %s)%s<br>%s: %s<br>%s%s",
+                   pair, edge, pub_fmt(rank_val, 1), pub_fmt(cons_pos), pub_fmt(nrow(agg)),
+                   if ("n_methods_ranked" %in% names(g)) sprintf("<br>ranked by %s of %d methods", n_methods_ranked, n_meth_total) else "",
+                   mag_lab, formatC(mag, format = "g", digits = 3),
+                   if (is.na(spec_lab)) "" else sprintf("%s: %s", spec_lab, formatC(spec, format = "g", digits = 3)),
+                   if (has("cellphonedb__pvalue")) sprintf("<br>CellPhoneDB p: %s", formatC(cellphonedb__pvalue, format = "g", digits = 2)) else "")]
+xa <- list(categoryorder = "array", categoryarray = edges_show, tickangle = -40, title = list(text = "<b>sender → receiver</b>"),
+           showgrid = TRUE, gridcolor = "#f2f2f2")
+ya <- list(categoryorder = "array", categoryarray = rev(pairs_show), title = list(text = "<b>ligand → receptor</b>"),
+           showgrid = TRUE, gridcolor = "#f2f2f2", tickfont = list(size = 11))
+cmin <- min(g$mag, na.rm = TRUE); cmax <- max(g$mag, na.rm = TRUE); if (!(cmax > cmin)) cmax <- cmin + 1
+p <- plotly::plot_ly()
+p <- plotly::add_trace(p, data = g, x = ~edge, y = ~pair, type = "scatter", mode = "markers", showlegend = FALSE,
+                       marker = list(size = g$sz, color = g$mag, cmin = cmin, cmax = cmax, opacity = 0.9,
+                                     colorscale = lapply(seq_along(PUB_SEQ), function(i) list((i - 1) / (length(PUB_SEQ) - 1), PUB_SEQ[i])),
+                                     line = list(width = 0.5, color = "#9a9a9a"),
+                                     colorbar = list(title = list(text = gsub(" \\(", "<br>(", mag_lab), font = list(size = 11)), thickness = 12, len = 0.6, y = 0.62)),
+                       text = g$hov, hoverinfo = "text")
+gt <- g[in_top == TRUE]
+if (nrow(gt)) p <- plotly::add_trace(p, data = gt, x = ~edge, y = ~pair, type = "scatter", mode = "markers",
+                                     name = "in top-ranked set", hoverinfo = "skip",
+                                     marker = list(size = gt$sz + 5, symbol = "circle-open", color = PUB_INK, line = list(width = 1.6)))
+if (!is.na(spec_lab)) for (q in c(0.25, 0.5, 1)) {
+  p <- plotly::add_trace(p, x = 0, y = 0, xaxis = "x2", yaxis = "y2", type = "scatter", mode = "markers", visible = TRUE,
+                         name = sprintf("%s %s", if (spec_col == "cellphonedb__pvalue") "−log10 p" else "specificity", formatC(q * smax, format = "g", digits = 2)),
+                         marker = list(size = size_of(q * smax), color = "rgba(120,120,120,0.0)", line = list(color = "#777", width = 1)),
+                         hoverinfo = "skip")
 }
+  p <- plotly::layout(p, xaxis2 = list(overlaying = "x", range = c(10, 11), visible = FALSE), yaxis2 = list(overlaying = "y", range = c(10, 11), visible = FALSE))
+pub_fig(pub_layout(p, height = max(520, 24 * length(pairs_show) + 230), xaxis = xa, yaxis = ya,
+                   legend = list(orientation = "v", x = 1.02, y = 0.02, yanchor = "bottom", itemsizing = "trace", font = list(size = 10)),
+                   margin = list(l = 190, r = 40, t = 20, b = 170)),
+        sprintf("The %d leading ligand–receptor pairs across the %d busiest sender → receiver pairs", length(pairs_show), length(edges_show)),
+        sprintf("Pairs are ordered top-down by their best consensus rank; columns by how many top-ranked interactions they hold. The strongest single interaction is <b>%s</b> (%s). Ringless dots are expressed but did not reach the top %s.",
+                esc(t1$pair), esc(t1$edge), pub_fmt(top_n)))
 ```
 
-## Top-ranked interactions
-
-The canonical view: which ligand-receptor pairs lead, and between which
-populations. Rank is LIANA's aggregate (lower is stronger).
-
-```{r}
-#| label: fig-cc-dotplot
-#| fig-cap: "Top ligand-receptor interactions"
-#| fig-width: 10
-#| fig-height: 7.5
-if (!is.null(cc) && nrow(cc) && !all(is.na(cc$rank_val))) {
-  top <- cc[!is.na(rank_val)][order(rank_val)][1:min(25, .N)]
-  top[, pair := factor(pair, levels = rev(unique(pair)))]
-
-  ggplot(top, aes(x = edge, y = pair, size = -log10(pmax(rank_val, 1e-6)),
-                  colour = -log10(pmax(rank_val, 1e-6)),
-                  text = sprintf("%s\n%s\naggregate rank: %.4g\nmethods ranking it: %s",
-                                 pair, edge, rank_val,
-                                 if ("n_methods_ranked" %in% names(top)) n_methods_ranked else "n/a"))) +
-    geom_point() +
-    scale_colour_gradient(low = "#9ecae1", high = "#08306b", guide = "none") +
-    scale_size_continuous(name = "-log10 rank", range = c(2, 7)) +
-    labs(title = "Top-ranked ligand-receptor interactions",
-         subtitle = "Larger and darker is more strongly ranked",
-         x = NULL, y = NULL) +
-    theme_scratch() +
-    theme(axis.text.x = element_text(angle = 40, hjust = 1))
-}
+```{r ligands-fig}
+lg <- tp[, .(n = .N, senders = paste(sprintf("%s (%d)", names(sort(table(source), decreasing = TRUE)), as.integer(sort(table(source), decreasing = TRUE))), collapse = ", "),
+             receivers = uniqueN(target)), by = .(label = ligand.complex)][order(-n)][seq_len(min(15, .N))]
+lg[, value := n]
+lg[, hover := sprintf("<b>%s</b><br>%d top-ranked interactions<br>sent by: %s<br>reaching %d receiver populations", label, n, senders, receivers)]
+pub_fig(pub_hbar(as.data.frame(lg[, .(label, value, hover)]), xlab = "interactions in the top-ranked set", colour = PUB_PAL[3]),
+        "Ligands that appear most often in the top-ranked set",
+        sprintf("A ligand that recurs across many sender → receiver pairs (hover for its senders) is a broadly used signal; <b>%s</b> leads with %d. Promiscuous, highly expressed ligands such as MHC and adhesion molecules often dominate this list.",
+                esc(lg$label[1]), lg$n[1]))
 ```
 
-```{r cc-top-finding, results = 'asis'}
-if (!is.null(cc) && nrow(cc) && !all(is.na(cc$rank_val))) {
-  top <- cc[!is.na(rank_val)][order(rank_val)]
-  t1 <- top[1]
-  edges <- top[1:min(50, nrow(top))][, .N, by = edge][order(-N)]
-  scratch_finding(sprintf(paste(
-    "Strongest interaction is **%s** from **%s** (aggregate rank %.4g).",
-    "Among the top 50, the most frequent population pair is **%s** with %d of them."),
-    t1$pair, t1$edge, t1$rank_val, edges$edge[1], edges$N[1]),
-    type = "note", title = "Leading interactions")
-}
+```{r pairs-table}
+cols <- c("source", "target", "ligand.complex", "receptor.complex", "cons_pos", "rank_val", "n_methods_ranked",
+          "sca__LRscore", "natmi__edge_specificity", "cellphonedb__lr.mean", "cellphonedb__pvalue", "score_mean")
+cols <- intersect(cols, names(agg))
+tb <- agg[seq_len(min(200, .N)), ..cols]
+setnames(tb, cols, c(source = "sender", target = "receiver", ligand.complex = "ligand", receptor.complex = "receptor",
+                     cons_pos = "position", rank_val = "consensus rank", n_methods_ranked = "methods",
+                     sca__LRscore = "LRscore", natmi__edge_specificity = "NATMI specificity",
+                     cellphonedb__lr.mean = "CellPhoneDB mean", cellphonedb__pvalue = "CellPhoneDB p",
+                     score_mean = "mean method score")[cols])
+pub_table(tb, "The 200 best-ranked interactions",
+          "Consensus rank is the mean of the per-method ranks (1 = strongest). 'mean method score' averages scores on different scales and is kept only for continuity with <code>liana_results.csv</code>. The full table is <code>data/liana_results.csv</code>.",
+          page = 15)
 ```
 
-```{r cc-top-table}
-if (!is.null(cc) && nrow(cc) && !all(is.na(cc$rank_val))) {
-  keep <- intersect(c("source", "target", "ligand", "receptor", "rank_val",
-                      "n_methods_ranked", "score_mean"), names(cc))
-  tt <- cc[!is.na(rank_val)][order(rank_val)][1:min(200, .N), ..keep]
-  setnames(tt, "rank_val", "aggregate rank")
-  scratch_table(tt, caption = "Top 200 ligand-receptor interactions")
-}
+# Do the methods agree? {#sec-agreement}
+
+```{r agree-text, results = 'asis'}
+pub_step(what = sprintf("Each of the %d methods ranks the same %s interactions by its own score (%s). The consensus is only meaningful if the methods broadly agree, so their top-%s lists were compared with each other and with the consensus.",
+                        length(m_used), pub_fmt(nrow(agg)),
+                        paste(sprintf("%s: <code>%s</code>", unique(mr[, .(method, score_col)])$method, unique(mr[, .(method, score_col)])$score_col), collapse = "; "),
+                        pub_fmt(top_n)),
+         how = "Left: the number in each cell is how many interactions two lists share (the diagonal is the list size; ties can make a list slightly longer than its nominal size). Right: for every interaction in the consensus top set, how many methods also put it in their own top set. Most of the mass at the right means the consensus is carried by several methods; mass at 0–1 means it rests on few.")
 ```
 
-```{r}
-params
+```{r agree-fig}
+sets <- lapply(m_used, function(m) { r <- rk[[m]]; k <- rk[!is.na(r) & r <= top_n]; paste(k$source, k$target, k$ligand.complex, k$receptor.complex) })
+names(sets) <- m_used
+sets[["consensus"]] <- agg[in_top == TRUE, paste(source, target, ligand.complex, receptor.complex)]
+nm <- names(sets)
+O <- matrix(0, length(nm), length(nm), dimnames = list(nm, nm))
+for (i in nm) for (j in nm) O[i, j] <- length(intersect(sets[[i]], sets[[j]]))
+dist <- rk[in_top == TRUE, .N, by = n_in][order(n_in)]
+dist <- merge(data.table(n_in = 0:length(m_used)), dist, by = "n_in", all.x = TRUE)[is.na(N), N := 0L]
+pb <- plotly::plot_ly(dist, x = ~factor(n_in), y = ~N, type = "bar", marker = list(color = PUB_PAL[1]),
+                      text = ~pub_fmt(N), textposition = "outside", cliponaxis = FALSE,
+                      hovertext = ~sprintf("%s of the top %s are in the top %s of %d method(s)", pub_fmt(N), pub_fmt(top_n), pub_fmt(top_n), n_in),
+                      hoverinfo = "text")
+htmltools::div(style = "display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:1rem;align-items:start",
+  htmltools::div(pub_fig(rb_heat(O, "shared<br>interactions", xlab = "", ylab = "", height = 430),
+                         sprintf("Overlap between each method's top %s", pub_fmt(top_n)),
+                         sprintf("Methods that score similar quantities share more. The consensus shares between %s and %s interactions with the individual methods.%s",
+                                 pub_fmt(min(O["consensus", m_used])), pub_fmt(max(O["consensus", m_used])),
+                                 if (length(twins)) sprintf(" <b>%s</b> produce practically the same ordering%s.", paste(esc(twins), collapse = "; "),
+                                         if (any(grepl("natmi", twins) & grepl("sca", twins))) " (NATMI's expression product and SingleCellSignalR's LRscore both increase with ligand × receptor expression)" else "") else ""))),
+  htmltools::div(pub_fig(pub_layout(pb, xlab = "methods that also rank it in their own top set", ylab = "consensus top-set interactions",
+                                    height = 430, legend = FALSE),
+                         "Method support for the consensus top set",
+                         sprintf("%s of the %s consensus top interactions (%.0f%%) are in the top set of at least two methods.",
+                                 pub_fmt(multi), pub_fmt(top_n), 100 * multi / max(1, top_n)))))
 ```
 
-```{r}
+```{r agree-table}
+cr <- if (length(m_used) >= 1) vapply(m_used, function(m) suppressWarnings(stats::cor(rk[[m]], rk$rank_val, method = "spearman", use = "pairwise.complete.obs")), numeric(1)) else numeric(0)
+tb <- unique(mr[, .(method, `score column` = score_col, direction)])
+tb <- merge(tb, mr[, .(`interactions ranked` = sum(!is.na(mrank))), by = method], by = "method")
+tb[, `shared with consensus top set` := O["consensus", method]]
+tb[, `Spearman ρ with consensus rank` := round(cr[method], 3)]
+pub_table(tb, "How each method was scored and how closely it tracks the consensus",
+          "Spearman ρ is computed over every scored interaction (1 = identical ordering).")
+```
 
+```{r methods-note, results = 'asis'}
+pub_note(paste0(
+  if (used_fallback)
+    sprintf(paste("<b>How the consensus was built.</b> LIANA's own <code>liana_aggregate()</code> did not run: it rejected <code>aggregate_how = '%s'</code>",
+                  "and each alternative the notebook tried (%s). The notebook therefore ranked each method's interactions by the score column that method filled",
+                  "and took the <b>mean of the per-method ranks</b> (<code>aggregate_rank</code>; lower is stronger). That is a simpler consensus than LIANA's",
+                  "robust rank aggregation, which also weighs how unlikely a set of ranks is by chance, and it has no p-value. "),
+            esc(params$liana_reduce), esc(sub("^.*Error: ", "", sub(" Used fallback.*$", "", agg_note))))
+  else sprintf("<b>How the consensus was built.</b> LIANA's <code>liana_aggregate()</code> combined the methods (aggregate_how = <code>%s</code>). ", esc(agg_attempt$how)),
+  sprintf(paste("Scores came from the <code>%s</code> assay (<code>%s</code>, i.e. %s) of the <code>%s</code> assay; populations under %s cells were",
+                "excluded. Interactions are predictions from co-expression in dissociated cells: they say a population <i>could</i> signal, not that it",
+                "does, and they ignore spatial proximity."),
+          esc(assay_name), esc(params$slot), if (assay_name == "logcounts") "log-normalised expression" else "raw counts",
+          esc(params$assay), params$min_cells_per_group),
+  {
+    miss <- setdiff(tolower(parse_list(params$liana_methods)), tolower(methods_use))
+    if (length(miss)) sprintf(" Requested but not available in this LIANA version, so not run: <code>%s</code>.", esc(paste(miss, collapse = ", "))) else ""
+  }),
+  type = "note", title = "Methods and caveats")
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list("cellcomm/data/liana_results.csv", "The consensus table: one row per sender → receiver → ligand → receptor with <code>aggregate_rank</code> (lower is stronger), the number of methods that ranked it and the mean method score. NicheNet reads this file."),
+  list("cellcomm/data/liana_aggregate.csv", "Identical copy of <code>liana_results.csv</code>."),
+  list("cellcomm/data/liana_results_per_method.csv", "Every method's own scores, one row per method per interaction."),
+  if (used_fallback) list("cellcomm/data/liana_ranked_per_method.csv", "Per-method ranks used to build the consensus.") else NULL,
+  if (used_fallback) list("cellcomm/data/liana_score_diagnostics.csv", "Which score column each method contributed and how many rows it filled.") else NULL,
+  list("cellcomm/data/liana_aggregate_how_resolution.txt", "Which aggregation ran, and why."),
+  list("cellcomm/data/celltype_counts_prefilter.csv, celltype_counts_filtered.csv", "Cells per population before and after the minimum-size filter."),
+  list("cellcomm/data/liana_rows_by_method.csv, liana_resolved_resource_methods.csv, resolved_columns_liana.csv", "Run bookkeeping: rows per method, resource and methods used, annotation column used."),
+  list("cellcomm/figures/cellcomm/liana/*.png", "Static figures: LIANA's built-in dot plot, top-interaction dot plot, interaction-count heatmap, population sizes."),
+  list(sprintf("%s_liana_done.rds", params$project_name), "Completion marker."))
+```
+
+<details><summary>Parameters and session info</summary>
+
+```{r session-info}
+str(params[setdiff(names(params), "seurat_object")], give.attr = FALSE)
 sessionInfo()
-
 ```
+
+</details>
