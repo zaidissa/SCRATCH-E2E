@@ -1,33 +1,30 @@
 ---
-title: "Metaprogram — NMF preprocessing"
+title: "Tumour meta-programs: NMF input"
+subtitle: "SCRATCH · meta-program stage (NMF preprocessing)"
 author: "Syed Shujaat Ali Zaidi"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-  match: auto
-  effect: zoom
-  loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   project_name: "project"
   seurat_object: null          # set by Nextflow
   work_directory: "."          # set by Nextflow to $PWD
   subset_col: "azimuth_labels"
   subset_values: ["Epithelial"]
-  n_threads: 8 
+  n_threads: 8
   n_memory: 16
   min_cells: 100               # per-sample gate after epithelial subset
   seed: 1234
@@ -35,13 +32,12 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
+# Publication figure system (house theme, colour-vision-safe palette) and the
+# report design system (scratch_pub.R). Guarded: if a library is not staged the
+# notebook still renders.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -50,10 +46,8 @@ local({
 })
 ```
 
-
-```{r setup, include = FALSE, message = FALSE, warning = FALSE, echo = FALSE}
-
-# Project parameters 
+```{r setup, results = "hide"}
+# Project parameters
 project_name <- params$project_name
 seurat_object <- params$seurat_object
 subset_col    <- params$subset_col
@@ -71,22 +65,15 @@ n_memory <- params$n_memory
 # NFM Parameters
 min_cells <- params$min_cells
 
-```
-## Loading library
-
-```{r library}
 suppressPackageStartupMessages({
   library(Seurat)
   library(Matrix)
   library(dplyr)
   library(data.table)
 })
-
 ```
 
-## Folder structure
-
-```{r project_directory}
+```{r project-directory, results = "hide"}
 set.seed(seed)
 
 # Ensure we run inside the task work dir
@@ -101,18 +88,9 @@ dir.create("report",              recursive = TRUE, showWarnings = FALSE)
 out_dir <- file.path(work_directory, "data", "per_sample_mat")
 plot_dir <- file.path(work_directory, "figures", "metaprog")
 message("CWD: ", getwd())
-# # work_directory="../../../../SCRATCH-TumorMetaProgram-DE/"
-# if(!dir.exists(work_directory)) {
-#   dir.create(work_directory, recursive = TRUE)
-# }
-# 
-# for(sub_directory in c('data', 'figures', 'figures/metaprog')) {
-#   dir.create(file.path(work_directory, sub_directory), recursive = TRUE)
-# }
-
 ```
 
-``` {r loading configurations}
+```{r load-object, results = "hide"}
 stopifnot(!is.null(seurat_object))
 seu <- readRDS(seurat_object)
 stopifnot(inherits(seu, "Seurat"))
@@ -128,10 +106,12 @@ if (!(subset_col %in% colnames(seu@meta.data))) {
 # Drop precomputed graphs to avoid Seurat v5 subsetting edge cases
 if (length(seu@graphs) > 0) seu@graphs <- list()
 
-
+# Report-only: size of the input and its label distribution.
+.n_input  <- ncol(seu)
+.lab_tab  <- sort(table(as.character(seu@meta.data[[subset_col]]), useNA = "ifany"), decreasing = TRUE)
 ```
 
-```{r SPLIT EPITHELIAL}
+```{r split-epithelial, results = "hide"}
 # Epithelial subset
 vals <- seu@meta.data[[subset_col]]
 keep <- rownames(seu@meta.data)[ vals %in% as.character(unlist(subset_values)) ]
@@ -152,10 +132,9 @@ if ("RNA" %in% names(seu_sub@assays)) {
 seu_list  <- SplitObject(seu_sub, split.by = "orig.ident")
 sample_ls <- names(seu_list)
 length(sample_ls)
-
 ```
 
-``` {r EXTRACT & SAVE RAW COUNTS}
+```{r extract-raw, results = "hide"}
 # helper for Seurat v5 / v4 compatibility
 get_counts <- function(obj, assay = DefaultAssay(obj)) {
   # v5: prefer layers
@@ -169,11 +148,13 @@ get_counts <- function(obj, assay = DefaultAssay(obj)) {
 
 cell_counts <- integer(length(sample_ls))
 names(cell_counts) <- sample_ls
+.raw_info <- list()   # report-only
 
 for (s in sample_ls) {
   sobj <- seu_list[[s]]
   mat  <- get_counts(sobj, assay = DefaultAssay(sobj))
   if (!is(mat, "dgCMatrix")) mat <- as(mat, "dgCMatrix")
+  .raw_info[[s]] <- list(cells_labelled = ncol(mat))
   mat  <- mat[, Matrix::colSums(mat) > 0, drop = FALSE]
   cell_counts[s] <- ncol(mat)
 
@@ -193,55 +174,24 @@ fwrite(counts_df, file.path(out_dir, "_sample_cell_counts.tsv"))
 # This gate decides which samples reach NMF at all, and a sample dropped here
 # silently disappears from every metaprogram result downstream - the programmes
 # are then derived from whatever survived, which is easy to mistake for a
-# cohort-wide answer. Reported in the two chunks below: scratch_finding() needs
-# results='asis' to become markup, scratch_table() returns a widget that an asis
-# chunk will not print.
+# cohort-wide answer.
 counts_df$passed <- counts_df$cells >= min_cells
 .mp_counts <- counts_df
-counts_df
-
 ```
 
-```{r nmf-gate-finding, results = 'asis'}
-if (exists(".mp_counts") && exists("scratch_finding")) {
-  kept    <- .mp_counts[.mp_counts$passed, , drop = FALSE]
-  dropped <- .mp_counts[!.mp_counts$passed, , drop = FALSE]
-  scratch_finding(sprintf(paste(
-    "%d of %d samples carry at least `min_cells` = %d malignant cells and go on to",
-    "NMF (%s).%s"),
-    nrow(kept), nrow(.mp_counts), min_cells,
-    if (nrow(kept)) paste(sprintf("**%s** %s cells", kept$sample,
-                                  format(kept$cells, big.mark = ",")), collapse = "; ")
-    else "none",
-    if (nrow(dropped))
-      sprintf(paste(" **%s dropped below the gate (%s cells) and is absent from every",
-                    "metaprogram result downstream** - the programmes below therefore",
-                    "describe the remaining sample(s), not the cohort, and recurrence",
-                    "across samples cannot be assessed."),
-              paste(dropped$sample, collapse = ", "),
-              paste(format(dropped$cells, big.mark = ","), collapse = ", "))
-    else " No sample was dropped, so metaprogram recurrence is assessable across the cohort."),
-    type = if (nrow(dropped)) "caution" else "note",
-    title = "Samples reaching NMF")
-}
-```
-
-```{r nmf-gate-table}
-if (exists(".mp_counts") && exists("scratch_table"))
-  scratch_table(.mp_counts, caption = "Malignant cells per sample against the NMF gate")
-```
-
-``` {r PREPROCESS FOR NMF}
+```{r preprocess, results = "hide"}
 raw_files <- list.files(out_dir, pattern = "_raw\\.rds$", full.names = TRUE)
 if (!length(raw_files)) stop("No samples passed min_cells gate; nothing to preprocess.")
 
-# if (!length(raw_files)) {
-#   warning("No *_raw.rds files found after gating; downstream NMF step will be a no-op.")
-# }
+.prep_info <- list()   # report-only bookkeeping; never read by the analysis
+.gene_means <- list()  # report-only
 
 for (f in raw_files) {
   s    <- sub("_raw\\.rds$", "", basename(f))
   mat  <- readRDS(f)
+  .pi  <- list(sample = s, cells = ncol(mat), genes_total = nrow(mat),
+               genes_detected = sum(Matrix::rowSums(mat) > 0),
+               median_umi = stats::median(Matrix::colSums(mat)))
 
   # log-CPM/10
   sf   <- 1e6 / pmax(colSums(mat), 1)  # guard against divide-by-zero
@@ -250,36 +200,200 @@ for (f in raw_files) {
   # variance filter
   v    <- Matrix::rowMeans(mat^2) - rowMeans(mat)^2
   mat  <- mat[v > 0, , drop = FALSE]
+  .pi$genes_variable <- nrow(mat)
+  .gene_means[[s]] <- Matrix::rowMeans(mat)
 
   # low-expression filter
   mat  <- mat[rowMeans(mat) > 0.4, , drop = FALSE]
+  .pi$genes_kept <- nrow(mat)
 
   # center + clip at 0
   matc <- sweep(mat, 1, rowMeans(mat), "-")
   matc[matc < 0] <- 0
+  .chunks <- split(seq_len(ncol(matc)), ceiling(seq_len(ncol(matc)) / 2000))
+  .pi$nonzero_share <- sum(vapply(.chunks, function(ix) sum(matc[, ix, drop = FALSE] > 0), numeric(1))) / (as.numeric(nrow(matc)) * ncol(matc))
+  .prep_info[[s]] <- .pi
 
   saveRDS(matc, file = file.path(out_dir, paste0(s, "_preprocessed.rds")))
 }
 
 list.files(out_dir, pattern = "_preprocessed\\.rds$", full.names = TRUE)
-
-
 ```
 
-## Parameters log
-
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-params
-
+```{r report-data, results = "hide"}
+if (!exists("%||%")) `%||%` <- function(a, b) if (is.null(a)) b else a
+prep_tbl <- rbindlist(lapply(.prep_info, as.data.table), fill = TRUE)
+gate <- as.data.table(.mp_counts)[order(-cells)]
+gate[, cells_labelled := vapply(sample, function(s) .raw_info[[s]]$cells_labelled %||% NA_integer_, integer(1))]
+n_pass <- sum(gate$passed); n_drop <- sum(!gate$passed)
 ```
 
-## Session info
+```{r page-assets, results = "asis"}
+pub_page_assets()
+```
 
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
+```{r headline, results = "asis"}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells in the object · %s labelled <code>%s</code> = %s</p>\n\n",
+            htmltools::htmlEscape(project_name), pub_fmt(.n_input), pub_fmt(ncol(seu_sub)),
+            htmltools::htmlEscape(subset_col), htmltools::htmlEscape(paste(subset_values, collapse = ", "))))
+if (n_pass < 2) {
+  pub_verdict("warning", sprintf("%d OF %d SAMPLES", n_pass, nrow(gate)),
+    sprintf(paste0("Only <b>%s</b> has at least %d malignant cells and goes on to NMF.%s Meta-programs are defined by recurring across samples, ",
+                   "so with one sample the downstream result can show only that tumour's own programs."),
+            htmltools::htmlEscape(paste(gate[passed == TRUE]$sample, collapse = ", ")), min_cells,
+            if (n_drop) sprintf(" %s (%s cells) fell below the gate and is absent from every meta-program result.",
+                                htmltools::htmlEscape(paste(gate[passed == FALSE]$sample, collapse = ", ")),
+                                paste(pub_fmt(gate[passed == FALSE]$cells), collapse = ", ")) else ""))
+} else if (n_drop) {
+  pub_verdict("warning", sprintf("%d OF %d SAMPLES", n_pass, nrow(gate)),
+    sprintf("%d samples go on to NMF; %s fell below the %d-cell gate and %s absent from every meta-program result.",
+            n_pass, htmltools::htmlEscape(paste(gate[passed == FALSE]$sample, collapse = ", ")), min_cells, if (n_drop > 1) "are" else "is"))
+} else {
+  pub_verdict("good", sprintf("%d SAMPLES", n_pass), sprintf("All %d samples have at least %d malignant cells and go on to NMF.", n_pass, min_cells))
+}
+pub_tiles(list(
+  list(value = sprintf("%d / %d", n_pass, nrow(gate)), label = "samples to NMF", sub = sprintf("≥ %d cells", min_cells),
+       state = if (n_pass < 2) "warning" else "good"),
+  list(value = pub_fmt(sum(gate[passed == TRUE]$cells)), label = "cells to NMF", state = "info"),
+  list(value = if (nrow(prep_tbl)) pub_fmt(stats::median(prep_tbl$genes_kept)) else "–", label = "genes per sample (median)",
+       sub = "after expression filter", state = "info"),
+  list(value = if (nrow(prep_tbl)) sprintf("%.0f%%", 100 * stats::median(prep_tbl$nonzero_share)) else "–", label = "non-zero entries (median)",
+       sub = "after centring and clipping", state = "info")))
+```
 
+# Which samples reach NMF {#sec-gate}
+
+```{r gate-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("The object was restricted to cells with <code>%s</code> in {%s} (%s of %s cells) and split by <code>orig.ident</code>. ",
+                        "Raw counts were taken per sample, cells with zero counts were dropped, and samples with fewer than %d cells were set aside."),
+                 htmltools::htmlEscape(subset_col), htmltools::htmlEscape(paste(subset_values, collapse = ", ")),
+                 pub_fmt(ncol(seu_sub)), pub_fmt(.n_input), min_cells),
+  how = "Each bar is a sample; the dashed line is the gate. Samples left of it get no NMF and no meta-programs.")
+```
+
+```{r gate-fig}
+d <- copy(gate)
+col <- ifelse(d$passed, PUB_STATE[["good"]], PUB_STATE[["critical"]])
+p <- plotly::plot_ly(d, y = ~sample, x = ~cells, type = "bar", orientation = "h", marker = list(color = col),
+                     text = sprintf("%s · %s", pub_fmt(d$cells), ifelse(d$passed, "to NMF", "below gate")),
+                     textposition = "outside", cliponaxis = FALSE,
+                     hovertext = sprintf("%s<br>%s malignant cells with counts<br>%s", d$sample, pub_fmt(d$cells), ifelse(d$passed, "passes the gate", "below the gate")),
+                     hoverinfo = "text")
+logx <- max(d$cells) / max(1, min(d$cells)) > 50
+p <- plotly::layout(p, shapes = list(list(type = "line", x0 = min_cells, x1 = min_cells, yref = "paper", y0 = 0, y1 = 1,
+                                          line = list(dash = "dash", color = PUB_INK, width = 1.2))))
+pub_fig(pub_layout(p, xlab = "malignant cells", legend = FALSE, height = max(220, 36 * nrow(d) + 120),
+                   xaxis = list(type = if (logx) "log" else "linear"),
+                   yaxis = list(title = list(text = ""), categoryorder = "array", categoryarray = rev(d$sample)),
+                   margin = list(l = 150, r = 120)),
+        "Malignant cells per sample against the NMF gate",
+        sprintf("Dashed line: <code>min_cells</code> = %d. %d of %d sample(s) pass.%s", min_cells, n_pass, nrow(gate),
+                if (logx) " Logarithmic axis: sample sizes differ by more than 50-fold." else ""))
+```
+
+```{r gate-finding, results = "asis"}
+kept    <- .mp_counts[.mp_counts$passed, , drop = FALSE]
+dropped <- .mp_counts[!.mp_counts$passed, , drop = FALSE]
+scratch_finding(sprintf(paste(
+  "%d of %d samples carry at least `min_cells` = %d malignant cells and go on to",
+  "NMF (%s).%s"),
+  nrow(kept), nrow(.mp_counts), min_cells,
+  if (nrow(kept)) paste(sprintf("**%s** %s cells", kept$sample,
+                                format(kept$cells, big.mark = ",")), collapse = "; ")
+  else "none",
+  if (nrow(dropped))
+    sprintf(paste(" **%s dropped below the gate (%s cells) and is absent from every",
+                  "metaprogram result downstream** - the programmes below therefore",
+                  "describe the remaining sample(s), not the cohort%s."),
+            paste(dropped$sample, collapse = ", "),
+            paste(format(dropped$cells, big.mark = ","), collapse = ", "),
+            if (nrow(kept) < 2) ", and recurrence across samples cannot be assessed" else "")
+  else " No sample was dropped, so metaprogram recurrence is assessable across the cohort."),
+  type = if (nrow(dropped)) "caution" else "note",
+  title = "Samples reaching NMF")
+```
+
+```{r gate-table}
+pub_table(gate[, .(sample, cells_labelled, cells_with_counts = cells, passed)], "Malignant cells per sample against the NMF gate",
+          "<code>cells_labelled</code>: cells carrying the subset label; <code>cells_with_counts</code>: of those, cells with at least one count (the number gated).")
+```
+
+# How each matrix was prepared {#sec-prep}
+
+```{r prep-step, results = "asis"}
+pub_step(
+  what = paste0("For each passing sample, counts were scaled to counts per million, divided by 10 and log2(1 + x) transformed. Genes with zero variance ",
+                "were removed, then genes with mean log expression of 0.4 or less. Each remaining gene was centred on its mean across the sample's cells ",
+                "and negative values were set to 0, giving the non-negative matrix NMF needs, in which a value says how far a cell sits <i>above</i> ",
+                "the sample average for that gene (the preprocessing of Gavish et al. 2023)."),
+  how = "The first figure shows how many genes survive each filter; the second shows the distribution of mean expression that the 0.4 cut-off acts on.")
+```
+
+```{r prep-fig}
+if (nrow(prep_tbl)) {
+  d <- data.table::melt(prep_tbl[, .(sample, `detected (≥ 1 count)` = genes_detected, `non-zero variance` = genes_variable,
+                         `mean log expr > 0.4 (kept)` = genes_kept)], id.vars = "sample", variable.name = "step", value.name = "genes")
+  steps <- levels(d$step); cols <- setNames(c("#c6dbf3", "#4f8fd6", "#174a87"), steps)
+  p <- plotly::plot_ly()
+  for (st in steps) {
+    dd <- d[step == st]
+    p <- plotly::add_bars(p, y = dd$sample, x = dd$genes, orientation = "h", name = st, marker = list(color = cols[[st]]),
+                          text = pub_fmt(dd$genes), textposition = "outside", cliponaxis = FALSE,
+                          hovertext = sprintf("%s · %s: %s genes", dd$sample, st, pub_fmt(dd$genes)), hoverinfo = "text")
+  }
+  pub_fig(pub_layout(plotly::layout(p, barmode = "group"), xlab = "genes", height = max(260, 90 * nrow(prep_tbl) + 130),
+                     yaxis = list(title = list(text = ""), categoryorder = "array", categoryarray = rev(prep_tbl$sample)),
+                     legend = list(orientation = "h", x = 0, y = 1.15), margin = list(l = 150, r = 70)),
+          "Genes retained at each filter",
+          sprintf("Of %s genes in the object, the median sample keeps %s for NMF. The expression filter removes most genes: NMF works on the genes each sample expresses robustly.",
+                  pub_fmt(prep_tbl$genes_total[1]), pub_fmt(stats::median(prep_tbl$genes_kept))))
+}
+```
+
+```{r means-fig}
+if (length(.gene_means)) {
+  d <- rbindlist(lapply(names(.gene_means), function(s) data.table(group = s, value = as.numeric(.gene_means[[s]]))))
+  d <- d[value > 0]
+  w <- pub_ridges(d, xlab = "mean log2(CPM/10 + 1) per gene", log = TRUE, vlines = 0.4,
+                  height = max(260, 70 * length(.gene_means) + 140), max_per_group = 20000)
+  pub_fig(w, "Mean expression per gene, with the 0.4 cut-off",
+          sprintf("One distribution per sample over its non-zero-variance genes (up to 20,000 per sample drawn; logarithmic axis). Genes right of the dashed line at 0.4 (%s) are kept.",
+                  paste(sprintf("%s: %s", prep_tbl$sample, pub_fmt(prep_tbl$genes_kept)), collapse = "; ")))
+}
+```
+
+```{r prep-table}
+if (nrow(prep_tbl)) {
+  pub_table(prep_tbl[, .(sample, cells, median_umi, genes_total, genes_detected, genes_variable, genes_kept,
+                         nonzero_share = round(nonzero_share, 3))],
+            "NMF input matrix per sample",
+            "<code>median_umi</code>: median counts per cell; <code>nonzero_share</code>: fraction of matrix entries above 0 after centring and clipping (roughly the share of cell-gene pairs above the gene's mean).")
+}
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = "asis"}
+pub_outputs(
+  list("metaprog/data/per_sample_mat/<sample>_preprocessed.rds", "Centred, clipped log-CPM matrix (genes × cells) per sample: the NMF input. One NMF task runs per file."),
+  list("metaprog/data/per_sample_mat/<sample>_raw.rds", "Raw counts of the sample's malignant cells (passing samples only)."),
+  list("metaprog/data/per_sample_mat/_sample_cell_counts.tsv", "Cells per sample before the gate."))
+```
+
+<details><summary>Parameters</summary>
+
+```{r params-table}
+pub_table(data.frame(parameter = names(params), value = vapply(params, function(v) paste(as.character(unlist(v)), collapse = ", "), character(1))),
+          "Parameters of this run")
+```
+
+</details>
+
+<details><summary>Session info</summary>
+
+```{r session-info}
 sessionInfo()
-
 ```
 
-
+</details>

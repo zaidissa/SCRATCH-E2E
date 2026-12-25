@@ -1,22 +1,23 @@
 ---
-title: "Module - META PROGRAM & DIFFERENTIAL EXPRESSION — NMF (per-sample)"
+title: "Tumour meta-programs: NMF of one sample"
+subtitle: "SCRATCH · meta-program stage (R engine, per sample)"
 author: "Syed Shujaat Ali Zaidi"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   # I/O
   preprocessed_matrix: null      # ONE file like data/per_sample_mat/<sample>_preprocessed.rds
@@ -48,7 +49,7 @@ params:
 # staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -59,7 +60,7 @@ local({
 
 
 
-``` {r library & parameters}
+```{r library-parameters, results = "hide"}
 suppressPackageStartupMessages({
   library(NMF)
   library(Matrix)
@@ -167,7 +168,7 @@ dir.create("figures/metaprog", recursive = TRUE, showWarnings = FALSE)
 ```
 
 
-``` {r Input}
+```{r input, results = "hide"}
 # ---- inputs ----
 stopifnot(!is.null(params$preprocessed_matrix))
 in_path <- normalizePath(params$preprocessed_matrix, mustWork = TRUE)
@@ -192,6 +193,7 @@ if (!is.matrix(mat)) {
 # sanity checks (PREP already did QC; we just avoid cryptic errors)
 # stopifnot(is.matrix(mat) || inherits(mat, "dgCMatrix"))
 nc <- ncol(mat); nr <- nrow(mat)
+.n_cells_in <- nc; .n_genes_in <- nr   # report-only
 if (is.null(nc) || is.null(nr) || nc < 2 || nr < 2) {
   stop(sprintf("Preprocessed matrix looks too small (nr=%s, nc=%s): %s", nr, nc, in_path))
 }
@@ -212,7 +214,7 @@ if (!is.null(max_cells) && max_cells != 0 && nc > max_cells) {
 ```
 
 
-``` {r HVG Selection}
+```{r hvg-selection, results = "hide"}
 # simple variance-based HVG (matches your PREP/Leiden style)
 N   <- ncol(mat)
 s1  <- rowSums(mat)
@@ -227,7 +229,7 @@ cat("HVGs kept:", nrow(mat_hvg), "\n")
 
 ```
 
-``` {r NMF Fit}
+```{r nmf-fit, results = "hide"}
 ranks <- params$rank_lb:params$rank_ub
 
 fit <- nmf(
@@ -243,36 +245,153 @@ saveRDS(fit, file = fit_path)
 
 ```
 
-``` {r}
-# Plot RSS by rank if available
-try({
-  rss <- sapply(fit@fit, NMF::rss)
-  df  <- data.frame(rank = as.integer(names(fit@fit)), rss = as.numeric(rss))
-  p   <- ggplot(df, aes(rank, rss)) +
-    geom_line() + geom_point() +
-    theme_bw(base_size = 12) +
-    ggtitle(paste("RSS vs. rank —", sample_id))
-    ggsave(file.path("figures", "metaprog", paste0(sample_id, "_nmf_rss.png")), ...)
-    saveRDS(fit, file = file.path("data", "per_sample_mat", "nmf_fit", paste0(sample_id, "_nmf_fit.rds")))
-  print(p)
-  ggsave(file.path("figures", "metaprog", paste0(sample_id, "_nmf_rss.png")),
-         p, width = 7, height = 4, dpi = 400)
+```{r report-data, results = "hide"}
+# =============================================================================
+# REPORT-ONLY from here: reads `fit`, writes only the rank figure below.
+# =============================================================================
+suppressPackageStartupMessages(library(data.table))
+fits_by_rank <- tryCatch({
+  if (inherits(fit, "NMF.rank")) fit$fit else if (inherits(fit, "NMFfitX")) list(fit) else list(fit)
+}, error = function(e) list())
+rank_tbl <- tryCatch({
+  d <- as.data.table(as.data.frame(summary(fit)))
+  if (!"rank" %in% names(d)) d[, rank := as.integer(names(fits_by_rank))]
+  d
+}, error = function(e) NULL)
+if (is.null(rank_tbl) && length(fits_by_rank))
+  rank_tbl <- data.table(rank = as.integer(names(fits_by_rank)),
+                         rss = vapply(fits_by_rank, function(f) tryCatch(NMF::rss(f), error = function(e) NA_real_), numeric(1)))
+
+# The RSS figure the original chunk meant to write (it aborted on a stray `...`
+# argument inside try(), so the PNG was never produced).
+if (!is.null(rank_tbl) && "rss" %in% names(rank_tbl)) try({
+  p_rss <- ggplot(rank_tbl, aes(rank, rss)) + geom_line() + geom_point() +
+    theme_bw(base_size = 12) + ggtitle(paste("RSS vs. rank —", sample_id))
+  ggsave(file.path("figures", "metaprog", paste0(sample_id, "_nmf_rss.png")), p_rss, width = 7, height = 4, dpi = 400)
 }, silent = TRUE)
 
+# Programs: top genes per component of every rank, and their overlaps.
+gpp <- 50L
+progs <- list()
+for (rk in names(fits_by_rank)) {
+  B <- tryCatch(NMF::basis(fits_by_rank[[rk]]), error = function(e) NULL)
+  if (is.null(B)) next
+  for (j in seq_len(ncol(B))) progs[[paste0("k", rk, "_", j)]] <- names(sort(B[, j], decreasing = TRUE))[seq_len(min(gpp, nrow(B)))]
+}
+ov <- if (length(progs) > 1) sapply(progs, function(a) sapply(progs, function(b) length(intersect(a, b)))) else NULL
+best_rank <- if (!is.null(rank_tbl) && "cophenetic" %in% names(rank_tbl) && any(is.finite(rank_tbl$cophenetic)))
+  rank_tbl$rank[which.max(rank_tbl$cophenetic)] else NA
 ```
 
-## Parameters log
-
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-params
-
+```{r page-assets, results = "asis"}
+pub_page_assets()
 ```
 
-## Session info
+```{r headline, results = "asis"}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · sample <b>%s</b> · method <code>%s</code></p>\n\n",
+            htmltools::htmlEscape(params$project_name), htmltools::htmlEscape(sample_id), htmltools::htmlEscape(params$nmf_method)))
+pub_verdict("good", sprintf("%d PROGRAMS", length(progs)),
+  sprintf(paste0("NMF was fitted at ranks %d to %d (%d restarts each) on %s cells × %s variable genes, giving %d candidate programs. ",
+                 "All ranks are passed on: the post-NMF step keeps programs that recur across ranks and samples rather than choosing one rank here.%s"),
+          params$rank_lb, params$rank_ub, nrun, pub_fmt(ncol(mat_hvg)), pub_fmt(nrow(mat_hvg)), length(progs),
+          if (!is.na(best_rank)) sprintf(" For reference, consensus stability (cophenetic correlation) first reaches its maximum at rank %s.", best_rank) else ""))
+pub_tiles(list(
+  list(value = pub_fmt(.n_cells_in), label = "cells in the matrix", sub = if (ncol(mat_hvg) < .n_cells_in) sprintf("%s used (downsampled)", pub_fmt(ncol(mat_hvg))) else NULL, state = "info"),
+  list(value = pub_fmt(nrow(mat_hvg)), label = "variable genes used", sub = sprintf("of %s", pub_fmt(.n_genes_in)), state = "info"),
+  list(value = sprintf("%d–%d", params$rank_lb, params$rank_ub), label = "ranks fitted", state = "info"),
+  list(value = pub_fmt(length(progs)), label = "candidate programs", state = "info"),
+  list(value = if (!is.na(best_rank)) as.character(best_rank) else "–", label = "most stable rank", sub = "max cophenetic", state = "info")))
+```
 
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
+# Rank survey {#sec-rank}
 
+```{r rank-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("The %s most variable genes (by variance of the centred matrix) were factorised with <code>NMF::nmf</code> (method <code>%s</code>) ",
+                        "at each rank from %d to %d, %d restarts per rank. The package records, per rank, the residual sum of squares (fit), and across restarts ",
+                        "the cophenetic correlation and silhouette of the consensus matrix (how consistently restarts group the same cells)."),
+                 pub_fmt(hvg_keep), params$nmf_method, params$rank_lb, params$rank_ub, nrun),
+  how = "Fit always improves with rank. Stability is the more informative curve: a fall in cophenetic correlation marks where extra components start splitting cells inconsistently. With only 2 restarts the stability measures are coarse.")
+```
+
+```{r rank-fig}
+if (!is.null(rank_tbl) && nrow(rank_tbl)) {
+  ms <- intersect(c("rss", "cophenetic", "silhouette.consensus", "dispersion"), names(rank_tbl))
+  ms <- ms[vapply(ms, function(m) any(is.finite(rank_tbl[[m]])), logical(1))]
+  lab <- c(rss = "residual sum of squares", cophenetic = "cophenetic correlation",
+           silhouette.consensus = "consensus silhouette", dispersion = "consensus dispersion")
+  pl <- lapply(seq_along(ms), function(i) {
+    m <- ms[i]
+    plotly::plot_ly(x = rank_tbl$rank, y = rank_tbl[[m]], type = "scatter", mode = "lines+markers", name = lab[[m]],
+                    line = list(color = PUB_PAL[i]), marker = list(color = PUB_PAL[i], size = 8),
+                    hovertext = sprintf("rank %d<br>%s: %s", rank_tbl$rank, lab[[m]], signif(rank_tbl[[m]], 4)), hoverinfo = "text") |>
+      plotly::layout(xaxis = list(dtick = 1, title = list(text = "rank")), yaxis = list(title = list(text = lab[[m]])))
+  })
+  p <- plotly::subplot(pl, nrows = 1, shareX = FALSE, titleX = TRUE, titleY = TRUE, margin = 0.06)
+  pub_fig(pub_layout(p, height = 340, legend = FALSE, ylab = lab[[ms[1]]], margin = list(l = 70, r = 20, t = 20, b = 60)),
+          "NMF quality by rank",
+          sprintf("Ranks %d to %d. %s", params$rank_lb, params$rank_ub,
+                  if (!is.na(best_rank)) sprintf("Cophenetic correlation first reaches its maximum at rank %s; this is shown for context and is not used to select a rank.", best_rank)
+                  else "Consensus measures were not available for this fit."))
+}
+```
+
+```{r rank-table}
+if (!is.null(rank_tbl) && nrow(rank_tbl)) {
+  keep <- intersect(c("rank", "rss", "evar", "cophenetic", "silhouette.consensus", "dispersion", "sparseness.basis", "sparseness.coef", "niter"), names(rank_tbl))
+  pub_table(rank_tbl[, ..keep], "Rank survey measures", "<code>evar</code>: share of variance explained; sparseness near 1 means each program (basis) or cell (coef) loads on few entries.")
+}
+```
+
+# Programs across ranks {#sec-programs}
+
+```{r programs-step, results = "asis"}
+pub_step(
+  what = sprintf("Each component of each rank is a candidate program, summarised by its top %d genes by loading.", gpp),
+  how = "Rows and columns are programs (<code>k&lt;rank&gt;_&lt;component&gt;</code>); colour is how many top genes two programs share. A program that reappears at several ranks (a dark off-diagonal cell between ranks) is the kind the post-NMF step keeps.")
+```
+
+```{r overlap-fig}
+if (!is.null(ov)) {
+  M <- ov; diag(M) <- NA
+  w <- pub_heatmap(M, raw = ov, colourbar = "shared genes", text_fmt = function(v) paste(pub_fmt(v), "shared top genes"),
+                   height = max(380, 22 * nrow(M) + 160))
+  w <- plotly::style(w, zmin = 0, zmax = gpp)
+  w <- pub_heat_labels(w, M, labels = matrix(ifelse(is.na(M) | M == 0, "", as.character(M)), nrow(M)), size = 10)
+  pub_fig(w, "Overlap of program top genes within this sample",
+          sprintf("Shared genes among each pair of programs' top %d. The diagonal (a program with itself) is blank.", gpp))
+}
+```
+
+```{r programs-table}
+if (length(progs)) {
+  pub_table(data.table(program = names(progs), rank = as.integer(sub("^k([0-9]+)_.*$", "\\1", names(progs))),
+                       top_genes = vapply(progs, function(g) paste(head(g, 15), collapse = ", "), character(1))),
+            "Top genes of each program", "Fifteen highest-loading genes per program.")
+}
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = "asis"}
+pub_outputs(
+  list(sprintf("metaprog/data/per_sample_mat/nmf_fit/%s_nmf_fit.rds", sample_id), "The NMF rank-survey object (all ranks, best restart per rank); read by the post-NMF step."),
+  list(sprintf("metaprog/figures/metaprog/%s_nmf_rss.png", sample_id), "Static residual-sum-of-squares-by-rank plot."))
+```
+
+<details><summary>Parameters</summary>
+
+```{r params-table}
+pub_table(data.frame(parameter = names(params), value = vapply(params, function(v) paste(as.character(unlist(v)), collapse = ", "), character(1))),
+          "Parameters of this run")
+```
+
+</details>
+
+<details><summary>Session info</summary>
+
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>

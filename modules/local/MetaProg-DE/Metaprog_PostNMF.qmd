@@ -1,22 +1,23 @@
 ---
-title: "Module - META PROGRAM & DIFFERENTIAL EXPRESSION — PostNMF"
+title: "Tumour meta-programs from NMF"
+subtitle: "SCRATCH · meta-program stage (post-NMF)"
 author: "Syed Shujaat Ali Zaidi"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   # Paths
   work_directory: "."    # Nextflow will pass $PWD; we look under data/per_sample_mat/nmf_fit here
@@ -44,13 +45,12 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
+# Publication figure system (house theme, colour-vision-safe palette) and the
+# report design system (scratch_pub.R). Guarded: if a library is not staged the
+# notebook still renders.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -59,7 +59,7 @@ local({
 })
 ```
 
-```{r setup}
+```{r setup, results = "hide"}
 suppressPackageStartupMessages({
   library(NMF)
   library(Matrix)
@@ -68,6 +68,7 @@ suppressPackageStartupMessages({
   library(viridis)     # magma() palette
   library(pheatmap)
   library(grid)        # for legend title hack on pheatmap
+  library(data.table)
 })
 
 set.seed(params$seed)
@@ -149,7 +150,7 @@ if (length(bad_ids)) {
 }
 ```
 
-``` {r Extract programs (basis columns) and build top-50 gene signatures}
+```{r extract-programs, results = "hide"}
 # Return a named list of basis matrices by rank for a given fit
 get_basis_by_rank <- function(fit) {
   if (inherits(fit, "NMFfit")) {
@@ -241,9 +242,11 @@ nmf_programs_by_sample <- lapply(
 nmf_programs_sig <- do.call(cbind, nmf_programs_by_sample)  # N × P
 cat("Total programs:", ncol(nmf_programs_sig), "\n")
 
+# Report-only: every program the NMF produced, before filtering.
+.all_programs <- colnames(nmf_programs_sig)
 ```
 
-``` {r Robust filtering of programs (your original logic)}
+```{r robust-filter, results = "hide"}
 robust_nmf_programs <- function(nmf_programs, intra_min = params$intra_min, intra_max = params$intra_max,
                                 inter_filter = TRUE, inter_min = params$inter_min) {
 
@@ -306,15 +309,16 @@ if (length(nmf_filter_all)) {
 } else {
   warning("No programs survived robust filtering — proceeding with unfiltered set")
 }
+# Report-only flag: the filter returned nothing and the unfiltered set was used.
+.filter_fell_back <- !length(nmf_filter_all)
 
 # Persist filtered signatures
 path <- file.path(fit_dir, "nmf_programs_sig_filtered.rds")
 dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
 saveRDS(nmf_programs_sig, file = path)
-
 ```
 
-``` {r jaccard_heatmaps, message=FALSE, warning=FALSE}
+```{r jaccard-compute, results = "hide"}
 # Overlap counts between program gene-sets (genes_per_program-length signatures)
 sim_mat <- apply(
   nmf_programs_sig, 2,
@@ -326,7 +330,8 @@ hc   <- hclust(as.dist(genes_per_program - sim_mat), method = "average")
 dend <- reorder(as.dendrogram(hc), colMeans(sim_mat))
 ord  <- order.dendrogram(dend)
 
-# Heatmap #1 (ggplot)
+# Static heatmap kept as a published vector figure (the report draws the
+# interactive version below from the same matrix and order).
 long <- reshape2::melt(sim_mat[ord, ord])
 pal  <- c(
   colorRampPalette(c("white", rev(magma(323, begin = 0.15))[1]))(10),
@@ -339,56 +344,10 @@ p_heat <- ggplot(long, aes(Var1, Var2, fill = 100 * value / pmax(1, 100 - value)
     midpoint = 13.5, oob = scales::squish, name = "Jaccard %"
   ) +
   theme_void() + theme(legend.position = "right")
-print(p_heat)
 ggsave(file.path(plot_dir, "jaccard_heatmap_dendrogram22.pdf"), p_heat, width = 7, height = 6)
-
-# Heatmap #2 (pheatmap) with sample bar
-J      <- sim_mat[ord, ord, drop = FALSE]
-J_perc <- 100 * J / pmax(1, 100 - J)
-J_perc[!is.finite(J_perc)] <- NA
-
-progs   <- colnames(J_perc)
-samples <- sub("\\..*$", "", progs)
-annot   <- data.frame(Sample = samples, row.names = progs)
-
-sample_levels <- unique(samples)
-ann_colors <- list(
-  Sample = setNames(scales::hue_pal()(length(sample_levels)), sample_levels)
-)
-
-# Aligned with the pipeline-wide sequential ramp (one hue, light->dark)
-# so this heatmap sits in the same visual family as every other figure.
-custom_magma <- if (exists("scratch_heat_colours")) scratch_heat_colours(256) else c(
-  colorRampPalette(c("white", rev(viridis::magma(323, begin = 0.15))[1]))(10),
-  rev(viridis::magma(323, begin = 0.18))
-)
-
-# pheat2 <- pheatmap::pheatmap(
-#   J_perc,
-#   cluster_rows   = FALSE,
-#   cluster_cols   = FALSE,
-#   show_rownames  = FALSE,
-#   show_colnames  = FALSE,
-#   color          = custom_magma,
-#   annotation_col = annot,
-#   annotation_row = annot,
-#   annotation_colors = ann_colors,
-#   legend         = TRUE,
-#   border_color   = NA,
-#   annotation_names_col = TRUE,
-#   annotation_names_row = FALSE
-# )
-# 
-# pdf(file.path(plot_dir, "jaccard_heatmap_dendrogram3.pdf"), width = 7, height = 6)
-# grid::grid.newpage()
-# grid::grid.draw(pheat2$gtable)
-# grid::grid.text("Jaccard index (%)",
-#                 x = grid::unit(0.92, "npc"), y = grid::unit(0.95, "npc"),
-#                 rot = 0, gp = grid::gpar(cex = 0.8))
-# dev.off()
 ```
 
-``` {r MP list}
+```{r mp-list, results = "hide"}
 min_intersect_initial <- params$min_intersect_initial
 min_intersect_cluster <- params$min_intersect_cluster
 min_group_size        <- params$min_group_size
@@ -496,161 +455,671 @@ saveRDS(MP_list,      file = file.path(fit_dir, "MP_list_final.rds"))
 write.csv(MP_list,    file = file.path(fit_dir, "MP_list_final.csv"))
 ```
 
-# What the metaprograms are
+```{r report-data, results = "hide"}
+# =============================================================================
+# Everything below is REPORT-ONLY: it reads the objects built above and writes
+# nothing the pipeline consumes.
+# =============================================================================
+if (!exists("%||%")) `%||%` <- function(a, b) if (is.null(a)) b else a
+prog_sample <- function(p) sub("\\..*$", "", p)
+prog_rank   <- function(p) vapply(strsplit(p, ".", fixed = TRUE),
+                                  function(z) if (length(z) >= 2) z[[2]] else NA_character_, character(1))
 
-An NMF metaprogram is only meaningful if it **recurs across samples** — that is
-the whole claim. A programme found in one sample is that sample's expression
-structure, and a programme made of mitochondrial and ribosomal genes is a
-technical axis regardless of how many samples it appears in. Neither check was
-reported, so this stage could return a single mitochondrial programme from a
-single sample and describe itself as "completed with nothing flagged".
-
-```{r mp-report-prepare}
-#| code-fold: true
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
-
-mp_tbl <- NULL
-if (length(MP_list)) {
-  mp_tbl <- rbindlist(lapply(names(MP_list), function(nm) {
-    g <- as.character(MP_list[[nm]])
-    g <- g[!is.na(g) & nzchar(g)]
-    if (!length(g)) return(NULL)
-    data.table(MP = nm, gene = g, rank = seq_along(g))
-  }), fill = TRUE)
-  if (!is.null(mp_tbl) && !nrow(mp_tbl)) mp_tbl <- NULL
+# Which matrix in prog_genes_ls holds a program's loadings (first match).
+basis_of <- function(p) {
+  for (M in prog_genes_ls) if (p %in% colnames(M)) return(M[, p])
+  NULL
 }
 
-# Per-sample cell counts drive the recurrence claim.
-sc <- NULL
-for (f in c(file.path(dirname(fit_dir), "_sample_cell_counts.tsv"),
-            file.path("data", "per_sample_mat", "_sample_cell_counts.tsv"))) {
-  if (is.null(sc) && file.exists(f)) sc <- tryCatch(fread(f), error = function(e) NULL)
+samples_nmf <- unique(sub("_py$", "", names(prog_genes_ls)))
+n_samples   <- length(samples_nmf)
+n_prog_all  <- length(.all_programs)
+used        <- colnames(nmf_programs_sig)
+n_used      <- length(used)
+
+# Per-program filter diagnostics, recomputed with the SAME formulas the filter
+# uses: intra = 2nd-largest overlap within the sample (the largest is the
+# program with itself); inter = best overlap with an intra-passing program of
+# another sample.
+intra2 <- unlist(lapply(nmf_programs_by_sample, function(z) {
+  o <- apply(z, 2, function(x) apply(z, 2, function(y) length(intersect(x, y))))
+  if (is.null(dim(o))) setNames(NA_real_, colnames(z))
+  else apply(o, 2, function(y) sort(y, decreasing = TRUE)[2])
+}), use.names = FALSE)
+names(intra2) <- unlist(lapply(nmf_programs_by_sample, colnames), use.names = FALSE)
+
+sig_all <- do.call(cbind, nmf_programs_by_sample)
+pass_intra <- names(intra2)[!is.na(intra2) & intra2 >= params$intra_min]
+inter_best <- setNames(rep(NA_real_, ncol(sig_all)), colnames(sig_all))
+if (length(pass_intra)) {
+  for (p in colnames(sig_all)) {
+    others <- pass_intra[prog_sample(pass_intra) != prog_sample(p)]
+    if (length(others))
+      inter_best[p] <- max(vapply(others, function(q) length(intersect(sig_all[, p], sig_all[, q])), integer(1)))
+  }
 }
 
-# Gene-class composition: the check that separates biology from technical signal.
+mp_of <- setNames(rep(NA_character_, n_prog_all), .all_programs)
+for (i in seq_along(Cluster_list)) mp_of[Cluster_list[[i]]] <- sub("^Cluster_", "MP_", names(Cluster_list)[i])
+
+status <- if (.filter_fell_back) {
+  rep("used (filter kept nothing; unfiltered set used)", n_prog_all)
+} else {
+  ifelse(.all_programs %in% nmf_filter_all, "kept",
+  ifelse(is.na(intra2[.all_programs]) | intra2[.all_programs] < params$intra_min, "removed: not stable across ranks",
+  ifelse(is.na(inter_best[.all_programs]) | inter_best[.all_programs] < params$inter_min, "removed: not seen in another sample",
+         "removed: redundant with a kept program")))
+}
+
+prog_tbl <- data.table(
+  program = .all_programs,
+  sample  = prog_sample(.all_programs),
+  rank    = as.integer(prog_rank(.all_programs)),
+  within_sample_overlap = as.integer(intra2[.all_programs]),
+  other_sample_overlap  = as.integer(inter_best[.all_programs]),
+  status  = status,
+  meta_program = mp_of[.all_programs],
+  top_genes = vapply(.all_programs, function(p) paste(head(sig_all[, p], 10), collapse = ", "), character(1)))
+
+n_mp <- length(MP_list)
+mp_names <- names(MP_list)
+
+# Membership table: each MP's programs, samples and ranks.
+memb <- rbindlist(lapply(seq_along(Cluster_list), function(i) {
+  pr <- Cluster_list[[i]]
+  data.table(meta_program = mp_names[i], program = pr, sample = prog_sample(pr),
+             rank = as.integer(prog_rank(pr)), order_added = seq_along(pr))
+}))
+mp_sum <- if (nrow(memb)) memb[, .(programs = .N, samples = uniqueN(sample),
+                                   ranks = paste(sort(unique(rank)), collapse = ", "),
+                                   sample_list = paste(unique(sample), collapse = ", ")),
+                               by = meta_program] else data.table()
+n_mp_multi <- if (nrow(mp_sum)) sum(mp_sum$samples >= 2) else 0L
+
+# Exact Jaccard between the program signatures used for clustering.
+J <- sim_mat / pmax(1, outer(colSums(!is.na(nmf_programs_sig)), colSums(!is.na(nmf_programs_sig)), "+") - sim_mat)
+
+# Display order: grouped by meta-program (in MP order), unassigned last; the
+# dendrogram order the stage computes is kept inside each group.
+dorder <- colnames(sim_mat)[ord]
+grp <- mp_of[dorder]; grp[is.na(grp)] <- "unassigned"
+grp_lev <- c(mp_names, "unassigned")
+disp <- dorder[order(match(grp, grp_lev), seq_along(dorder))]
+
+# Gene table per MP with report-only annotations: in how many member programs
+# each gene is among the top genes, and its mean loading relative to each
+# member program's strongest gene (0-1).
 classify_gene <- function(g) {
   fifelse(grepl("^MT-",  g), "mitochondrial",
   fifelse(grepl("^RP[LS]", g), "ribosomal",
   fifelse(grepl("^(MALAT1|NEAT1|XIST|TALAM1)$", g) | grepl("^(LINC|ENSG)", g), "lncRNA / unannotated",
           "protein-coding / other")))
 }
-if (!is.null(mp_tbl)) mp_tbl[, class := classify_gene(toupper(gene))]
-cat("metaprograms:", if (is.null(mp_tbl)) 0 else uniqueN(mp_tbl$MP),
-    "| genes:", if (is.null(mp_tbl)) 0 else nrow(mp_tbl), "\n")
+rel_load <- function(g, p) {
+  b <- basis_of(p); if (is.null(b)) return(NA_real_)
+  m <- max(b, na.rm = TRUE); if (!is.finite(m) || m <= 0) return(NA_real_)
+  v <- b[g]; v[is.na(v)] <- 0; as.numeric(v / m)
+}
+mp_tbl <- NULL
+if (n_mp) {
+  mp_tbl <- rbindlist(lapply(seq_along(MP_list), function(i) {
+    g <- as.character(MP_list[[i]]); g <- g[!is.na(g) & nzchar(g)]
+    if (!length(g)) return(NULL)
+    pr <- Cluster_list[[i]]
+    data.table(meta_program = mp_names[i], position = seq_along(g), gene = g,
+               in_programs = vapply(g, function(x) sum(vapply(pr, function(p) x %in% sig_all[, p], logical(1))), integer(1)),
+               of_programs = length(pr),
+               mean_rel_loading = vapply(g, function(x) mean(vapply(pr, function(p) rel_load(x, p), numeric(1)), na.rm = TRUE), numeric(1)))
+  }), fill = TRUE)
+  if (!is.null(mp_tbl) && nrow(mp_tbl)) mp_tbl[, class := classify_gene(toupper(gene))] else mp_tbl <- NULL
+}
+
+# Theme hints: overlap of each MP with short, well-known marker lists. A HINT
+# for the reader, not an annotation: it says which familiar gene families the
+# signature contains.
+cc <- tryCatch(Seurat::cc.genes.updated.2019, error = function(e) NULL)
+hint_sets <- c(
+  if (!is.null(cc)) list("cell cycle G1/S" = toupper(cc$s.genes), "cell cycle G2/M" = toupper(cc$g2m.genes)),
+  list(
+    "stress / immediate-early" = c("FOS","FOSB","JUN","JUNB","JUND","EGR1","ATF3","IER2","IER3","HSPA1A","HSPA1B","DNAJB1","HSPH1","HSPA6","DUSP1","ZFP36","NR4A1","KLF6","PPP1R15A","GADD45B"),
+    "interferon response" = c("ISG15","IFI6","IFI27","IFIT1","IFIT2","IFIT3","MX1","OAS1","OAS2","STAT1","IFITM1","IFI44L","BST2","XAF1","RSAD2","IFI44","LY6E","IRF7"),
+    "MHC class II" = c("HLA-DRA","HLA-DRB1","HLA-DRB5","HLA-DPA1","HLA-DPB1","HLA-DQA1","HLA-DQB1","CD74","HLA-DMA","HLA-DMB"),
+    "hypoxia / glycolysis" = c("VEGFA","NDRG1","BNIP3","PGK1","ADM","ANKRD37","P4HA1","ERO1A","CA9","SLC2A1","LDHA","ALDOA","ENO1","PFKFB3","EGLN3","MT1X"),
+    "EMT / mesenchymal" = c("VIM","FN1","COL1A1","COL1A2","COL3A1","SPARC","TAGLN","ACTA2","TPM2","LUM","DCN","POSTN","THBS1","SERPINE1","TGFBI","MMP2"),
+    "mitochondrial (MT-)" = NULL, "ribosomal (RPL/RPS)" = NULL))
+mp_hint <- NULL
+if (!is.null(mp_tbl)) {
+  mp_hint <- mp_tbl[, {
+    g <- toupper(gene)
+    hits <- vapply(names(hint_sets), function(h) {
+      if (h == "mitochondrial (MT-)") sum(grepl("^MT-", g))
+      else if (h == "ribosomal (RPL/RPS)") sum(grepl("^RP[LS]", g))
+      else length(intersect(g, hint_sets[[h]]))
+    }, integer(1))
+    best <- names(hits)[which.max(hits)]
+    hit_genes <- if (best == "mitochondrial (MT-)") g[grepl("^MT-", g)]
+                 else if (best == "ribosomal (RPL/RPS)") g[grepl("^RP[LS]", g)]
+                 else intersect(g, hint_sets[[best]])
+    tech <- mean(class != "protein-coding / other")
+    list(theme_hint = if (max(hits) >= 3) best else "no familiar family (fewer than 3 genes in any list)",
+         hint_genes = if (max(hits) >= 3) paste(hit_genes, collapse = ", ") else "",
+         technical_share = tech)
+  }, by = meta_program]
+}
+worst_tech <- if (!is.null(mp_hint) && nrow(mp_hint)) mp_hint[which.max(technical_share)] else NULL
+
+# NMF diagnostics written by the NMF step, when they are staged here.
+met_files  <- list.files(fit_dir, pattern = "_nmf_metrics\\.csv$", full.names = TRUE)
+meta_files <- list.files(fit_dir, pattern = "_nmf_meta\\.json$",   full.names = TRUE)
+nmf_met <- if (length(met_files)) rbindlist(lapply(met_files, function(f) {
+  d <- tryCatch(fread(f), error = function(e) NULL); if (is.null(d) || !nrow(d)) return(NULL)
+  d[, sample := sub("_nmf_metrics\\.csv$", "", basename(f))]; d }), fill = TRUE) else NULL
+nmf_meta <- if (length(meta_files) && requireNamespace("jsonlite", quietly = TRUE)) rbindlist(lapply(meta_files, function(f) {
+  j <- tryCatch(jsonlite::fromJSON(f), error = function(e) NULL); if (is.null(j)) return(NULL)
+  data.table(sample = j$sample %||% sub("_nmf_meta\\.json$", "", basename(f)),
+             engine = j$engine %||% NA_character_, cells = j$n_cells %||% NA_integer_,
+             genes = j$n_genes %||% NA_integer_, ranks = paste(j$ranks, collapse = ", "),
+             restarts_per_rank = j$nrun %||% NA_integer_, init = j$init %||% NA_character_,
+             loss = j$beta_loss %||% NA_character_, all_converged = !isTRUE(j$any_non_converged),
+             seconds = j$total_seconds %||% NA_real_) }), fill = TRUE) else NULL
+# R engine: NMF.rank objects carry the classic rank-survey measures.
+r_rank <- NULL
+if (length(nmf_results)) {
+  r_rank <- rbindlist(lapply(names(nmf_results), function(s) {
+    f <- nmf_results[[s]]
+    if (!inherits(f, "NMF.rank")) return(NULL)
+    d <- tryCatch(as.data.frame(summary(f)), error = function(e) NULL)
+    if (is.null(d) || !"rank" %in% names(d)) return(NULL)
+    d <- as.data.table(d)[, intersect(c("rank", "cophenetic", "rss", "silhouette.consensus", "dispersion"), names(d)), with = FALSE]
+    d[, sample := s]; d
+  }), fill = TRUE)
+  if (!nrow(r_rank)) r_rank <- NULL
+}
+
+# Sample gate from the preprocessing step, when it is staged here.
+sc <- NULL
+for (f in c(file.path(dirname(fit_dir), "_sample_cell_counts.tsv"),
+            file.path("data", "per_sample_mat", "_sample_cell_counts.tsv"))) {
+  if (is.null(sc) && file.exists(f)) sc <- tryCatch(fread(f), error = function(e) NULL)
+}
+dropped <- if (!is.null(sc) && all(c("sample", "cells") %in% names(sc))) sc[!sample %in% samples_nmf] else NULL
 ```
 
-```{r mp-provenance-finding, results = 'asis'}
-n_mp <- if (is.null(mp_tbl)) 0 else uniqueN(mp_tbl$MP)
-n_samples_used <- if (!is.null(sc)) nrow(sc) else NA_integer_
+```{r page-assets, results = "asis"}
+pub_page_assets()
+```
 
-if (exists("mp_from_fallback") && isTRUE(mp_from_fallback)) {
+```{r headline, results = "asis"}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · NMF engine <b>%s</b> · %d sample(s) factorised · %s programs</p>\n\n",
+            htmltools::htmlEscape(params$project_name),
+            htmltools::htmlEscape(if (length(nmf_results) && length(py_basis)) "R + python" else if (length(nmf_results)) "R (NMF::nmf)" else "python (scikit-learn)"),
+            n_samples, pub_fmt(n_prog_all)))
+
+tech_txt <- if (!is.null(worst_tech) && worst_tech$technical_share >= 0.3)
+  sprintf(" %s is %.0f%% mitochondrial, ribosomal or unannotated genes, so it is likely a technical axis.",
+          worst_tech$meta_program, 100 * worst_tech$technical_share) else ""
+if (isTRUE(mp_from_fallback)) {
+  pub_verdict("critical", "NO META-PROGRAM",
+    paste0("No program met the clustering rule (at least ", params$min_group_size,
+           " other programs sharing ", params$min_intersect_initial, " or more of its top ", genes_per_program,
+           " genes). The single entry saved as MP_1 is one NMF program chosen by the fallback, not a recurrent meta-program.", tech_txt))
+} else if (n_mp == 0) {
+  pub_verdict("critical", "NO META-PROGRAM", "No meta-program was produced.")
+} else if (n_samples < 2) {
+  pub_verdict("warning", "ONE SAMPLE",
+    sprintf(paste0("%d meta-program(s) were built, but only <b>%s</b> reached NMF. A meta-program is meant to be a program that recurs ",
+                   "<i>across samples</i>; here each one is a program that recurs across NMF ranks within one sample. ",
+                   "It describes that tumour's structure, not a shared state.%s%s"),
+            n_mp, htmltools::htmlEscape(samples_nmf[1]),
+            if (.filter_fell_back) " The cross-sample robustness filter could not run, so all programs were used." else "", tech_txt))
+} else if (n_mp_multi == 0) {
+  pub_verdict("warning", "NOT RECURRENT",
+    sprintf("%d meta-program(s) were built from %d samples, but each draws its programs from a single sample, so none is shown to recur across tumours.%s",
+            n_mp, n_samples, tech_txt))
+} else {
+  pub_verdict(if (nzchar(tech_txt)) "warning" else "good", sprintf("%d RECURRENT", n_mp_multi),
+    sprintf("%d of %d meta-program(s) draw programs from two or more of the %d samples factorised.%s",
+            n_mp_multi, n_mp, n_samples, tech_txt))
+}
+
+pub_tiles(list(
+  list(value = pub_fmt(n_samples), label = "samples factorised",
+       sub = if (!is.null(dropped) && nrow(dropped)) sprintf("%d below the cell gate", nrow(dropped)) else NULL,
+       state = if (n_samples < 2) "warning" else "info"),
+  list(value = pub_fmt(n_prog_all), label = "NMF programs", sub = "all ranks pooled", state = "info"),
+  list(value = if (.filter_fell_back) "none" else pub_fmt(length(nmf_filter_all)), label = "passed robustness filter",
+       sub = if (.filter_fell_back) "unfiltered set used" else NULL,
+       state = if (.filter_fell_back) "warning" else "good"),
+  list(value = pub_fmt(n_mp), label = "meta-programs", state = if (n_mp && !isTRUE(mp_from_fallback)) "info" else "critical"),
+  list(value = pub_fmt(n_mp_multi), label = "span ≥ 2 samples", state = if (n_mp_multi) "good" else "warning"),
+  list(value = if (n_mp) pub_fmt(sum(lengths(Cluster_list))) else "–", label = "programs in a meta-program",
+       sub = sprintf("of %s used", pub_fmt(n_used)), state = "info")))
+```
+
+# Programs found in each sample {#sec-programs}
+
+```{r programs-step, results = "asis"}
+rk <- sort(unique(na.omit(as.integer(prog_rank(.all_programs)))))
+pub_step(
+  what = sprintf(paste0("Non-negative matrix factorisation was run separately on each sample's malignant cells (centred log-CPM, ",
+                        "negatives set to zero) at every rank from %s to %s. <b>No single rank is chosen</b>: following Gavish et al. ",
+                        "(2023) and Kinker et al. (2020), the components of every rank are pooled as candidate programs (%s in total), ",
+                        "and the later steps keep the ones that are reproducible. Each program is summarised by its top %d genes by loading."),
+                 min(rk), max(rk), pub_fmt(n_prog_all), genes_per_program),
+  how = "Each bar is one sample, split by the rank the programs came from (rank <i>k</i> contributes <i>k</i> programs). Samples absent here never reached NMF.")
+```
+
+```{r programs-fig}
+d <- prog_tbl[, .N, by = .(sample, rank)][order(sample, rank)]
+rk_lev <- sort(unique(d$rank))
+rk_col <- setNames(PUB_SEQ[round(seq(3, length(PUB_SEQ), length.out = length(rk_lev)))], rk_lev)
+p <- plotly::plot_ly()
+for (r in rk_lev) {
+  dd <- d[rank == r]
+  p <- plotly::add_bars(p, y = dd$sample, x = dd$N, orientation = "h", name = paste("rank", r),
+                        marker = list(color = rk_col[[as.character(r)]]),
+                        hovertext = sprintf("%s · rank %s: %d programs", dd$sample, r, dd$N), hoverinfo = "text")
+}
+pub_fig(pub_layout(plotly::layout(p, barmode = "stack"), xlab = "NMF programs", height = max(220, 40 * uniqueN(d$sample) + 140),
+                   yaxis = list(title = list(text = ""), categoryorder = "array", categoryarray = rev(sort(unique(d$sample)))),
+                   legend = list(orientation = "h", x = 0, y = 1.12), margin = list(l = 150)),
+        "Candidate programs per sample, by NMF rank",
+        sprintf("%s program(s) from %d sample(s). Every rank contributes its components; reproducibility, not rank choice, decides what is kept.",
+                pub_fmt(n_prog_all), n_samples))
+```
+
+```{r rank-fig}
+figs <- list()
+if (!is.null(nmf_met) && all(c("rank", "reconstruction_err") %in% names(nmf_met))) {
+  m <- nmf_met[, .SD[which.min(reconstruction_err)], by = .(sample, rank)][order(sample, rank)]
+  m[, rel := 100 * reconstruction_err / reconstruction_err[rank == min(rank)], by = sample]
+  smp <- unique(m$sample); cols <- setNames(pub_cols(length(smp)), smp)
+  p <- plotly::plot_ly()
+  for (s in smp) {
+    dd <- m[sample == s]
+    p <- plotly::add_trace(p, x = dd$rank, y = dd$rel, type = "scatter", mode = "lines+markers", name = s,
+                           line = list(color = cols[[s]]), marker = list(color = cols[[s]], size = 8),
+                           hovertext = sprintf("%s · rank %d<br>reconstruction error %s (%.1f%% of rank %d)<br>%s iterations, %s",
+                                               s, dd$rank, pub_fmt(dd$reconstruction_err, 1), dd$rel, min(dd$rank),
+                                               if ("n_iter" %in% names(dd)) dd$n_iter else "–",
+                                               if ("converged" %in% names(dd)) ifelse(as.logical(dd$converged), "converged", "NOT converged") else ""),
+                           hoverinfo = "text")
+  }
+  figs[[1]] <- pub_fig(pub_layout(p, xlab = "NMF rank (k)", ylab = "reconstruction error (% of lowest rank)", height = 380,
+                                  xaxis = list(dtick = 1), legend = list(orientation = "h", x = 0, y = -0.25)),
+    "Reconstruction error by rank (best restart per rank)",
+    "Error always falls as rank grows, because more components fit more variance; a shallow curve means extra components add little. The stage does not pick a rank from this curve: it pools all ranks and lets the robustness filter decide.")
+}
+if (!is.null(r_rank) && "cophenetic" %in% names(r_rank)) {
+  smp <- unique(r_rank$sample); cols <- setNames(pub_cols(length(smp)), smp)
+  p <- plotly::plot_ly()
+  for (s in smp) {
+    dd <- r_rank[sample == s]
+    p <- plotly::add_trace(p, x = dd$rank, y = dd$cophenetic, type = "scatter", mode = "lines+markers", name = s,
+                           line = list(color = cols[[s]]), marker = list(color = cols[[s]], size = 8),
+                           hovertext = sprintf("%s · rank %d<br>cophenetic %.3f", s, dd$rank, dd$cophenetic), hoverinfo = "text")
+  }
+  figs[[length(figs) + 1]] <- pub_fig(pub_layout(p, xlab = "NMF rank (k)", ylab = "cophenetic correlation", height = 380,
+                                                 xaxis = list(dtick = 1), legend = list(orientation = "h", x = 0, y = -0.25)),
+    "Consensus stability by rank (R engine)",
+    "Cophenetic correlation of the consensus matrix across restarts; values near 1 mean restarts agree on the cell grouping. A drop marks the rank where the factorisation becomes unstable.")
+}
+if (length(figs)) htmltools::tagList(figs)
+```
+
+```{r rank-note, results = "asis"}
+if (is.null(nmf_met) && is.null(r_rank)) {
+  pub_note(paste(
+    "The NMF step writes a reconstruction error per rank (<code>&lt;sample&gt;_nmf_metrics.csv</code>, and a rank plot",
+    "<code>figures/metaprog/&lt;sample&gt;_nmf_rank.png</code>), but only the basis matrices are staged into this step,",
+    "so the rank curve is not drawn here. It does not change the result: no rank is selected from it."),
+    type = "note")
+}
+```
+
+```{r nmf-meta-table}
+if (!is.null(nmf_meta) && nrow(nmf_meta)) {
+  pub_table(nmf_meta, "NMF run per sample",
+            "Cells and genes in the matrix that was factorised, the ranks tried, restarts per rank (the best by reconstruction error is kept) and whether every fit converged.")
+} else {
+  pub_table(prog_tbl[, .(programs = .N, ranks = paste(sort(unique(rank)), collapse = ", ")), by = sample],
+            "Programs per sample", "Number of candidate programs each sample contributed, and the ranks they came from.")
+}
+```
+
+```{r dropped-note, results = "asis"}
+if (!is.null(dropped) && nrow(dropped)) {
+  scratch_finding(sprintf(paste(
+    "**%s** had too few malignant cells (%s) to reach NMF and is absent from every result below.",
+    "The meta-programs therefore describe %s only."),
+    paste(dropped$sample, collapse = ", "), paste(pub_fmt(dropped$cells), collapse = ", "),
+    paste(samples_nmf, collapse = ", ")),
+    type = "caution", title = "Samples excluded before NMF")
+}
+```
+
+# Which programs are reproducible {#sec-filter}
+
+```{r filter-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("Two tests decide whether a program is kept. <b>Stable across ranks</b>: it must share at least %d of its top %d ",
+                        "genes with another program from the same sample (so it reappears when the rank changes). <b>Seen in another ",
+                        "sample</b>: it must share at least %d genes with a stable program from a different sample. Among a sample's ",
+                        "passing programs, one that overlaps an already-kept program by more than %d genes is dropped as redundant."),
+                 params$intra_min, genes_per_program, params$inter_min, params$intra_max),
+  how = "Each point is one program: across = overlap with its closest sibling in the same sample, up = overlap with the closest program from another sample. Kept programs sit above and to the right of both dashed lines.")
+```
+
+```{r filter-fig}
+d <- copy(prog_tbl)
+one_sample <- all(is.na(d$other_sample_overlap))
+d[, y := fifelse(is.na(other_sample_overlap), 0, other_sample_overlap)]
+set.seed(params$seed); d[, xj := within_sample_overlap + runif(.N, -0.3, 0.3)]; d[, yj := y + runif(.N, -0.3, 0.3)]
+st_lev <- unique(d$status)
+st_col <- setNames(rep(PUB_STATE[["neutral"]], length(st_lev)), st_lev)
+st_col[grepl("^kept|^used", st_lev)] <- PUB_STATE[["good"]]
+st_col[grepl("ranks", st_lev)] <- "#e34948"; st_col[grepl("another", st_lev)] <- "#eda100"; st_col[grepl("redundant", st_lev)] <- "#6250d6"
+p <- plotly::plot_ly()
+for (s in st_lev) {
+  dd <- d[status == s]
+  p <- plotly::add_trace(p, x = dd$xj, y = dd$yj, type = "scatter", mode = "markers", name = s,
+                         marker = list(size = 10, color = st_col[[s]], opacity = 0.85, line = list(color = "white", width = 1)),
+                         hovertext = sprintf("<b>%s</b><br>sample %s · rank %d<br>same-sample overlap: %s genes<br>other-sample overlap: %s<br>%s<br>top genes: %s",
+                                             dd$program, dd$sample, dd$rank, dd$within_sample_overlap,
+                                             ifelse(is.na(dd$other_sample_overlap), "no other sample", paste(dd$other_sample_overlap, "genes")),
+                                             dd$status, substr(dd$top_genes, 1, 80)), hoverinfo = "text")
+}
+p <- plotly::layout(p, shapes = list(
+  list(type = "line", x0 = params$intra_min, x1 = params$intra_min, yref = "paper", y0 = 0, y1 = 1, line = list(dash = "dash", color = PUB_INK, width = 1.2)),
+  list(type = "line", y0 = params$inter_min, y1 = params$inter_min, xref = "paper", x0 = 0, x1 = 1, line = list(dash = "dash", color = PUB_INK, width = 1.2))))
+pub_fig(pub_layout(p, xlab = sprintf("overlap with closest program, same sample (genes of top %d)", genes_per_program),
+                   ylab = "overlap with closest program, other sample (genes)", height = 440,
+                   xaxis = list(range = c(-1, genes_per_program + 1)),
+                   yaxis = list(range = c(-1, max(params$inter_min + 4, max(d$y, na.rm = TRUE) + 2))),
+                   legend = list(orientation = "h", x = 0, y = -0.22)),
+        "Robustness of every NMF program",
+        paste0(sprintf("Dashed lines: same-sample cut-off %d genes, other-sample cut-off %d genes. Points are jittered by up to 0.3 genes so overlapping programs stay visible. ",
+                       params$intra_min, params$inter_min),
+               if (one_sample) "With one sample there is no other sample to compare against, so every program sits at 0 on the vertical axis and the filter cannot pass anything." else ""))
+```
+
+```{r filter-finding, results = "asis"}
+if (.filter_fell_back) {
+  scratch_finding(paste0(
+    "**No program passed the robustness filter, so all ", n_prog_all, " programs were used for clustering.** ",
+    if (n_samples < 2) "This is expected with a single sample: the second test needs another sample to compare against. "
+    else "Programs that are not stable across ranks, or not seen in another sample, are carried forward unchanged. ",
+    "Meta-programs built from the unfiltered set can include one-off or noise components."),
+    type = "caution", title = "Robustness filter could not be applied")
+} else {
+  tb <- prog_tbl[, .N, by = status]
+  scratch_finding(sprintf("**%d of %d programs kept.** %s.", length(nmf_filter_all), n_prog_all,
+                          paste(sprintf("%s: %d", tb$status, tb$N), collapse = "; ")),
+                  type = "note", title = "Robustness filter")
+}
+```
+
+```{r filter-table}
+pub_table(prog_tbl[order(sample, rank, program)], "Every NMF program and what happened to it",
+          sprintf("Overlaps are counted among each program's top %d genes. <code>meta_program</code> is blank for programs not absorbed into any meta-program.", genes_per_program))
+```
+
+# How programs group into meta-programs {#sec-clustering}
+
+```{r cluster-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("Programs are grouped by the number of top genes they share, with the iterative procedure of Gavish et al. (2023). ",
+                        "The program with the most neighbours (programs sharing at least %d genes) seeds a cluster if it has at least %d of them; ",
+                        "programs are then added one at a time while they share at least %d genes with the cluster's current %d-gene signature, ",
+                        "which is updated after each addition to the genes most frequent across members. The cluster's programs are removed and the ",
+                        "search repeats. Each finished cluster's signature is a meta-program."),
+                 params$min_intersect_initial, params$min_group_size, params$min_intersect_cluster, genes_per_program),
+  how = "Each row and column is one program; colour is the Jaccard index of their top-gene sets. The strips above mark each program's meta-program, sample and rank. Boxes outline the meta-programs: a solid block means its programs share many genes, and a meta-program whose sample strip shows several colours is recurrent across tumours.")
+```
+
+```{r overlap-fig}
+mp_overlap_fig <- function(J, progs, mp, smp, rnk, title_bar = TRUE) {
+  M <- J[progs, progs, drop = FALSE] * 100
+  diag(M) <- NA
+  off <- M[!is.na(M)]
+  cmax <- if (length(off)) max(20, min(100, ceiling(max(off) / 5) * 5)) else 100
+  shared <- sim_mat[progs, progs, drop = FALSE]
+  hov <- matrix(sprintf("%s<br>%s<br>shared top genes: %d<br>Jaccard: %.1f%%",
+                        rep(progs, length(progs)), rep(progs, each = length(progs)),
+                        as.integer(shared), as.numeric(J[progs, progs]) * 100), length(progs))
+  cs <- c(list(list(0, "#ffffff")), lapply(seq_along(PUB_SEQ), function(i) list(i / length(PUB_SEQ), PUB_SEQ[i])))
+  hm <- plotly::plot_ly(x = progs, y = progs, z = M, type = "heatmap", colorscale = cs, zmin = 0, zmax = cmax,
+                        text = hov, hoverinfo = "text", showlegend = FALSE,
+                        colorbar = list(title = list(text = "Jaccard (%)", font = list(size = 11)), thickness = 12, len = 0.55, y = 0.3))
+  strip <- function(vals, label, cols) {
+    p <- plotly::plot_ly()
+    for (lv in names(cols)) {
+      ix <- which(vals == lv); if (!length(ix)) next
+      p <- plotly::add_bars(p, x = progs[ix], y = rep(1, length(ix)), name = lv, legendgroup = label,
+                            legendgrouptitle = list(text = label), marker = list(color = cols[[lv]], line = list(width = 0)),
+                            hovertext = sprintf("%s<br>%s: %s", progs[ix], label, lv), hoverinfo = "text")
+    }
+    plotly::layout(p, yaxis = list(range = c(0, 1), tickvals = 0.5, ticktext = label, showgrid = FALSE, zeroline = FALSE,
+                                   showline = FALSE, ticks = "", fixedrange = TRUE))
+  }
+  mp_lev <- unique(c(mp_names, "unassigned")); mp_lev <- mp_lev[mp_lev %in% mp]
+  mp_cols <- setNames(c(pub_cols(sum(mp_lev != "unassigned")), "#d9d9d9")[seq_along(mp_lev)], mp_lev)
+  if ("unassigned" %in% mp_lev) mp_cols[["unassigned"]] <- "#d9d9d9"
+  s_lev <- sort(unique(smp)); s_cols <- setNames(rev(pub_cols(max(8, length(s_lev))))[seq_along(s_lev)], s_lev)
+  r_lev <- as.character(sort(unique(as.integer(rnk))))
+  r_cols <- setNames(PUB_SEQ[round(seq(3, length(PUB_SEQ), length.out = length(r_lev)))], r_lev)
+  p <- plotly::subplot(strip(mp, "meta-program", mp_cols), strip(smp, "sample", s_cols), strip(as.character(rnk), "rank", r_cols), hm,
+                       nrows = 4, heights = c(0.035, 0.035, 0.035, 0.895), shareX = TRUE, titleY = TRUE, margin = 0.004)
+  # Outline each meta-program block on the heatmap (category index coordinates).
+  shapes <- list()
+  for (lv in if (isTRUE(mp_from_fallback)) character(0) else setdiff(mp_lev, "unassigned")) {
+    ix <- which(mp == lv) - 1
+    shapes[[length(shapes) + 1]] <- list(type = "rect", xref = "x", yref = "y4", x0 = min(ix) - 0.5, x1 = max(ix) + 0.5,
+                                         y0 = min(ix) - 0.5, y1 = max(ix) + 0.5, line = list(color = PUB_INK, width = 1.6))
+  }
+  n <- length(progs)
+  # subplot() resets layout shapes passed lazily, so set them on the built figure.
+  p <- plotly::plotly_build(p)
+  p$x$layout$shapes <- shapes
+  pub_layout(plotly::layout(p, barmode = "stack", bargap = 0,
+                            xaxis = list(categoryorder = "array", categoryarray = progs, showticklabels = n <= 60,
+                                         tickangle = -60, tickfont = list(size = 9), showgrid = FALSE),
+                            yaxis4 = list(categoryorder = "array", categoryarray = progs, autorange = "reversed",
+                                          showticklabels = n <= 60, tickfont = list(size = 9), showgrid = FALSE)),
+             height = min(1150, max(560, 11 * n + 300)), legend = list(orientation = "v", x = 1.08, y = 1, font = list(size = 10), traceorder = "grouped"),
+             margin = list(l = if (n <= 60) 130 else 40, r = 30, t = 20, b = if (n <= 60) 120 else 30))
+}
+mp_disp <- mp_of[disp]; mp_disp[is.na(mp_disp)] <- "unassigned"
+w <- mp_overlap_fig(J, disp, mp_disp, prog_sample(disp), prog_rank(disp))
+pub_fig(w, "Program-by-program overlap, ordered by meta-program",
+        sprintf(paste0("%d program(s) used for clustering; %d meta-program(s) outlined. The diagonal (a program with itself, 100%%) is left blank and the ",
+                       "colour scale saturates at the strongest off-diagonal overlap. Order: meta-program members first, in the stage's hierarchical ",
+                       "clustering order (average linkage on %d minus shared genes), then programs that joined no meta-program."),
+                n_used, if (isTRUE(mp_from_fallback)) 0L else n_mp, genes_per_program))
+```
+
+```{r membership-fig}
+if (nrow(memb) && !isTRUE(mp_from_fallback) && n_samples >= 2) {
+  d <- memb[, .N, by = .(meta_program, sample)]
+  M <- as.matrix(data.table::dcast(d, meta_program ~ sample, value.var = "N", fill = 0), rownames = "meta_program")
+  M <- M[intersect(mp_names, rownames(M)), , drop = FALSE]
+  w <- pub_heatmap(M, title = NULL, colourbar = "programs", text_fmt = function(v) paste(pub_fmt(v), "program(s)"),
+                   height = max(260, 30 * nrow(M) + 170))
+  zmx <- max(1, max(M))
+  w <- plotly::style(w, zmin = 0, zmax = zmx)
+  # Labels coloured against the 0..max scale actually drawn (pub_heat_labels
+  # uses the data range, which is degenerate when every cell is equal).
+  ann <- list()
+  for (i in seq_len(nrow(M))) for (j in seq_len(ncol(M))) if (M[i, j] > 0)
+    ann[[length(ann) + 1]] <- list(x = colnames(M)[j], y = rownames(M)[i], text = as.character(M[i, j]), showarrow = FALSE,
+                                   font = list(size = 11, color = if (M[i, j] > zmx / 2) "white" else PUB_INK))
+  w <- plotly::layout(w, annotations = ann)
+  pub_fig(w, "Which samples contribute to each meta-program",
+          sprintf("Cells give the number of member programs from each sample. A meta-program is recurrent when programs from several samples join it; %d of %d here draw on two or more samples.",
+                  n_mp_multi, n_mp))
+}
+```
+
+```{r membership-table}
+if (nrow(memb)) {
+  pub_table(mp_sum[, .(meta_program, programs, samples, sample_list, ranks)], "Meta-program membership",
+            "How many programs each meta-program absorbed, from how many samples, and from which NMF ranks. Programs from the same sample at different ranks are the same component re-found, not independent evidence.")
+}
+```
+
+```{r fallback-finding, results = "asis"}
+if (isTRUE(mp_from_fallback)) {
   scratch_finding(paste(
-    "**No metaprogram met the clustering criteria.** The single programme below was",
+    "**No metaprogram met the clustering criteria.** The single programme saved as MP_1 was",
     "seeded from one NMF program by the fallback path — it is one sample's",
     "expression structure, not a recurrent metaprogram. Treat it as a placeholder:",
     "the recurrence claim that makes a metaprogram meaningful has not been made here."),
     type = "caution", title = "Metaprograms came from the fallback path")
-} else if (n_mp > 0) {
-  scratch_finding(sprintf("**%d metaprogram(s)** derived by iterative clustering of the per-sample NMF programs.",
-                          n_mp), type = "note", title = "Metaprograms")
+} else if (n_mp > 0 && n_samples < 2) {
+  scratch_finding(sprintf(paste(
+    "**%d meta-program(s) from a single sample.** Their member programs are the same component found again at",
+    "different NMF ranks (%s), so they show the component is stable in %s, not that it recurs across tumours."),
+    n_mp, paste(sprintf("%s: ranks %s", mp_sum$meta_program, mp_sum$ranks), collapse = "; "), samples_nmf[1]),
+    type = "caution", title = "Recurrence across samples cannot be assessed")
 }
 ```
 
-```{r mp-sample-finding, results = 'asis'}
-if (!is.null(sc) && nrow(sc)) {
-  cc <- intersect(c("cells", "n_cells", "epithelial_cells"), names(sc))[1]
-  scn <- intersect(c("sample", "sample_id"), names(sc))[1]
-  if (!is.na(cc) && !is.na(scn)) {
-    d <- sc[order(-get(cc))]
-    thr <- tryCatch(as.integer(params$min_cells_per_sample_epith), error = function(e) NA_integer_)
-    if (is.na(thr)) thr <- 150L
-    kept <- d[get(cc) >= thr]; dropped <- d[get(cc) < thr]
+# What each meta-program contains {#sec-genes}
 
-    scratch_finding(sprintf(paste(
-      "NMF ran on **%d of %d sample(s)** (%s). %s%s"),
-      nrow(kept), nrow(d),
-      paste(sprintf("%s: %s cells", kept[[scn]], format(kept[[cc]], big.mark = ",")), collapse = "; "),
-      if (nrow(dropped))
-        sprintf("**%s contributed too few cells (%s) and was excluded at the %d-cell threshold.** ",
-                paste(dropped[[scn]], collapse = ", "),
-                paste(format(dropped[[cc]], big.mark = ","), collapse = ", "), thr)
-      else "",
-      if (nrow(kept) < 2)
-        paste("**With one sample there is no recurrence to measure** — a metaprogram is",
-              "defined by appearing in several samples independently, so nothing here",
-              "distinguishes a shared programme from this sample's own structure.")
-      else ""),
-      type = if (nrow(kept) < 2) "caution" else "note",
-      title = "Samples entering the NMF")
+```{r genes-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("Each meta-program is a list of %d genes: those most frequent among its member programs' top genes, with ties at the ",
+                        "cut-off broken by NMF loading. For reading, each gene is also given the number of member programs that carry it and its mean ",
+                        "loading relative to each member program's strongest gene (1 = the strongest gene). The theme hint is the familiar gene ",
+                        "family (cell cycle, stress, interferon, MHC-II, hypoxia, EMT, mitochondrial, ribosomal) with the most genes in the signature, ",
+                        "shown only when at least 3 genes match: a pointer for interpretation, not an annotation."), genes_per_program),
+  how = if (isTRUE(mp_from_fallback)) "With only a fallback placeholder there is no member set to compare, so only its gene composition and gene list are shown."
+        else "In the heatmap, rows are each meta-program's strongest genes and columns are programs, in the same order as the overlap map. A meta-program is coherent when its genes are dark across all its member columns.")
+```
+
+```{r genes-fig}
+if (!is.null(mp_tbl) && !isTRUE(mp_from_fallback)) {
+  top_n <- if (n_mp <= 4) 15L else if (n_mp <= 8) 10L else 6L
+  rows <- mp_tbl[order(match(meta_program, mp_names), -in_programs, -mean_rel_loading)][, head(.SD, top_n), by = meta_program]
+  rows[, lab := paste0(meta_program, " · ", gene)]
+  R <- t(vapply(seq_len(nrow(rows)), function(i) vapply(disp, function(p) {
+    v <- rel_load(rows$gene[i], p); if (is.na(v)) 0 else v }, numeric(1)), numeric(length(disp))))
+  dimnames(R) <- list(rows$lab, disp)
+  hov <- matrix(sprintf("%s<br>%s (%s)<br>loading / program max: %.2f", rep(rows$lab, ncol(R)), rep(disp, each = nrow(R)),
+                        rep(mp_disp, each = nrow(R)), as.numeric(R)), nrow(R))
+  cs <- c(list(list(0, "#ffffff")), lapply(seq_along(PUB_SEQ), function(i) list(i / length(PUB_SEQ), PUB_SEQ[i])))
+  p <- plotly::plot_ly(x = disp, y = rows$lab, z = R, type = "heatmap", colorscale = cs, zmin = 0, zmax = 1,
+                       text = hov, hoverinfo = "text", xgap = 0.5, ygap = 0.5,
+                       colorbar = list(title = list(text = "loading /<br>program max", font = list(size = 11)), thickness = 12, len = 0.6))
+  # Mark each meta-program's member columns and its gene rows.
+  shapes <- list()
+  for (lv in mp_names) {
+    cx <- which(mp_disp == lv) - 1; ry <- which(rows$meta_program == lv) - 1
+    if (length(cx) && length(ry))
+      shapes[[length(shapes) + 1]] <- list(type = "rect", x0 = min(cx) - 0.5, x1 = max(cx) + 0.5, y0 = min(ry) - 0.5, y1 = max(ry) + 0.5,
+                                           line = list(color = PUB_INK, width = 1.4))
   }
+  n <- length(disp)
+  pub_fig(pub_layout(plotly::layout(p, shapes = shapes), legend = FALSE, height = min(1400, max(380, 15 * nrow(R) + 200)),
+                     xaxis = list(categoryorder = "array", categoryarray = disp, showticklabels = n <= 60, tickangle = -60,
+                                  tickfont = list(size = 9), showgrid = FALSE, title = list(text = "")),
+                     yaxis = list(autorange = "reversed", tickfont = list(size = 10), showgrid = FALSE, title = list(text = "")),
+                     margin = list(l = 170, r = 20, t = 20, b = if (n <= 60) 120 else 30)),
+          "Meta-program genes across all programs",
+          sprintf("Top %d genes per meta-program (by number of member programs carrying the gene, then mean relative loading). Boxes mark each meta-program's own programs. Dark cells outside a box show a gene shared with programs that did not join.", top_n))
 }
 ```
 
-```{r mp-composition-finding, results = 'asis'}
+```{r composition-fig}
 if (!is.null(mp_tbl)) {
-  comp <- mp_tbl[, .N, by = .(MP, class)][, frac := N / sum(N), by = MP]
-  tech <- comp[class %in% c("mitochondrial", "ribosomal", "lncRNA / unannotated"),
-               .(tech_frac = sum(frac)), by = MP][order(-tech_frac)]
-  worst <- tech[1]
+  comp <- mp_tbl[, .N, by = .(meta_program, class)][, frac := N / sum(N), by = meta_program]
+  cls <- c("protein-coding / other", "ribosomal", "mitochondrial", "lncRNA / unannotated")
+  cls <- cls[cls %in% comp$class]
+  w <- pub_sbar(comp[, .(cat = meta_program, grp = class, val = frac)], xlab = "share of signature genes",
+                colours = setNames(c("#2a78d6", "#eda100", "#e34948", "#9a9a9a")[match(cls, c("protein-coding / other", "ribosomal", "mitochondrial", "lncRNA / unannotated"))], cls),
+                order = mp_names)
+  pub_fig(w, "Gene-class composition of each meta-program",
+          "Mitochondrial, ribosomal and unannotated transcripts track cell quality and library composition rather than a biological program. A meta-program in which they make up 30% or more is flagged as likely technical.")
+}
+```
 
-  if (nrow(tech) && worst$tech_frac >= 0.3) {
+```{r composition-finding, results = "asis"}
+if (!is.null(mp_hint) && nrow(mp_hint)) {
+  w <- mp_hint[which.max(technical_share)]
+  if (w$technical_share >= 0.3) {
     scratch_finding(sprintf(paste(
       "**%s is %.0f%% mitochondrial, ribosomal or unannotated transcripts.** Those",
       "track cell quality and library composition, not a biological programme —",
       "a metaprogram dominated by them usually means the input was not filtered on",
       "percent-mito, or that the NMF is fitting a depth axis. Check the QC",
       "thresholds before interpreting it as tumour biology."),
-      worst$MP, 100 * worst$tech_frac),
+      w$meta_program, 100 * w$technical_share),
       type = "caution", title = "Metaprogram is technical, not biological")
-  } else if (nrow(tech)) {
+  } else {
     scratch_finding(sprintf(
       "Highest technical-gene content is **%s** at %.0f%% (mitochondrial, ribosomal or unannotated) — below the 30%% concern threshold.",
-      worst$MP, 100 * worst$tech_frac), type = "note", title = "Metaprogram composition")
+      w$meta_program, 100 * w$technical_share), type = "note", title = "Metaprogram composition")
   }
 }
 ```
 
-```{r}
-#| label: fig-mp-composition
-#| fig-cap: "Gene-class composition of each metaprogram"
-#| fig-width: 9
-#| fig-height: 4.5
+```{r summary-table}
 if (!is.null(mp_tbl)) {
-  comp <- mp_tbl[, .N, by = .(MP, class)][, frac := N / sum(N), by = MP]
-  ggplot(comp, aes(x = MP, y = frac, fill = class,
-                   text = sprintf("%s\n%s: %d genes (%.0f%%)", MP, class, N, 100 * frac))) +
-    geom_col(width = .7) +
-    coord_flip() +
-    scale_fill_scratch(name = NULL) +
-    scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
-    labs(title = "What each metaprogram is made of",
-         subtitle = "Mitochondrial, ribosomal and unannotated transcripts are technical signal, not programme biology",
-         x = NULL, y = "share of genes") +
-    theme_scratch()
+  top10 <- mp_tbl[order(match(meta_program, mp_names), -in_programs, -mean_rel_loading)][, .(top_genes = paste(head(gene, 10), collapse = ", ")), by = meta_program]
+  s <- merge(top10, mp_hint, by = "meta_program", all.x = TRUE)
+  if (nrow(mp_sum)) s <- merge(s, mp_sum[, .(meta_program, programs, samples)], by = "meta_program", all.x = TRUE)
+  s <- s[order(match(meta_program, mp_names))]
+  s[, technical_share := sprintf("%.0f%%", 100 * technical_share)]
+  pub_table(s, "Meta-program summary",
+            "Ten strongest genes, the familiar gene family each signature overlaps most (a hint, at least 3 genes), and the share of technical genes.")
 }
 ```
 
-```{r mp-genes-table}
+```{r genes-table}
 if (!is.null(mp_tbl)) {
-  scratch_table(mp_tbl[order(MP, rank), .(metaprogram = MP, rank, gene, class)],
-                caption = "Metaprogram gene membership")
+  pub_table(mp_tbl[order(match(meta_program, mp_names), position)][
+              , .(meta_program, position, gene, class, in_programs, of_programs, mean_rel_loading = round(mean_rel_loading, 3))],
+            "Meta-program gene membership",
+            "<code>position</code> is the order saved in MP_list_final (most frequent across member programs first; within equal frequency the order is alphabetical or by loading, so it is not a strict ranking). <code>in_programs</code> of <code>of_programs</code> member programs carry the gene among their top genes.")
 }
 ```
 
-``` {r Iterative clustering to derive Meta-Programs (MPs)}
+# Meta-program scores in cells {#sec-cells}
 
-## Parameters log
-
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
-
-params
-
+```{r cells-note, results = "asis"}
+pub_note(paste(
+  "This step receives only the per-sample gene programs, not the cells, so it cannot score cells.",
+  "Each meta-program in <code>MP_list_final.csv</code> is scored on every cell, and malignant cells are assigned to their",
+  "highest-scoring meta-program, in the <b>integration</b> stage report (<code>metaprog_&lt;MP&gt;</code> scores and",
+  "<code>metaprog_assigned</code> on the master object), which is where the UMAP and per-sample distributions are drawn."),
+  type = "note", title = "Where to see cell-level scores")
 ```
 
-## Session info
+# Outputs {#sec-outputs}
 
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
+```{r outputs, results = "asis"}
+pub_outputs(
+  list("metaprog/data/per_sample_mat/nmf_fit/MP_list_final.csv", "Meta-program gene lists, one column per meta-program (read by the integration stage to score cells)."),
+  list("metaprog/data/per_sample_mat/nmf_fit/MP_list_final.rds", "The same lists as an R list."),
+  list("metaprog/data/per_sample_mat/nmf_fit/Cluster_list_final.rds", "The programs (<code>sample.rank.component</code>) absorbed into each meta-program."),
+  list("metaprog/data/per_sample_mat/nmf_fit/nmf_programs_sig_filtered.rds", sprintf("Top-%d gene signatures of the programs used for clustering (after the robustness filter, or all programs if it kept none).", genes_per_program)),
+  list("metaprog/data/per_sample_mat/nmf_fit/nmf_intersect.rds", "Program-by-program count of shared top genes."),
+  list("metaprog/figures/metaprog/jaccard_heatmap_dendrogram22.pdf", "Static vector version of the overlap heatmap (dendrogram order)."))
+```
 
+<details><summary>Parameters</summary>
+
+```{r params-table}
+pub_table(data.frame(parameter = names(params), value = vapply(params, function(v) paste(as.character(unlist(v)), collapse = ", "), character(1))),
+          "Parameters of this run")
+```
+
+</details>
+
+<details><summary>Session info</summary>
+
+```{r session-info}
 sessionInfo()
-
 ```
+
+</details>

@@ -55,6 +55,9 @@ workflow METAPROG {
             .map { f -> tuple(f.baseName.replaceFirst(/_preprocessed$/, ''), f) }
 
         ch_fits = Channel.empty()
+        // Fit diagnostics for the PostNMF report only (rank curve, sample
+        // gate): staged with the fits but kept out of the `fits` emit.
+        ch_post_extra = Channel.empty()
 
         if (engine in ['r', 'both']) {
             METAPROG_NMF(ch_samples.combine(nb_nmf), ch_page_config)
@@ -65,11 +68,13 @@ workflow METAPROG {
             METAPROG_EXPORT_MTX(ch_samples)
             METAPROG_NMF_PY(METAPROG_EXPORT_MTX.out.mtx)
             ch_fits = ch_fits.mix(METAPROG_NMF_PY.out.basis)
+            ch_post_extra = ch_post_extra.mix(METAPROG_NMF_PY.out.metrics).mix(METAPROG_NMF_PY.out.meta)
         }
 
         // PostNMF scans data/per_sample_mat/nmf_fit/, so every fit artefact is
         // staged back into that layout regardless of which engine produced it.
         ch_post_in = ch_fits
+            .mix(ch_post_extra)
             .collect()
             .map { fits -> tuple(file(params.postnmf_qmd), fits) }
 

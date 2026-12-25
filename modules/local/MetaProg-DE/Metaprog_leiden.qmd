@@ -1,26 +1,23 @@
 ---
-title: "Module - META PROGRAM & DIFFERENTIAL EXPRESSION"
+title: "Tumour meta-programs from per-sample clusters"
+subtitle: "SCRATCH · meta-program stage (cluster markers)"
 author: "Syed Shujaat Ali Zaidi"
 execute:
   freeze: auto
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-  match: auto
-  effect: zoom
-  loop: true
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   # paths & context
   seurat_object: null          # path to input .RDS (Seurat object)
@@ -50,13 +47,12 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
+# Publication figure system (house theme, colour-vision-safe palette) and the
+# report design system (scratch_pub.R). Guarded: if a library is not staged the
+# notebook still renders.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -65,8 +61,7 @@ local({
 })
 ```
 
-
-```{r setup}
+```{r setup, results = "hide"}
 suppressPackageStartupMessages({
   library(Seurat)
   library(Matrix)
@@ -76,8 +71,8 @@ suppressPackageStartupMessages({
   library(stringr)
   library(reshape2)
   library(colorspace)
-  library(scalop)     
-  library(patchwork) 
+  library(scalop)
+  library(patchwork)
   library(future)
   library(future.apply)
 })
@@ -92,7 +87,7 @@ if (!is.null(params$work_directory) && dir.exists(params$work_directory)) {
 # Local output layout (picked up by Nextflow publishDir)
 dir.create("figures/metaprog", recursive = TRUE, showWarnings = FALSE)
 dir.create("data",             recursive = TRUE, showWarnings = FALSE)
-dir.create("fig",              recursive = TRUE, showWarnings = FALSE)  
+dir.create("fig",              recursive = TRUE, showWarnings = FALSE)
 dir.create("orig",             recursive = TRUE, showWarnings = FALSE)
 
 # ---- Parallelism / threads ----
@@ -117,11 +112,9 @@ tryCatch({
 if (!ok) future::plan(future::multisession, workers = max(1L, n_workers))
 
 options(future.globals.maxSize = 8 * 1024^3)
-
 ```
 
-```{r Load object & epithelial subset}
-#| echo: false
+```{r load-subset, results = "hide"}
 stopifnot(!is.null(params$seurat_object))
 seu <- readRDS(params$seurat_object)
 
@@ -151,10 +144,11 @@ if (!length(keep))
 seu_sub <- subset(seu, cells = keep)
 message("Retained ", ncol(seu_sub), " epithelial cells")
 
+# Report-only: cells in the input object, before the subset.
+.n_input_cells <- ncol(seu)
 ```
 
-```{r Gate samples by epithelial size}
-#| echo: false
+```{r gate-samples, results = "hide"}
 stopifnot(split_by %in% colnames(seu_sub@meta.data))
 epi_counts <- sort(table(seu_sub@meta.data[[split_by]]), decreasing = TRUE)
 
@@ -169,14 +163,18 @@ message(sprintf("[Gate] Keeping %d/%d samples (≥ %d epithelial cells)",
                 length(keep_samples), length(epi_counts), params$min_cells_per_sample_epith))
 if (!length(keep_samples))
   stop("No samples passed the epithelial cell gate; nothing to process.")
-
 ```
 
-```{r Per-sample Leiden → markers → per-cluster top genes}
-#| echo: false
+```{r per-sample-clusters, results = "hide"}
 genes_list   <- list()   # per-sample/cluster top genes
 spots_assign <- list()   # per-sample cell→cluster
 markers_all  <- list()   # per-sample FindAllMarkers
+
+# Report-only bookkeeping: what happened to each sample (never read back by the
+# analysis).
+if (!exists("%||%")) `%||%` <- function(a, b) if (is.null(a)) b else a
+.qc_log <- list()
+.log <- function(s, ...) .qc_log[[s]] <<- utils::modifyList(.qc_log[[s]] %||% list(sample = s), list(...))
 
 for (i in seq_along(keep_samples)) {
   s <- keep_samples[i]
@@ -185,6 +183,7 @@ for (i in seq_along(keep_samples)) {
   # subset *from epithelial object*
   sobj <- subset(seu_sub, subset = !!as.name(split_by) == s)
   DefaultAssay(sobj) <- assay
+  .log(s, cells_in = ncol(sobj))
 
   # QC fields
   nCount_col <- paste0("nCount_", assay)
@@ -202,11 +201,15 @@ for (i in seq_along(keep_samples)) {
     sobj@meta.data[[nCount_col]] > params$complexity_filter &
       sobj@meta.data[["percent.mt"]] < params$mito_filter
   ]
+  .log(s, low_umi = sum(sobj@meta.data[[nCount_col]] <= params$complexity_filter),
+          high_mito = sum(sobj@meta.data[["percent.mt"]] >= params$mito_filter))
   sobj <- subset(sobj, cells = qc_keep)
+  .log(s, cells_after_qc = ncol(sobj))
 
   # guard tiny samples
   if (ncol(sobj) < 50) {
     warning(sprintf("Sample %s has <50 post-QC epithelial cells; skipping.", s))
+    .log(s, status = "skipped: < 50 cells after QC")
     next
   }
 
@@ -218,6 +221,7 @@ for (i in seq_along(keep_samples)) {
                                verbose   = FALSE)
   if (length(VariableFeatures(sobj)) < 200) {
     warning(sprintf("Sample %s has <200 HVGs after filtering; skipping.", s))
+    .log(s, status = "skipped: < 200 variable genes")
     next
   }
   sobj <- ScaleData(sobj, verbose = FALSE)
@@ -226,7 +230,7 @@ for (i in seq_along(keep_samples)) {
   sobj <- RunPCA(sobj, features = VariableFeatures(sobj), verbose = FALSE)
   npcs_avail <- ncol(Embeddings(sobj, "pca"))
   if (is.null(npcs_avail) || npcs_avail < 2) {
-    warning(sprintf("Sample %s: <2 PCs; skipping.", s)); next
+    warning(sprintf("Sample %s: <2 PCs; skipping.", s)); .log(s, status = "skipped: < 2 PCs"); next
   }
   dims_use <- seq_len(min(params$dims_use_max, npcs_avail))
 
@@ -235,12 +239,15 @@ for (i in seq_along(keep_samples)) {
   LEIDEN_OK <- isTRUE(params$use_leiden) &&
                requireNamespace("reticulate", quietly = TRUE) &&
                tryCatch(reticulate::py_module_available("leidenalg"), error = function(e) FALSE)
-  
+
   algo <- if (LEIDEN_OK) 4L else 3L
   if (!LEIDEN_OK)
     message("Using Louvain (algorithm=3). Set params$use_leiden: true AND have python 'leidenalg' to use Leiden.")
 
   sobj <- FindClusters(sobj, algorithm = algo, resolution = params$resolution, verbose = FALSE)
+  .log(s, algorithm = if (algo == 4L) "Leiden" else "Louvain (multilevel refinement)",
+          clusters = length(unique(sobj$seurat_clusters)), pcs = length(dims_use),
+          hvgs = length(VariableFeatures(sobj)))
 
   # Markers per cluster (positive only)
   set.seed(params$seed + i)
@@ -253,6 +260,7 @@ for (i in seq_along(keep_samples)) {
   )
   if (is.null(mk) || !nrow(mk)) {
     warning(sprintf("No markers returned for sample %s; skipping.", s))
+    .log(s, status = "skipped: no markers")
     next
   }
   mk$sample <- s
@@ -274,6 +282,7 @@ for (i in seq_along(keep_samples)) {
     sample   = s,
     stringsAsFactors = FALSE
   )
+  .log(s, status = "clustered", programs = length(clids))
 }
 
 # Persist tables
@@ -290,79 +299,9 @@ saveRDS(markers_all_df,  file.path("data", "markers_all.rds"))
 write.table(spots_assign_df, file.path("data", "spot_assignments.tsv"),
             sep = "\t", quote = FALSE, row.names = FALSE)
 fwrite(markers_all_df, file.path("data", "markers_all.tsv"))
-
-
 ```
 
-# Cluster markers
-
-`FindAllMarkers` returns MARKERS, which are positive by definition — genes
-enriched in a cluster relative to the rest. That is a one-sided quantity, so a
-volcano is the wrong instrument for it: the empty left half would imply nothing
-was downregulated when in truth it was never computed. The ranked panel below is
-the honest equivalent — effect size on x, evidence as colour, detection rate as
-size.
-
-```{r mk-report-prepare}
-#| code-fold: true
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
-mk <- tryCatch(as.data.table(markers_all_df), error = function(e) NULL)
-if (!is.null(mk) && !nrow(mk)) mk <- NULL
-cat("marker rows:", if (is.null(mk)) 0 else nrow(mk),
-    "| clusters:", if (is.null(mk)) 0 else uniqueN(mk$cluster), "\n")
-```
-
-```{r}
-#| label: fig-markers
-#| fig-cap: "Top markers per cluster"
-#| fig-width: 12
-#| fig-height: 8
-if (!is.null(mk) && all(c("cluster", "gene", "avg_log2FC", "p_val_adj") %in% names(mk))) {
-  scratch_marker_panel(mk, group = "cluster", gene = "gene",
-                       lfc = "avg_log2FC", p = "p_val_adj",
-                       pct = if ("pct.1" %in% names(mk)) "pct.1" else NULL,
-                       n_top = 8, n_groups = 9) +
-    labs(title = "Top markers per cluster",
-         subtitle = "Markers are one-sided by construction; ranked by effect size within each cluster")
-}
-```
-
-```{r mk-finding, results = 'asis'}
-if (!is.null(mk) && all(c("cluster", "avg_log2FC", "p_val_adj") %in% names(mk))) {
-  n_neg <- sum(mk$avg_log2FC < 0, na.rm = TRUE)
-  sig   <- mk[!is.na(p_val_adj) & p_val_adj < 0.05]
-  per   <- sig[, .N, by = cluster][order(-N)]
-
-  scratch_finding(sprintf(paste(
-    "**%s marker calls** across %d cluster(s); **%s** reach adjusted P < 0.05.",
-    "Range %s (%s) to %s (%s) per cluster.%s"),
-    format(nrow(mk), big.mark = ","), uniqueN(mk$cluster),
-    format(nrow(sig), big.mark = ","),
-    format(per$N[1], big.mark = ","), per$cluster[1],
-    format(per$N[nrow(per)], big.mark = ","), per$cluster[nrow(per)],
-    if (n_neg == 0)
-      paste(" Every value is positive, confirming these are one-sided marker calls",
-            "(`only.pos`), not a two-sided contrast — they say what distinguishes a",
-            "cluster, not what it lost.")
-    else ""),
-    type = "note", title = "Cluster markers")
-}
-```
-
-```{r mk-table}
-if (!is.null(mk)) {
-  keep <- intersect(c("cluster", "gene", "avg_log2FC", "pct.1", "pct.2", "p_val_adj", "sample"),
-                    names(mk))
-  out <- mk[order(cluster, -avg_log2FC)][, head(.SD, 20), by = cluster][, ..keep]
-  num <- intersect(c("avg_log2FC", "pct.1", "pct.2", "p_val_adj"), names(out))
-  out[, (num) := lapply(.SD, function(x) signif(as.numeric(x), 4)), .SDcols = num]
-  scratch_table(out, caption = "Top 20 markers per cluster")
-}
-```
-
-```{r}
-#| label: Jaccard
-#| echo: false
+```{r jaccard-groups, results = "hide"}
 jac_mat <- scalop::Jaccard(genes_list)   # programs × programs
 jac_mat <- as.matrix(jac_mat); attr(jac_mat, "class") <- "matrix"
 
@@ -447,11 +386,15 @@ clusterCut <- unlist(lapply(names(groups), function(i) {
   x <- rep(i, length(groups[[i]])); names(x) <- groups[[i]]; x
 }))
 
-# Build MP gene sets: ≥25% frequency in group (min 3), cap 50 genes
+# Build MP gene sets: ≥25% frequency in group (min 3), cap 50 genes.
+# head() rather than `[1:min(50, length(tbl))]`: the old index was bounded by
+# the number of ALL genes in the group, not the number passing the cutoff, so
+# whenever fewer than 50 genes passed, the list was padded with NA (every run on
+# the test cohort saved a G1 of 50 NAs). The cap and cutoff are unchanged.
 MPs <- lapply(groups, function(pr_names) {
   tbl <- sort(table(unlist(genes_list[pr_names])), decreasing = TRUE)
   cutoff <- max(3L, ceiling(0.25 * length(pr_names)))
-  names(tbl)[tbl >= cutoff][1:min(50, length(tbl))]
+  head(names(tbl)[tbl >= cutoff], 50)
 })
 
 # Save MP artifacts
@@ -461,12 +404,11 @@ saveRDS(MPs,        file.path("data", "leiden_metaprograms.rds"))
 fwrite(data.frame(MP = names(MPs),
                   genes = sapply(MPs, function(v) paste(v, collapse=","))),
        file.path("data", "leiden_metaprograms.csv"))
-
 ```
 
-```{r Plots (heatmap + annotated 3-panel)}
-#| echo: false
-# Plain heatmap (capped scale)
+```{r static-plots, results = "hide"}
+# Static vector figures kept as published outputs; the report draws the
+# interactive versions below from the same matrix and order.
 long <- reshape2::melt(jac_matord)
 cap  <- 0.35
 long$value[long$value >= cap] <- cap
@@ -478,7 +420,6 @@ p_heat_only <- ggplot(long, aes(Var1, Var2, fill = value)) +
 ggsave(file.path("figures", "metaprog", "leiden_jaccard_heatmap.pdf"),
        p_heat_only, width = 9, height = 7)
 
-p_heat_only
 # Annotated 3-panel (heatmap + MP bar + sample bar)
 jac_plot <- reshape2::melt(jac_matord)
 jac_plot$value[jac_plot$value >= 0.35] <- 0.35
@@ -515,7 +456,6 @@ p_sample <- ann_bar(metaprog_df, "sample", "sample")
 MP_plot <- p_heat / p_mp / p_sample + plot_layout(heights = c(40, 2, 1))
 ggsave(file.path("figures", "metaprog", "leiden_jaccard_with_annotations.pdf"),
        MP_plot, width = 9, height = 8)
-print(MP_plot)
 # Optional: save program metadata
 saveRDS(metaprog_df, file.path("data", "leiden_metaprog_df.rds"))
 write.table(metaprog_df, file.path("data", "leiden_metaprog_df.tsv"),
@@ -529,24 +469,473 @@ barrier <- list(
   samples = sort(unique(seu_sub@meta.data[[params$subset_col]])),
   timestamp = Sys.time()
 )
-saveRDS(barrier, file = out_rds) 
-
+saveRDS(barrier, file = out_rds)
 ```
 
-## Parameters log
+```{r report-data, results = "hide"}
+# =============================================================================
+# REPORT-ONLY from here: reads the objects above, writes nothing the pipeline
+# consumes.
+# =============================================================================
+mk <- as.data.table(markers_all_df)
+mk[, program := paste0(sample, "_", cluster)]
 
-```{r params_log, message = FALSE, warning = FALSE, echo = FALSE}
+qc_tbl <- rbindlist(lapply(names(epi_counts), function(s) {
+  l <- .qc_log[[s]]
+  data.table(sample = s, malignant_cells = as.integer(epi_counts[[s]]),
+             passed_gate = s %in% keep_samples,
+             low_umi = l$low_umi %||% NA_integer_, high_mito = l$high_mito %||% NA_integer_,
+             cells_after_qc = l$cells_after_qc %||% NA_integer_,
+             clusters = l$clusters %||% NA_integer_,
+             status = if (!s %in% keep_samples) sprintf("below gate (< %d cells)", params$min_cells_per_sample_epith)
+                      else l$status %||% "not processed")
+}), fill = TRUE)
+algo_used <- unique(unlist(lapply(.qc_log, `[[`, "algorithm")))
 
-params
+progs <- colnames(jac_matord)
+prog_sample <- setNames(unlist(lapply(names(markers_all), function(s) rep(s, length(unique(markers_all[[s]]$cluster))))),
+                        unlist(lapply(names(markers_all), function(s) paste0(s, "_", sort(unique(markers_all[[s]]$cluster))))))
+prog_cells <- if (!is.null(spots_assign_df) && nrow(spots_assign_df))
+  table(paste0(spots_assign_df$sample, "_", spots_assign_df$cluster)) else integer(0)
+grp_of <- clusterCut[progs]; grp_of[is.na(grp_of)] <- "unassigned"
 
+prog_tbl <- data.table(program = progs, sample = prog_sample[progs],
+                       cells = as.integer(prog_cells[progs]),
+                       group = grp_of,
+                       markers_used = lengths(genes_list[progs]),
+                       best_other_jaccard = vapply(progs, function(p) {
+                         v <- jac_matord[p, setdiff(progs, p)]; if (length(v)) max(v) else NA_real_ }, numeric(1)),
+                       top_genes = vapply(progs, function(p) paste(head(genes_list[[p]], 8), collapse = ", "), character(1)))
+
+mp_len <- lengths(MPs)
+n_groups <- length(groups)
+n_groups_genes <- sum(mp_len > 0)
+off <- jac_matord[upper.tri(jac_matord)]
+med_off <- if (length(off)) stats::median(off) else NA_real_
+max_off <- if (length(off)) max(off) else NA_real_
+grp_samples <- vapply(groups, function(g) length(unique(prog_sample[g])), integer(1))
+
+# Per-cell scores for each non-empty Leiden meta-program (Tirosh-style module
+# score, the method the integration stage uses for the NMF meta-programs).
+mp_sets <- MPs[mp_len >= 5]
+score_dt <- NULL
+if (length(mp_sets) && exists("scratch_module_score")) {
+  so <- tryCatch(scratch_module_score(seu_sub, mp_sets, name = "LMP", seed = params$seed), error = function(e) NULL)
+  if (!is.null(so)) {
+    smap <- attr(so, "scratch_score_map")
+    if (length(smap)) {
+      score_dt <- as.data.table(so@meta.data[, unname(smap), drop = FALSE], keep.rownames = "cell")
+      setnames(score_dt, unname(smap), names(smap))
+    }
+  }
+}
+
+# Embedding for the cell maps: the object's own UMAP (computed upstream on the
+# full dataset), restricted to the malignant cells analysed here.
+emb <- NULL
+red <- c("umap", "UMAP", "umap.harmony", "tsne")[c("umap", "UMAP", "umap.harmony", "tsne") %in% names(seu_sub@reductions)][1]
+if (!is.na(red)) {
+  e <- Embeddings(seu_sub, red)[, 1:2, drop = FALSE]
+  emb <- data.table(cell = rownames(e), d1 = e[, 1], d2 = e[, 2],
+                    sample = as.character(seu_sub@meta.data[rownames(e), split_by]))
+  if (!is.null(spots_assign_df) && nrow(spots_assign_df)) {
+    sa <- as.data.table(spots_assign_df)[, .(cell = barcodes, program = paste0(sample, "_", cluster))]
+    emb <- merge(emb, sa, by = "cell", all.x = TRUE)
+  } else emb[, program := NA_character_]
+  emb[, group := fifelse(is.na(program), NA_character_, unname(grp_of[program]))]
+  if (!is.null(score_dt)) emb <- merge(emb, score_dt, by = "cell", all.x = TRUE)
+}
+red_lab <- if (is.na(red)) "" else toupper(sub("\\..*$", "", red))
 ```
 
-## Session info
+```{r page-assets, results = "asis"}
+pub_page_assets()
+```
 
-```{r session_info, message = FALSE, warning = FALSE, echo = FALSE}
+```{r headline, results = "asis"}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s malignant cells (<code>%s</code> = %s) of %s in the object · %d sample(s)</p>\n\n",
+            htmltools::htmlEscape(params$project_name), pub_fmt(ncol(seu_sub)), htmltools::htmlEscape(params$subset_col),
+            htmltools::htmlEscape(paste(epi_vals, collapse = ", ")), pub_fmt(.n_input_cells), length(epi_counts)))
+n_clustered <- sum(qc_tbl$status == "clustered")
+if (n_groups_genes == 0) {
+  pub_verdict("warning", "NO SHARED GENES",
+    sprintf(paste0("%d cluster program(s) from %d sample(s) were cut into %d group(s), but no group has a gene that is a top marker in at least ",
+                   "a quarter of its programs (minimum 3), so every group's meta-program gene list is empty. Cluster markers within one sample are ",
+                   "near-disjoint by construction (median Jaccard between programs %s), so grouping them %s."),
+            length(progs), n_clustered, n_groups, if (is.na(med_off)) "–" else sprintf("%.2f", med_off),
+            if (n_clustered < 2) "finds no recurrent program; this method needs several samples" else "found no recurrent program here"))
+} else if (n_clustered < 2) {
+  pub_verdict("warning", "ONE SAMPLE",
+    sprintf("%d group(s) carry a shared gene list, but all programs come from one sample, so these are related clusters of one tumour, not programs recurring across tumours.", n_groups_genes))
+} else {
+  pub_verdict(if (any(grp_samples[mp_len > 0] >= 2)) "good" else "warning", sprintf("%d META-PROGRAM(S)", n_groups_genes),
+    sprintf("%d of %d group(s) have a shared gene list; %d of them draw programs from two or more of the %d clustered samples.",
+            n_groups_genes, n_groups, sum(grp_samples[mp_len > 0] >= 2), n_clustered))
+}
+pub_tiles(list(
+  list(value = sprintf("%d / %d", length(keep_samples), length(epi_counts)), label = "samples past the cell gate",
+       sub = sprintf("≥ %d malignant cells", params$min_cells_per_sample_epith), state = if (length(keep_samples) < 2) "warning" else "info"),
+  list(value = pub_fmt(sum(qc_tbl$cells_after_qc, na.rm = TRUE)), label = "cells clustered", sub = "after UMI / mito QC", state = "info"),
+  list(value = pub_fmt(length(progs)), label = "cluster programs", sub = sprintf("top %d markers each", params$genes_per_program), state = "info"),
+  list(value = pub_fmt(n_groups), label = "program groups", sub = sprintf("of %s requested", params$mp_num), state = "info"),
+  list(value = pub_fmt(n_groups_genes), label = "groups with genes", state = if (n_groups_genes) "good" else "warning"),
+  list(value = if (is.na(med_off)) "–" else sprintf("%.2f", med_off), label = "median program Jaccard", sub = "between different programs", state = "info")))
+```
 
+# Samples and cells analysed {#sec-samples}
+
+```{r samples-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("Malignant cells (<code>%s</code> in {%s}) were split by sample. Samples with fewer than %d cells were set aside. ",
+                        "In each remaining sample, cells with %s or fewer UMIs or %s%% or more mitochondrial reads were removed, then the sample was ",
+                        "normalised, %s variable genes were selected, and cells were clustered on up to %d principal components at resolution %s (%s)."),
+                 htmltools::htmlEscape(params$subset_col), htmltools::htmlEscape(paste(epi_vals, collapse = ", ")), params$min_cells_per_sample_epith,
+                 pub_fmt(params$complexity_filter), params$mito_filter, pub_fmt(params$hvg_keep), params$dims_use_max, params$resolution,
+                 if (length(algo_used)) paste(algo_used, collapse = ", ") else "not run"),
+  how = "Each bar is a sample's malignant cells, split into those clustered, those removed by QC and, for samples below the gate, those never analysed.")
+```
+
+```{r samples-fig}
+d <- copy(qc_tbl)
+d[, clustered := fifelse(status == "clustered", cells_after_qc, 0L)]
+d[, qc_removed := fifelse(passed_gate, malignant_cells - fifelse(is.na(cells_after_qc), malignant_cells, cells_after_qc), 0L)]
+d[, not_analysed := malignant_cells - clustered - qc_removed]
+parts <- list(list("clustered", "clustered", PUB_STATE[["good"]]), list("qc_removed", "removed by QC", "#e34948"),
+              list("not_analysed", "not analysed (below gate or skipped)", PUB_STATE[["neutral"]]))
+p <- plotly::plot_ly()
+for (pp in parts) {
+  v <- d[[pp[[1]]]]
+  p <- plotly::add_bars(p, y = d$sample, x = v, orientation = "h", name = pp[[2]], marker = list(color = pp[[3]]),
+                        hovertext = sprintf("%s · %s: %s cells<br>%s", d$sample, pp[[2]], pub_fmt(v), d$status), hoverinfo = "text")
+}
+p <- plotly::layout(p, barmode = "stack", shapes = list(list(type = "line", x0 = params$min_cells_per_sample_epith, x1 = params$min_cells_per_sample_epith,
+                                                            yref = "paper", y0 = 0, y1 = 1, line = list(dash = "dash", color = PUB_INK, width = 1.2))))
+pub_fig(pub_layout(p, xlab = "malignant cells", height = max(240, 36 * nrow(d) + 150),
+                   xaxis = list(type = if (max(d$malignant_cells) / max(1, min(d$malignant_cells)) > 50) "log" else "linear"),
+                   yaxis = list(title = list(text = ""), categoryorder = "array", categoryarray = rev(d$sample)),
+                   legend = list(orientation = "h", x = 0, y = 1.15), margin = list(l = 150)),
+        "Malignant cells per sample and what was clustered",
+        sprintf("Dashed line: the %d-cell gate. %d of %d sample(s) passed it; %s cells were clustered in total.%s",
+                params$min_cells_per_sample_epith, length(keep_samples), length(epi_counts), pub_fmt(sum(d$clustered)),
+                if (max(d$malignant_cells) / max(1, min(d$malignant_cells)) > 50) " The axis is logarithmic because sample sizes differ by more than 50-fold." else ""))
+```
+
+```{r samples-finding, results = "asis"}
+below <- qc_tbl[passed_gate == FALSE]
+if (nrow(below)) {
+  scratch_finding(sprintf("**%s** had fewer than %d malignant cells (%s) and %s absent from everything below.%s",
+                          paste(below$sample, collapse = ", "), params$min_cells_per_sample_epith,
+                          paste(pub_fmt(below$malignant_cells), collapse = ", "), if (nrow(below) > 1) "are" else "is",
+                          if (length(keep_samples) < 2) " With one sample left, programs cannot be compared across tumours." else ""),
+                  type = "caution", title = "Samples below the cell gate")
+}
+```
+
+```{r samples-table}
+pub_table(qc_tbl, "Sample gate and QC",
+          sprintf("<code>low_umi</code>: cells with ≤ %s UMIs; <code>high_mito</code>: cells with ≥ %s%% mitochondrial reads (a cell can fail both).",
+                  pub_fmt(params$complexity_filter), params$mito_filter))
+```
+
+```{r umap-fig}
+if (!is.null(emb) && nrow(emb)) {
+  d <- copy(emb)
+  set.seed(params$seed); n_all <- nrow(d); if (n_all > 60000) d <- d[sample.int(.N, 60000)]
+  lev <- progs[progs %in% d$program]
+  cols <- setNames(pub_cols(length(lev)), lev)
+  p <- plotly::plot_ly()
+  dd <- d[is.na(program)]
+  if (nrow(dd)) p <- plotly::add_trace(p, x = dd$d1, y = dd$d2, type = "scattergl", mode = "markers", name = "not clustered (QC / gate)",
+                                       marker = list(size = 3, color = "#d9d9d9", opacity = 0.6),
+                                       text = sprintf("%s<br>not clustered", dd$sample), hoverinfo = "text")
+  for (k in lev) {
+    dd <- d[program == k]
+    p <- plotly::add_trace(p, x = dd$d1, y = dd$d2, type = "scattergl", mode = "markers", name = k,
+                           marker = list(size = 3.5, color = cols[[k]], opacity = 0.8),
+                           text = sprintf("program %s<br>group %s", k, dd$group), hoverinfo = "text")
+  }
+  pub_fig(pub_layout(p, xlab = paste(red_lab, "1"), ylab = paste(red_lab, "2"), height = 560,
+                     legend = list(orientation = "v", x = 1.01, y = 1, font = list(size = 10)),
+                     xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""),
+                     yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x")),
+          "Per-sample clusters on the map",
+          sprintf("%s malignant cells%s, coloured by their sample's cluster (program = <code>sample_cluster</code>). The map is the object's own %s, computed upstream on all cells, not on this subset; clusters were found separately per sample, so a cluster that looks split on the map is still one group in its sample.",
+                  pub_fmt(n_all), if (n_all > 60000) " (60,000 shown, random sample)" else "", red_lab))
+}
+```
+
+# Cluster markers {#sec-markers}
+
+```{r markers-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("Within each sample, <code>FindAllMarkers</code> (Wilcoxon, positive markers only, P < %s) compared each cluster with the rest of ",
+                        "that sample. Each cluster's top %d markers by log2 fold change form its <b>program</b>."),
+                 params$sig_th, params$genes_per_program),
+  how = "Rows are genes, columns are programs; dot size is the share of the cluster's cells expressing the gene and colour its log2 fold change. Markers are one-sided by construction (enriched in the cluster), so there is no 'down' side to show.")
+```
+
+```{r markers-fig}
+if (nrow(mk)) {
+  n_top <- if (length(progs) <= 15) 4L else if (length(progs) <= 30) 3L else 2L
+  pshow <- intersect(progs, unique(mk$program))
+  pshow <- pshow[order(prog_sample[pshow], as.integer(sub("^.*_", "", pshow)))]
+  trunc <- length(pshow) > 40
+  if (trunc) pshow <- head(pshow, 40)
+  top <- mk[program %in% pshow][order(program, -avg_log2FC)][, head(.SD, n_top), by = program]
+  genes <- unique(top$gene)
+  d <- mk[program %in% pshow & gene %in% genes]
+  d[, program := factor(program, levels = pshow)]
+  d[, lfc := pmin(avg_log2FC, 4)]
+  p <- plotly::plot_ly(d, x = ~program, y = ~gene, type = "scatter", mode = "markers",
+                       marker = list(size = ~ 4 + 14 * pct.1, color = ~lfc, sizemode = "diameter",
+                                     colorscale = lapply(seq_along(PUB_SEQ), function(i) list((i - 1) / (length(PUB_SEQ) - 1), PUB_SEQ[i])),
+                                     cmin = 0, cmax = 4, line = list(color = "#9a9a9a", width = 0.5),
+                                     colorbar = list(title = list(text = "log2 FC", font = list(size = 11)), thickness = 12, len = 0.6)),
+                       text = sprintf("<b>%s</b> in %s<br>log2 FC %.2f<br>in cluster %.0f%% · rest %.0f%%<br>adj. P %s",
+                                      d$gene, d$program, d$avg_log2FC, 100 * d$pct.1, 100 * d$pct.2, formatC(d$p_val_adj, format = "e", digits = 1)),
+                       hoverinfo = "text")
+  pub_fig(pub_layout(p, legend = FALSE, height = min(1400, max(420, 14 * length(genes) + 200)),
+                     xaxis = list(title = list(text = ""), tickangle = -50, categoryorder = "array", categoryarray = pshow, tickfont = list(size = 10)),
+                     yaxis = list(title = list(text = ""), categoryorder = "array", categoryarray = rev(genes), tickfont = list(size = 10)),
+                     margin = list(l = 110, b = 110)),
+          "Top markers of each cluster program",
+          sprintf("Top %d markers per program by log2 fold change (colour capped at 4), drawn in every program for which they were returned as a marker (raw P < %s).%s",
+                  n_top, params$sig_th, if (trunc) " Only the first 40 programs are drawn; the table has all of them." else ""))
+}
+```
+
+```{r markers-finding, results = "asis"}
+if (nrow(mk) && all(c("cluster", "avg_log2FC", "p_val_adj") %in% names(mk))) {
+  n_neg <- sum(mk$avg_log2FC < 0, na.rm = TRUE)
+  sig   <- mk[!is.na(p_val_adj) & p_val_adj < 0.05]
+  per   <- sig[, .N, by = program][order(-N)]
+  scratch_finding(sprintf(paste(
+    "**%s marker calls** across %d program(s); **%s** reach adjusted P < 0.05.",
+    "Range %s (%s) to %s (%s) per program.%s"),
+    format(nrow(mk), big.mark = ","), uniqueN(mk$program),
+    format(nrow(sig), big.mark = ","),
+    format(per$N[1], big.mark = ","), per$program[1],
+    format(per$N[nrow(per)], big.mark = ","), per$program[nrow(per)],
+    if (n_neg == 0)
+      paste(" Every value is positive, confirming these are one-sided marker calls",
+            "(`only.pos`), not a two-sided contrast — they say what distinguishes a",
+            "cluster, not what it lost.")
+    else ""),
+    type = "note", title = "Cluster markers")
+}
+```
+
+```{r program-quality-finding, results = "asis"}
+# What the program genes actually are: the stage ranks markers by fold change
+# after a RAW-P filter, so rare genes with a large fold change can fill a
+# program. Report how many program genes are weakly supported.
+if (nrow(mk)) {
+  pg <- rbindlist(lapply(names(genes_list), function(p) data.table(program = p, gene = genes_list[[p]])))
+  pg <- merge(pg, mk[, .(program, gene, p_val_adj, pct.1)], by = c("program", "gene"), all.x = TRUE)
+  weak <- pg[, mean(p_val_adj >= 0.05 | pct.1 < 0.1, na.rm = TRUE)]
+  med_pct <- pg[, stats::median(pct.1, na.rm = TRUE)]
+  scratch_finding(sprintf(paste(
+    "Programs are each cluster's top %d markers ranked by fold change after a raw-P filter (P < %s). Across all programs,",
+    "**%.0f%% of program genes either miss adjusted P < 0.05 or are detected in under 10%% of the cluster's cells** (median detection %.0f%%).%s"),
+    params$genes_per_program, params$sig_th, 100 * weak, 100 * med_pct,
+    if (weak >= 0.3) paste(" Programs built largely from rare, weakly supported genes overlap little with each other, which by itself",
+                            "keeps the overlaps between programs low; ranking by adjusted P or requiring a minimum detection rate would give sturdier programs.") else ""),
+    type = if (weak >= 0.3) "caution" else "note", title = "How well supported the program genes are")
+}
+```
+
+```{r markers-table}
+if (nrow(mk)) {
+  keep <- intersect(c("program", "sample", "cluster", "gene", "avg_log2FC", "pct.1", "pct.2", "p_val_adj"), names(mk))
+  out <- mk[order(program, -avg_log2FC)][, head(.SD, 20), by = program][, ..keep]
+  num <- intersect(c("avg_log2FC", "pct.1", "pct.2", "p_val_adj"), names(out))
+  out[, (num) := lapply(.SD, function(x) signif(as.numeric(x), 4)), .SDcols = num]
+  pub_table(out, "Top 20 markers per program", "All markers are in <code>data/markers_all.tsv</code>.")
+}
+```
+
+# Grouping programs into meta-programs {#sec-groups}
+
+```{r groups-step, results = "asis"}
+pub_step(
+  what = sprintf(paste0("Programs were compared by the Jaccard index of their marker lists, ordered by average-linkage clustering%s, and the tree was cut into ",
+                        "%d group(s) (%s requested, capped so each group can reach %d programs). Groups smaller than %d programs were dropped; groups larger than ",
+                        "%s%% of all programs were split in two until they fit. A group's meta-program is every gene that is a top marker in at least a quarter of ",
+                        "its programs (minimum 3), up to 50 genes."),
+                 if (requireNamespace("seriation", quietly = TRUE)) " with optimal leaf ordering" else "",
+                 k_use, params$mp_num, min_sz, params$mp_min_size, 100 * params$mp_max_size_frac),
+  how = "Each row and column is a program; colour is the Jaccard index of their marker lists (capped at 0.35, as in the stage's static figure). Strips above mark the group and the sample. A meta-program is credible when its block is clearly darker than the background and its sample strip shows several samples.")
+```
+
+```{r groups-fig}
+grp_lev <- c(names(groups), "unassigned"); grp_lev <- grp_lev[grp_lev %in% grp_of]
+M <- jac_matord; diag(M) <- NA
+hov <- matrix(sprintf("%s<br>%s<br>Jaccard %.3f", rep(progs, length(progs)), rep(progs, each = length(progs)), as.numeric(jac_matord)), length(progs))
+cs <- c(list(list(0, "#ffffff")), lapply(seq_along(PUB_SEQ), function(i) list(i / length(PUB_SEQ), PUB_SEQ[i])))
+hm <- plotly::plot_ly(x = progs, y = progs, z = pmin(M, 0.35), type = "heatmap", colorscale = cs, zmin = 0, zmax = 0.35,
+                      text = hov, hoverinfo = "text", showlegend = FALSE,
+                      colorbar = list(title = list(text = "Jaccard", font = list(size = 11)), thickness = 12, len = 0.55, y = 0.3))
+strip <- function(vals, label, cols) {
+  p <- plotly::plot_ly()
+  for (lv in names(cols)) {
+    ix <- which(vals == lv); if (!length(ix)) next
+    p <- plotly::add_bars(p, x = progs[ix], y = rep(1, length(ix)), name = lv, legendgroup = label, legendgrouptitle = list(text = label),
+                          marker = list(color = cols[[lv]], line = list(width = 0)),
+                          hovertext = sprintf("%s<br>%s: %s", progs[ix], label, lv), hoverinfo = "text")
+  }
+  plotly::layout(p, yaxis = list(range = c(0, 1), tickvals = 0.5, ticktext = label, showgrid = FALSE, zeroline = FALSE,
+                                 showline = FALSE, ticks = "", fixedrange = TRUE))
+}
+gl <- setdiff(grp_lev, "unassigned"); g_cols <- setNames(pub_cols(length(gl)), gl)
+if ("unassigned" %in% grp_lev) g_cols <- c(g_cols, unassigned = "#d9d9d9")
+smp_v <- prog_sample[progs]; s_lev <- sort(unique(smp_v))
+s_cols <- setNames(rev(pub_cols(max(8, length(s_lev))))[seq_along(s_lev)], s_lev)
+p <- plotly::subplot(strip(grp_of, "group", g_cols), strip(smp_v, "sample", s_cols), hm,
+                     nrows = 3, heights = c(0.04, 0.04, 0.92), shareX = TRUE, margin = 0.004)
+p <- plotly::plotly_build(p)
+p$x$layout$shapes <- lapply(setdiff(grp_lev, "unassigned"), function(lv) {
+  ix <- which(grp_of == lv) - 1
+  # Groups are contiguous in this order only if the cut followed it; outline the
+  # span of each group's members either way.
+  list(type = "rect", xref = "x", yref = "y3", x0 = min(ix) - 0.5, x1 = max(ix) + 0.5, y0 = min(ix) - 0.5, y1 = max(ix) + 0.5,
+       line = list(color = PUB_INK, width = 1.6))
+})
+n <- length(progs)
+pub_fig(pub_layout(plotly::layout(p, barmode = "stack", bargap = 0,
+                                  xaxis = list(categoryorder = "array", categoryarray = progs, showticklabels = n <= 60, tickangle = -60,
+                                               tickfont = list(size = 9), showgrid = FALSE),
+                                  yaxis3 = list(categoryorder = "array", categoryarray = progs, autorange = "reversed",
+                                                showticklabels = n <= 60, tickfont = list(size = 9), showgrid = FALSE)),
+                   height = min(1150, max(540, 11 * n + 280)), legend = list(orientation = "v", x = 1.08, y = 1, font = list(size = 10), traceorder = "grouped"),
+                   margin = list(l = if (n <= 60) 120 else 40, r = 30, t = 20, b = if (n <= 60) 110 else 30)),
+        "Program-by-program marker overlap, with groups",
+        sprintf("%d program(s) in clustering order; the diagonal (a program with itself) is blank. Median Jaccard between different programs %s, maximum %s. Boxes outline each group's members.",
+                n, if (is.na(med_off)) "–" else sprintf("%.3f", med_off), if (is.na(max_off)) "–" else sprintf("%.3f", max_off)))
+```
+
+```{r groups-finding, results = "asis"}
+empty <- names(MPs)[mp_len == 0]
+if (length(empty)) {
+  scratch_finding(sprintf(paste(
+    "**%s %s no gene list.** No gene is a top marker in at least %s of the group's programs.",
+    "Within one sample, cluster markers are chosen to differ between clusters, so programs from the same sample rarely share genes",
+    "(median Jaccard %s here); a group of them is a byproduct of cutting the tree into a fixed number of groups, not a shared program."),
+    paste(empty, collapse = ", "), if (length(empty) > 1) "have" else "has",
+    paste(unique(vapply(groups[empty], function(g) max(3L, ceiling(0.25 * length(g))), numeric(1))), collapse = "/"),
+    if (is.na(med_off)) "–" else sprintf("%.2f", med_off)),
+    type = "caution", title = "Meta-program groups without genes")
+}
+```
+
+```{r groups-table}
+pub_table(prog_tbl[order(match(group, grp_lev), match(program, progs))][, best_other_jaccard := round(best_other_jaccard, 3)],
+          "Cluster programs and their groups",
+          "<code>best_other_jaccard</code>: the program's highest Jaccard with any other program. <code>unassigned</code> programs fell in groups below the minimum size.")
+```
+
+```{r mp-genes-table}
+mp_rows <- rbindlist(lapply(names(MPs), function(g) data.table(group = g, programs = length(groups[[g]]),
+                                                               samples = grp_samples[[g]],
+                                                               genes = length(MPs[[g]]),
+                                                               gene_list = if (length(MPs[[g]])) paste(MPs[[g]], collapse = ", ") else "(none passed the frequency cut-off)")))
+pub_table(mp_rows, "Meta-program gene lists",
+          "Genes that are top markers in at least a quarter of the group's programs (minimum 3), most frequent first, at most 50.")
+```
+
+# Meta-program scores in cells {#sec-scores}
+
+```{r scores-step, results = "asis"}
+if (!is.null(score_dt)) {
+  pub_step(
+    what = "Each meta-program with at least 5 genes was scored on every malignant cell as the mean expression of its genes minus the mean of expression-matched control genes (Tirosh et al. 2016; the same method the integration stage uses).",
+    how = "Positive scores mean the cell expresses the meta-program above background. The map shows where scores are high; the violins compare samples and clusters.")
+} else {
+  pub_note(sprintf(paste(
+    "No meta-program here has 5 or more genes, so none was scored on cells. %s"),
+    if (n_groups_genes == 0) "All groups have empty gene lists (see above)." else "The gene lists are too short to score reliably."),
+    type = "note")
+}
+```
+
+```{r scores-fig}
+if (!is.null(score_dt) && !is.null(emb)) {
+  sc_cols <- names(mp_sets)[names(mp_sets) %in% names(emb)]
+  d <- emb[!is.na(get(sc_cols[1]))]
+  set.seed(params$seed); n_all <- nrow(d); if (n_all > 40000) d <- d[sample.int(.N, 40000)]
+  figs <- list()
+  p <- plotly::plot_ly()
+  for (j in seq_along(sc_cols)) {
+    v <- d[[sc_cols[j]]]; lim <- as.numeric(stats::quantile(abs(v), 0.99, na.rm = TRUE)); if (!is.finite(lim) || lim <= 0) lim <- 1
+    p <- plotly::add_trace(p, x = d$d1, y = d$d2, type = "scattergl", mode = "markers", name = sc_cols[j], visible = j == 1,
+                           marker = list(size = 3.5, color = pmax(-lim, pmin(lim, v)), cmin = -lim, cmax = lim, cmid = 0,
+                                         colorscale = list(c(0, PUB_DIV[1]), c(0.25, PUB_DIV[2]), c(0.5, PUB_DIV[3]), c(0.75, PUB_DIV[4]), c(1, PUB_DIV[5])),
+                                         colorbar = list(title = list(text = "score", font = list(size = 11)), thickness = 12, len = 0.6)),
+                           text = sprintf("%s<br>%s score %.3f<br>%s", d$sample, sc_cols[j], v, ifelse(is.na(d$program), "not clustered", d$program)),
+                           hoverinfo = "text")
+  }
+  btn <- lapply(seq_along(sc_cols), function(j) list(method = "restyle", label = sc_cols[j],
+                                                     args = list("visible", as.list(seq_along(sc_cols) == j))))
+  p <- plotly::layout(p, updatemenus = list(list(type = "dropdown", buttons = btn, x = 0, y = 1.08, xanchor = "left")))
+  figs[[1]] <- pub_fig(pub_layout(p, xlab = paste(red_lab, "1"), ylab = paste(red_lab, "2"), height = 540, legend = FALSE,
+                                  xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""),
+                                  yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x")),
+    "Meta-program scores on the map",
+    sprintf("Choose a meta-program from the menu. %s cells%s; colour is clipped at the 99th percentile of |score| and centred on 0.",
+            pub_fmt(n_all), if (n_all > 40000) " (40,000 shown, random sample)" else ""))
+  long <- data.table::melt(emb[, c("sample", "program", sc_cols), with = FALSE], id.vars = c("sample", "program"), variable.name = "mp", value.name = "value")
+  long <- long[is.finite(value)]
+  for (by in c("sample", "program")) {
+    dd <- long[!is.na(get(by))]
+    if (!nrow(dd)) next
+    if (uniqueN(dd[[by]]) > 40) next
+    pv <- plotly::plot_ly()
+    cols <- setNames(pub_cols(length(sc_cols)), sc_cols)
+    for (m in sc_cols) {
+      x <- dd[mp == m]
+      if (nrow(x) > 30000) x <- x[sample.int(.N, 30000)]
+      pv <- plotly::add_trace(pv, x = x[[by]], y = x$value, type = "violin", name = m, legendgroup = m,
+                              box = list(visible = TRUE, width = 0.15), meanline = list(visible = FALSE), points = FALSE,
+                              line = list(color = cols[[m]], width = 1), fillcolor = cols[[m]], opacity = 0.55, spanmode = "hard",
+                              hoverinfo = "y")
+    }
+    figs[[length(figs) + 1]] <- pub_fig(pub_layout(plotly::layout(pv, violinmode = "group"), ylab = "module score", height = 420,
+                                                   xaxis = list(title = list(text = ""), tickangle = -40),
+                                                   legend = list(orientation = "h", x = 0, y = 1.12)),
+      sprintf("Meta-program scores by %s", by),
+      if (by == "sample") "A meta-program that is high in only one sample is that tumour's own program; a recurrent one is shifted above 0 in several samples."
+      else "Programs (clusters) whose cells score high on a meta-program are the clusters it was built from or closely resemble them.")
+  }
+  htmltools::tagList(figs)
+}
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = "asis"}
+pub_outputs(
+  list("metaprog/data/epithelial_counts_per_sample.tsv", "Malignant cells per sample (the gate input)."),
+  list("metaprog/data/spot_assignments.tsv", "Cell → per-sample cluster assignment (<code>.rds</code> alongside)."),
+  list("metaprog/data/markers_all.tsv", "Every positive marker per cluster and sample (<code>.rds</code> alongside)."),
+  list("metaprog/data/leiden_metaprograms.csv", "Gene list of each program group (<code>.rds</code> alongside)."),
+  list("metaprog/data/leiden_metaprog_df.tsv", "Program → group and sample (<code>.rds</code> alongside)."),
+  list("metaprog/figures/metaprog/leiden_jaccard_heatmap.pdf", "Static program-overlap heatmap."),
+  list("metaprog/figures/metaprog/leiden_jaccard_with_annotations.pdf", "Static heatmap with group and sample strips."),
+  list(sprintf("%s_leiden.rds", params$project_name), "Completion marker for Nextflow."))
+```
+
+<details><summary>Parameters</summary>
+
+```{r params-table}
+pub_table(data.frame(parameter = names(params), value = vapply(params, function(v) paste(as.character(unlist(v)), collapse = ", "), character(1))),
+          "Parameters of this run")
+```
+
+</details>
+
+<details><summary>Session info</summary>
+
+```{r session-info}
 sessionInfo()
-
 ```
 
-
+</details>
