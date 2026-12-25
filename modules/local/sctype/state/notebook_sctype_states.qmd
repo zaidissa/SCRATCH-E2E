@@ -326,14 +326,42 @@ seurat_object <- FindNeighbors(
   object = seurat_object, 
   reduction = 'pca', 
   dims = 1:thr_npc,
-  graph.name = paste0('snn_npc', thr_npc)
+  # Two names, so the SNN graph (not only kNN) is stored and clustered on.
+  graph.name = c(paste0('nn_npc', thr_npc), paste0('snn_npc', thr_npc))
 )
 
-seurat_object <- FindClusters(
-  object = seurat_object,
-  graph.name = paste0('snn_npc', thr_npc),
-  resolution = thr_resolution
-)
+# Leiden clustering on a Seurat SNN graph (Traag et al. 2019), via igraph's
+# C implementation. Seurat 5.0's own algorithm = 4 needs the Python leidenalg
+# package and, by default, densifies the graph (method = "matrix": 1M cells ->
+# terabytes), so it is not used. The objective is modularity with a resolution
+# parameter -- the same RBConfiguration objective Seurat's Leiden optimises --
+# so `resolution` keeps its meaning. Labels follow Seurat's FindClusters
+# conventions: 0-based by decreasing size, singletons merged into their
+# nearest cluster (Seurat's own GroupSingletons), stored as
+# <graph>_res.<resolution> (or cluster.name), in seurat_clusters and Idents.
+scratch_leiden <- function(object, graph.name, resolution, cluster.name = NULL,
+                           seed = 0, n_iter = 10) {
+  A <- methods::as(object[[graph.name]], "dgCMatrix")
+  g <- igraph::graph_from_adjacency_matrix(A, mode = "max", weighted = TRUE, diag = FALSE)
+  set.seed(seed)
+  cl <- igraph::cluster_leiden(g, objective_function = "modularity", resolution = resolution,
+                               n_iterations = n_iter, beta = 0.01)
+  m <- igraph::membership(cl)
+  sz <- sort(table(m), decreasing = TRUE)
+  ids <- setNames(seq_along(sz) - 1L, names(sz))[as.character(m)]
+  names(ids) <- colnames(A)
+  ids <- Seurat:::GroupSingletons(ids = factor(ids), SNN = A, group.singletons = TRUE, verbose = FALSE)
+  ids <- setNames(as.character(ids), colnames(A))   # GroupSingletons drops the names
+  ids <- setNames(factor(ids, levels = as.character(sort(as.integer(unique(ids))))), names(ids))
+  col <- if (is.null(cluster.name)) sprintf("%s_res.%s", graph.name, resolution) else cluster.name
+  object[[col]] <- ids[colnames(object)]
+  Seurat::Idents(object) <- object[[col, drop = TRUE]]
+  object[["seurat_clusters"]] <- Seurat::Idents(object)
+  object
+}
+
+seurat_object <- scratch_leiden(seurat_object, graph.name = paste0('snn_npc', thr_npc),
+                                resolution = thr_resolution, seed = random_seed)
 
 # Running UMAP reduction
 seurat_object <- RunUMAP(

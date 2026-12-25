@@ -189,6 +189,14 @@ rank01 <- function(x) (rank(x, na.last = "keep") / max(rank(x, na.last = "keep")
 ```{r}
 #| label: CYTOTRACE2
 #| include: false
+# The embedding the batch-correction stage SELECTED: it sets the object's
+# default `umap` to the chosen method's UMAP and records it in
+# misc$batch_correction. Objects from before that change fall back to the old
+# rule (umap.rpca when present).
+.traj_umap <- function(o) {
+  if (!is.null(o@misc$batch_correction$umap) && "umap" %in% names(o@reductions)) return("umap")
+  if ("umap.rpca" %in% names(o@reductions)) "umap.rpca" else "umap"
+}
 # Compute only: hidden from the page; the report sections below draw the results.
 # =========================================================
 # 1) CYTOTRACE (CT2 if available)
@@ -341,7 +349,7 @@ if (over == length(cn)) {
 } else stop("CytoTRACE names/length mismatch; inspect 'scores_raw'.")
 
 # --- Overview UMAPs: clusters & CytoTRACE ---
-use_reduction <- if ("umap.rpca" %in% names(obj_nonmal@reductions)) "umap.rpca" else "umap"
+use_reduction <- .traj_umap(obj_nonmal)
 emb_umap      <- Embeddings(obj_nonmal, use_reduction)
 umap_cells    <- rownames(emb_umap)
 valid_cells   <- umap_cells[is.finite(obj_nonmal$CytoTRACE[umap_cells])]
@@ -680,7 +688,7 @@ ggsave(file.path(MonocleFig, "monocle3_pseudotime_density_by_cluster.png"), p_de
 p_density
 
 # --- Seurat UMAP side-by-side: CytoTRACE vs Monocle3 PT (NA-safe) ---
-use_red <- if ("umap.rpca" %in% names(obj_nonmal@reductions)) "umap.rpca" else "umap"
+use_red <- .traj_umap(obj_nonmal)
 
 p_ct_umap <- FeaturePlot(
   obj_nonmal, "CytoTRACE", reduction = use_red, cols = viridis::viridis(256), order = TRUE
@@ -913,7 +921,7 @@ readr::write_tsv(
 )
 
 # --- Seurat UMAP with Monocle3 pseudotime (NA-safe) ---
-use_red <- if ("umap.rpca" %in% names(obj_nonmal@reductions)) "umap.rpca" else "umap"
+use_red <- .traj_umap(obj_nonmal)
 
 m3 <- obj_nonmal$monocle3_pseudotime
 finite_cells <- colnames(obj_nonmal)[is.finite(m3)]
@@ -990,7 +998,7 @@ features <- c("CytoTRACE","slingshot_pseudotime","monocle3_pseudotime")
 # NA-safe UMAP panel WITHOUT FeaturePlot (robust alignment)
 # ================================
 
-use_red  <- if ("umap.rpca" %in% names(obj_nonmal@reductions)) "umap.rpca" else "umap"
+use_red  <- .traj_umap(obj_nonmal)
 umap_mat <- Embeddings(obj_nonmal, use_red)
 stopifnot(!is.null(umap_mat))
 cell_ids <- rownames(umap_mat)

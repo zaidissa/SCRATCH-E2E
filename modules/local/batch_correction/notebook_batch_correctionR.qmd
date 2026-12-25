@@ -1433,6 +1433,36 @@ if (identical(input_integration_method, "all")) {
     ncol(Embeddings(obj, red)) |> as.integer() |> (\(n) min(n, as.integer(target)))()
   }
 
+# Leiden clustering on a Seurat SNN graph (Traag et al. 2019), via igraph's
+# C implementation. Seurat 5.0's own algorithm = 4 needs the Python leidenalg
+# package and, by default, densifies the graph (method = "matrix": 1M cells ->
+# terabytes), so it is not used. The objective is modularity with a resolution
+# parameter -- the same RBConfiguration objective Seurat's Leiden optimises --
+# so `resolution` keeps its meaning. Labels follow Seurat's FindClusters
+# conventions: 0-based by decreasing size, singletons merged into their
+# nearest cluster (Seurat's own GroupSingletons), stored as
+# <graph>_res.<resolution> (or cluster.name), in seurat_clusters and Idents.
+scratch_leiden <- function(object, graph.name, resolution, cluster.name = NULL,
+                           seed = 0, n_iter = 10) {
+  A <- methods::as(object[[graph.name]], "dgCMatrix")
+  g <- igraph::graph_from_adjacency_matrix(A, mode = "max", weighted = TRUE, diag = FALSE)
+  set.seed(seed)
+  cl <- igraph::cluster_leiden(g, objective_function = "modularity", resolution = resolution,
+                               n_iterations = n_iter, beta = 0.01)
+  m <- igraph::membership(cl)
+  sz <- sort(table(m), decreasing = TRUE)
+  ids <- setNames(seq_along(sz) - 1L, names(sz))[as.character(m)]
+  names(ids) <- colnames(A)
+  ids <- Seurat:::GroupSingletons(ids = factor(ids), SNN = A, group.singletons = TRUE, verbose = FALSE)
+  ids <- setNames(as.character(ids), colnames(A))   # GroupSingletons drops the names
+  ids <- setNames(factor(ids, levels = as.character(sort(as.integer(unique(ids))))), names(ids))
+  col <- if (is.null(cluster.name)) sprintf("%s_res.%s", graph.name, resolution) else cluster.name
+  object[[col]] <- ids[colnames(object)]
+  Seurat::Idents(object) <- object[[col, drop = TRUE]]
+  object[["seurat_clusters"]] <- Seurat::Idents(object)
+  object
+}
+
   metrics_list <- list()
   for (meth in methods_avail) {
     nd <- .nd_ok(seurat_object, meth, thr_npc_eval)
@@ -1440,14 +1470,12 @@ if (identical(input_integration_method, "all")) {
     dims_idx <- 1:nd
     seurat_object <- FindNeighbors(
       seurat_object, reduction = meth, dims = dims_idx,
-      graph.name = paste0("snn_npc", nd)
+      # Two names, so the SNN graph (not only kNN) is stored and clustered on.
+      graph.name = c(paste0("nn_npc", nd), paste0("snn_npc", nd))
     )
-    seurat_object <- FindClusters(
-      seurat_object,
-      graph.name   = paste0("snn_npc", nd),
-      cluster.name = paste0(meth, "_cluster"),
-      resolution   = thr_resolution
-    )
+    seurat_object <- scratch_leiden(seurat_object, graph.name = paste0("snn_npc", nd),
+                                    cluster.name = paste0(meth, "_cluster"),
+                                    resolution = thr_resolution, seed = params$seed)
     umap_name <- paste0("umap_", meth)
     if (!(umap_name %in% names(seurat_object@reductions))) {
       seurat_object <- RunUMAP(
@@ -1460,10 +1488,9 @@ if (identical(input_integration_method, "all")) {
 
     kbet_mean <- tryCatch({
       if (!"seurat_clusters" %in% colnames(seurat_object@meta.data)) {
-        seurat_object <- FindClusters(
-          seurat_object, graph.name = paste0("snn_npc", nd),
-          cluster.name = "seurat_clusters", resolution = thr_resolution
-        )
+        seurat_object <- scratch_leiden(seurat_object, graph.name = paste0("snn_npc", nd),
+                                        cluster.name = "seurat_clusters",
+                                        resolution = thr_resolution, seed = params$seed)
       }
       cls <- unique(seurat_object$seurat_clusters)
       vals <- vapply(cls, function(cl) {
@@ -1875,6 +1902,29 @@ if (auto_save) {
   # been downsampled above for metrics; `seurat_object_full` is the same object
   # with every cell. Falls back cleanly when the evaluation block did not run.
   .to_save <- if (exists("seurat_object_full")) seurat_object_full else seurat_object
+  # Make the selection REAL. It used to be written to batch_method.selected.txt
+  # and read by nothing: trajectory hard-coded umap.rpca, and cell communication
+  # and TME used whatever `umap` the object already had (the uncorrected one).
+  # Now the selected method's UMAP becomes the object's default `umap` (the
+  # previous one is kept as `umap.uncorrected`) and the choice is recorded in
+  # misc$batch_correction, which trajectory reads. Fresh keys: Seurat rejects
+  # two reductions sharing one key.
+  .sel <- if (exists("best_integration")) best_integration else
+          if (exists("methods_avail") && length(methods_avail) == 1L) methods_avail[1] else NULL
+  .reds <- SeuratObject::Reductions(.to_save)
+  .um <- if (!is.null(.sel)) intersect(unique(c(sub("^integrated\\.", "umap.", .sel), paste0("umap.", .sel),
+                                                 paste0("umap_", .sel))), .reds)[1] else NA_character_
+  if (!is.null(.sel) && !is.na(.um)) {
+    .mk <- function(emb, key) { colnames(emb) <- paste0(key, seq_len(ncol(emb)))
+      SeuratObject::CreateDimReducObject(embeddings = emb, key = key, assay = SeuratObject::DefaultAssay(.to_save)) }
+    if ("umap" %in% .reds && !"umap.uncorrected" %in% .reds)
+      .to_save[["umap.uncorrected"]] <- .mk(SeuratObject::Embeddings(.to_save, "umap"), "umapuncorrected_")
+    .to_save[["umap"]] <- .mk(SeuratObject::Embeddings(.to_save, .um), "umap_")
+    .to_save@misc$batch_correction <- list(selected = .sel, reduction = .sel, umap = .um,
+                                           note = "the object's default `umap` is this method's UMAP")
+    message(sprintf("Selected integration %s: its UMAP (%s) is now the object's default `umap`.", .sel, .um))
+    if (exists("seurat_object_full")) seurat_object_full <- .to_save else seurat_object <- .to_save
+  }
   saveRDS(.to_save, file = file.path('data', paste0(project_name, '_', input_batch_step, '_batch_object.RDS')))
   cat(sprintf("Published batch object: %d cells, reductions: %s\n",
               ncol(.to_save), paste(SeuratObject::Reductions(.to_save), collapse = ", ")))
@@ -2001,7 +2051,7 @@ MET <- data.table(
     "1 minus the mean, over the embedding's dimensions, of the share of variance explained by batch (linear model per dimension, unweighted).",
     "Average silhouette width of the batch labels, sign flipped. Near 0 = batches not separated; negative = batches form their own groups.",
     "Share of each cell's graph neighbours that carry the same cell-type label, averaged over cells.",
-    "Adjusted Rand index between Louvain clusters on the embedding (resolution as set) and the cell-type labels.",
+    "Adjusted Rand index between Leiden clusters on the embedding (resolution as set) and the cell-type labels.",
     "Average silhouette width of the cell-type labels in the embedding (−1 to 1).",
     "For each cell type, the share of its cells in the largest connected piece of the k = 20 neighbour graph restricted to that type, averaged over types.",
     "Share of each cell's 20 nearest neighbours that were also its neighbours in the uncorrected PCA. Rewards changing little, so it pulls against batch removal.",
@@ -2535,11 +2585,15 @@ pub_step(
 ```
 
 ```{r selection-note, results = 'asis'}
-pub_note(sprintf(paste(
-  "No later stage of this pipeline reads <code>batch_method.selected.txt</code>: the published object carries every corrected",
-  "embedding (%s) and each downstream stage chooses its own (cell trajectory, for example, uses <code>umap.rpca</code> whenever it",
-  "is present). The selection is a recommendation to read alongside the scorecard, not a setting that changes later results."),
-  paste(sprintf("<code>%s</code>", .ok), collapse = ", ")), type = "note", title = "Who reads the selection")
+.sel_used <- !is.null(.fin@misc$batch_correction$umap)
+pub_note(if (.sel_used) sprintf(paste(
+  "The selected method's UMAP (<code>%s</code>) is the published object's default <code>umap</code>; the previous one is kept as",
+  "<code>umap.uncorrected</code>, and the choice is recorded in <code>misc$batch_correction</code>. Trajectory, cell communication and",
+  "TME draw on it, so their maps and neighbourhoods come from the method chosen here. Every other corrected embedding (%s) stays",
+  "attached for comparison."), .fin@misc$batch_correction$umap, paste(sprintf("<code>%s</code>", .ok), collapse = ", "))
+  else sprintf("No method was selected, so the published object keeps its existing <code>umap</code>; every corrected embedding (%s) is attached.",
+               paste(sprintf("<code>%s</code>", .ok), collapse = ", ")),
+  type = "note", title = "What uses the selection")
 ```
 
 ```{r reductions-table}
