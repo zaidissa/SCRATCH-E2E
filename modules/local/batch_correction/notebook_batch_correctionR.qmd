@@ -2588,9 +2588,9 @@ pub_step(
 .sel_used <- !is.null(.fin@misc$batch_correction$umap)
 pub_note(if (.sel_used) sprintf(paste(
   "The selected method's UMAP (<code>%s</code>) is the published object's default <code>umap</code>; the previous one is kept as",
-  "<code>umap.uncorrected</code>, and the choice is recorded in <code>misc$batch_correction</code>. Trajectory, cell communication and",
-  "TME draw on it, so their maps and neighbourhoods come from the method chosen here. Every other corrected embedding (%s) stays",
-  "attached for comparison."), .fin@misc$batch_correction$umap, paste(sprintf("<code>%s</code>", .ok), collapse = ", "))
+  "<code>umap.uncorrected</code>, and the choice is recorded in <code>misc$batch_correction</code>. Trajectory (Slingshot and its maps)",
+  "runs on it. Cell communication and TME work from expression and cell labels, not from an embedding, so the choice does not change",
+  "their results. Every other corrected embedding (%s) stays attached for comparison."), .fin@misc$batch_correction$umap, paste(sprintf("<code>%s</code>", .ok), collapse = ", "))
   else sprintf("No method was selected, so the published object keeps its existing <code>umap</code>; every corrected embedding (%s) is attached.",
                paste(sprintf("<code>%s</code>", .ok), collapse = ", ")),
   type = "note", title = "What uses the selection")
