@@ -1,28 +1,21 @@
 ---
-title: "Module — Batch Correction (non-tumor)"
-author: "Syed Shujaat Ali Zaidi"
+title: "Batch correction"
+subtitle: "SCRATCH · batch-correction stage (non-malignant cells)"
+execute:
+  cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-  match: auto
-  effect: zoom
-  loop: true
-execute:
-  echo: true
-  error: false
-  message: true
-  warning: false
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   # inputs (support both your older names and the pipeline one)
   project_name: 'Project'
@@ -67,6 +60,7 @@ params:
   
 ---
 
+
 ```{r scratch-viz-setup, include=FALSE}
 # Publication figure system: house theme, validated colour-vision-safe palette,
 # and vector (PDF) output alongside every raster figure. Applied globally, so
@@ -74,7 +68,7 @@ params:
 # staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -83,7 +77,7 @@ local({
 })
 ```
 
-```{r setup}
+```{r setup, include=FALSE}
 # Pull params
 project_name   <- params$project_name
 project_object <- params$project_object
@@ -132,7 +126,7 @@ knitr::opts_chunk$set(
 )
 ```
 
-```{r Libraries, error=TRUE}
+```{r Libraries, error=TRUE, include=FALSE}
 #| echo: false
 suppressPackageStartupMessages({
   library(readr); library(dplyr); library(ggplot2)
@@ -164,7 +158,7 @@ has_red <- function(obj, nm) nm %in% names(obj@reductions)
 
 ```
 
-```{r LoadFile, error=TRUE}
+```{r LoadFile, error=TRUE, results="hide"}
 #| echo: false
 stopifnot(file.exists(SOURCE_RDS))
 message("Reading: ", SOURCE_RDS)
@@ -279,7 +273,7 @@ if (all(input_target_variables %in% colnames(obj_non_tumor@meta.data))) {
 # rm(obj); invisible(gc())
 ```
 
-```{r CheckPoint, error=TRUE}
+```{r CheckPoint, error=TRUE, results="hide"}
 #| echo: false
 message("--- [Diagnostic] Checking duplicate names ---")
 if (any(duplicated(colnames(obj_non_tumor)))) {
@@ -307,7 +301,7 @@ if (!all(input_target_variables %in% colnames(obj_non_tumor@meta.data))) {
 }
 ```
 
-```{r Preprocessing, error=TRUE}
+```{r Preprocessing, error=TRUE, results="hide"}
 #| echo: false
 assays <- .safe_assays(obj_non_tumor)
 if (!length(assays)) stop("No assays found in object.")
@@ -360,8 +354,8 @@ batch_key <- if (length(input_target_variables) == 1) {
 }
 ```
 
-```{r ProcessSelector, error=TRUE}
-#| echo: true
+```{r ProcessSelector, error=TRUE, results="hide"}
+#| echo: false
 valid_methods <- c("all","cca","rpca","harmony","mnn")
 if (!input_integration_method %in% valid_methods)
   stop("input_integration_method must be one of: ", paste(valid_methods, collapse = ", "),
@@ -382,7 +376,7 @@ message(sprintf("Selected methods → CCA:%s | RPCA:%s | Harmony:%s | MNN:%s",
                 run_cca, run_rpca, run_harmony, run_mnn))
 ```
 
-```{r CCA, error=TRUE}
+```{r CCA, error=TRUE, results="hide", fig.show="hide"}
 #| echo: false
 if (run_cca) {
   dir.create("./data/CCA", recursive = TRUE, showWarnings = FALSE)
@@ -575,7 +569,7 @@ if (run_cca) {
 
 ```
 
-```{r RPCA, error=TRUE}
+```{r RPCA, error=TRUE, results="hide", fig.show="hide"}
 #| echo: false
 if (run_rpca) {
   dir.create("./data", recursive = TRUE, showWarnings = FALSE)
@@ -832,7 +826,7 @@ if (run_rpca) {
 
 ```
 
-```{r Harmony, error=TRUE}
+```{r Harmony, error=TRUE, results="hide", fig.show="hide"}
 #| echo: false
 if (run_harmony) {
   dir.create("./data", recursive = TRUE, showWarnings = FALSE)
@@ -1003,7 +997,7 @@ if (run_harmony) {
 }
 ```
 
-```{r MNN, error=TRUE}
+```{r MNN, error=TRUE, results="hide", fig.show="hide"}
 #| echo: false
 if (run_mnn) {
   dir.create("./data", recursive = TRUE, showWarnings = FALSE)
@@ -1225,7 +1219,7 @@ if (run_mnn) {
 }
 ```
 
-```{r BatchEval}
+```{r BatchEval, results="hide", fig.show="hide"}
 #| echo: false
 # ---- CONSOLIDATE: build one Seurat with all reductions ----
 if (identical(input_integration_method, "all")) {
@@ -1719,8 +1713,11 @@ if (identical(input_integration_method, "all")) {
     lab <- as.factor(obj@meta.data[cells, label_key, drop = TRUE])
     bat <- as.factor(obj@meta.data[cells, batch_key,  drop = TRUE])
     d <- dist(emb)
-    sil_lab <- try(mean(cluster::silhouette(lab, d)[, "sil_width"]),  silent = TRUE)
-    sil_bat <- try(mean(cluster::silhouette(bat, d)[, "sil_width"]),  silent = TRUE)
+    # cluster::silhouette() needs integer cluster codes; handed a factor it
+    # errors ("'round' not meaningful for factors"), the try() swallowed it, and
+    # both silhouette metrics came back NA for every method on every run.
+    sil_lab <- try(mean(cluster::silhouette(as.integer(lab), d)[, "sil_width"]),  silent = TRUE)
+    sil_bat <- try(mean(cluster::silhouette(as.integer(bat), d)[, "sil_width"]),  silent = TRUE)
     c(ASW_label = if (inherits(sil_lab, "try-error")) NA_real_ else as.numeric(sil_lab),
       ASW_batch = if (inherits(sil_bat, "try-error")) NA_real_ else as.numeric(-sil_bat))
   }
@@ -1855,190 +1852,23 @@ if (identical(input_integration_method, "all")) {
 
 ```
 
-```{r bc-figure-composite}
-# Top level, so the value is AUTO-printed and knit_print.ggplot in scratch_viz.R
-# is consulted — that hook is what converts the figure to an interactive widget.
-# `if (exists(...)) p` is itself a top-level expression whose value is the plot,
-# so visibility is preserved; wrapping it in braces would not print.
-if (exists("p_sum")) p_sum
-```
-
-```{r bc-figure-kbet}
-if (exists("p_kbet_all")) p_kbet_all
-```
-
-
-
-
-# Is this batch correction trustworthy?
-
-Batch correction assumes the batch is a *technical* nuisance to remove. When the
-batch variable is also the biological one, correcting it removes the signal along
-with the noise — and the standard metrics cannot tell the difference, because they
-reward batches mixing regardless of whether they should.
-
-```{r bc-trust-prepare}
-#| code-fold: true
-suppressPackageStartupMessages({library(data.table)})
-
-.md_bc <- tryCatch(as.data.table(seurat_object_full@meta.data), error = function(e) NULL)
-if (is.null(.md_bc)) .md_bc <- tryCatch(as.data.table(seurat_object@meta.data), error = function(e) NULL)
-
-.bkey <- if (exists(".bc_batchkey")) .bc_batchkey else NA_character_
-.lkey <- if (exists(".bc_labelkey")) .bc_labelkey else NA_character_
-```
-
-```{r bc-confounding-finding, results = 'asis'}
-# Two variables are collinear if knowing one tells you the other exactly. When
-# batch, condition and patient are collinear, "removing the batch effect" and
-# "removing the biological difference" are the same operation.
-if (!is.null(.md_bc) && !is.na(.bkey) && .bkey %in% names(.md_bc)) {
-  cands <- intersect(c("orig.ident", "sample_id", "sample", "patient_id",
-                       "condition", "timepoint", "batch"), names(.md_bc))
-  cands <- setdiff(cands, .bkey)
-  bv <- as.character(.md_bc[[.bkey]])
-
-  collinear <- character(0); constant <- character(0)
-  for (cc in cands) {
-    v <- as.character(.md_bc[[cc]])
-    if (length(unique(v)) < 2) { constant <- c(constant, cc); next }
-    # collinear == a 1:1 mapping in both directions
-    n_pairs <- nrow(unique(data.table(a = bv, b = v)))
-    if (n_pairs == length(unique(bv)) && n_pairs == length(unique(v)))
-      collinear <- c(collinear, cc)
-  }
-
-  if (length(collinear)) {
-    scratch_finding(sprintf(paste(
-      "**`%s` is perfectly collinear with %s.** Every cell's batch is determined by",
-      "its %s and vice versa, so correcting the batch effect also removes any real",
-      "difference between those groups. Nothing downstream — trajectory, cell",
-      "communication, TME composition — can attribute a difference to biology rather",
-      "than to batch, because in this design they are the same variable.%s"),
-      .bkey, paste(sprintf("`%s`", collinear), collapse = ", "),
-      collinear[1],
-      if (length(constant))
-        sprintf(" (`%s` is constant across all cells and carries no information.)",
-                paste(constant, collapse = "`, `")) else ""),
-      type = "caution", title = "Batch is confounded with biology")
-  }
+```{r figure-exports, include=FALSE}
+# figures/bc-figure-composite.{png,pdf} and figures/bc-figure-kbet.{png,pdf}
+# used to be written by scratch_viz.R's knit hook when the two ggplots were
+# auto-printed from chunks of those names. The page now draws both natively
+# (below), so the same files are written here directly, at the hook's size.
+.export_gg <- function(p, stub) {
+  for (ext in c("png", "pdf"))
+    try(suppressMessages(ggplot2::ggsave(file.path("figures", paste0(stub, ".", ext)), plot = p,
+                                         width = 7, height = 5, dpi = 300, limitsize = FALSE,
+                                         bg = if (exists("SCRATCH_PAL")) SCRATCH_PAL$surface else "white")),
+        silent = TRUE)
 }
+if (exists("p_sum"))      .export_gg(p_sum, "bc-figure-composite")
+if (exists("p_kbet_all")) .export_gg(p_kbet_all, "bc-figure-kbet")
 ```
 
-```{r bc-composition-finding, results = 'asis'}
-# kBET and neighbourhood-mixing metrics reward batches being interspersed. If the
-# batches genuinely differ in composition, maximising that is over-correction:
-# the method is being scored on how well it erases a real difference.
-if (!is.null(.md_bc) && !is.na(.bkey) && !is.na(.lkey) &&
-    all(c(.bkey, .lkey) %in% names(.md_bc))) {
-  comp <- .md_bc[, .N, by = c(.bkey, .lkey)]
-  setnames(comp, c("batch", "label", "n"))
-  comp[, pct := 100 * n / sum(n), by = batch]
-  wide <- dcast(comp, label ~ batch, value.var = "pct", fill = 0)
-  bcols <- setdiff(names(wide), "label")
-
-  if (length(bcols) == 2) {
-    wide[, fold := pmax(get(bcols[1]), get(bcols[2])) /
-                   pmax(pmin(get(bcols[1]), get(bcols[2])), 0.1)]
-    wide[, span := pmax(get(bcols[1]), get(bcols[2]))]
-    big <- wide[span >= 5][order(-fold)]          # only populations big enough to matter
-    sizes <- .md_bc[, .N, by = c(.bkey)]
-    imb <- max(sizes$N) / max(min(sizes$N), 1)
-
-    if (nrow(big) && big$fold[1] >= 3) {
-      scratch_finding(sprintf(paste(
-        "The batches differ in composition, not just in technical signal: %s.",
-        "Cell counts are also imbalanced **%.1f:1** (%s). Mixing metrics such as kBET",
-        "reward batches being interspersed, so a method that forces these",
-        "populations together will score WELL while erasing a real difference.",
-        "Read the selected method as the best available compromise, not as evidence",
-        "that the batches ought to look alike."),
-        paste(sprintf("**%s** %.1f%% vs %.1f%% (%.0fx)", big$label[seq_len(min(3, nrow(big)))],
-                      big[[bcols[1]]][seq_len(min(3, nrow(big)))],
-                      big[[bcols[2]]][seq_len(min(3, nrow(big)))],
-                      big$fold[seq_len(min(3, nrow(big)))]), collapse = "; "),
-        imb, paste(sprintf("%s: %s", sizes[[.bkey]], format(sizes$N, big.mark = ",")),
-                   collapse = ", ")),
-        type = "caution", title = "Over-correction risk: batches differ biologically")
-    }
-  }
-}
-```
-
-```{r bc-metric-quality-finding, results = 'asis'}
-if (exists(".bc_metrics")) {
-  m <- as.data.table(.bc_metrics)
-
-  # (a) methods scored on incomplete metric sets
-  if ("n_metrics_scored" %in% names(m)) {
-    incomplete <- m[n_metrics_scored < max(n_metrics_scored)]
-    if (nrow(incomplete)) {
-      scratch_finding(sprintf(paste(
-        "**%s scored on %s of %d metrics** (missing: %s). The composite sums",
-        "z-scores with `na.rm = TRUE`, so a method with a missing metric is summed",
-        "over fewer terms rather than penalised — it is not comparable with the",
-        "others. The winner **%s** was chosen against an incomplete field."),
-        paste(incomplete$method, collapse = ", "),
-        paste(incomplete$n_metrics_scored, collapse = "/"),
-        max(m$n_metrics_scored),
-        paste(unique(incomplete$metrics_missing), collapse = "; "),
-        if (exists(".bc_best")) .bc_best else "n/a"),
-        type = "caution", title = "Method ranking used incomplete metrics")
-    }
-  }
-
-  # (b) how decisive the win actually is
-  if ("CompositeZ" %in% names(m) && nrow(m) >= 2) {
-    o <- m[order(-CompositeZ)]
-    gap <- o$CompositeZ[1] - o$CompositeZ[2]
-    spread <- diff(range(o$CompositeZ, na.rm = TRUE))
-    rel <- if (spread > 0) gap / spread else NA_real_
-
-    # Where does the winner rank on each individual metric?
-    mets <- intersect(c("kBET_observed","kNN_batchH","kNN_labelAgree","PCinvR2","ARI_label"),
-                      names(m))
-    hb <- c(kBET_observed = FALSE, kNN_batchH = TRUE, kNN_labelAgree = TRUE,
-            PCinvR2 = TRUE, ARI_label = TRUE)
-    worst_on <- character(0)
-    for (mm in mets) {
-      v <- m[[mm]]
-      if (all(is.na(v))) next
-      best_i <- if (isTRUE(hb[[mm]])) which.max(v) else which.min(v)
-      worst_i <- if (isTRUE(hb[[mm]])) which.min(v) else which.max(v)
-      if (!is.na(worst_i) && m$method[worst_i] == o$method[1]) worst_on <- c(worst_on, mm)
-    }
-
-    scratch_finding(sprintf(paste(
-      "**%s** was selected (composite %.3f) ahead of **%s** (%.3f) — a gap of %.3f,",
-      "%.0f%% of the full spread across methods.%s%s"),
-      o$method[1], o$CompositeZ[1], o$method[2], o$CompositeZ[2], gap,
-      100 * ifelse(is.na(rel), 0, rel),
-      if (length(worst_on))
-        sprintf(" It ranks **worst of all methods** on %s.", paste(sprintf("`%s`", worst_on), collapse = ", "))
-      else "",
-      if (!is.na(rel) && rel < 0.25)
-        " The methods are close enough that this choice is weakly supported; re-running with a different seed or cell subset could reorder them."
-      else ""),
-      type = if ((!is.na(rel) && rel < 0.25) || length(worst_on)) "caution" else "note",
-      title = "How decisive is the method choice?")
-  }
-}
-```
-
-```{r bc-metrics-table}
-if (exists(".bc_metrics")) {
-  m <- as.data.table(.bc_metrics)
-  keep <- intersect(c("method", "kBET_observed", "kNN_batchH", "kNN_labelAgree",
-                      "PCinvR2", "ARI_label", "n_metrics_scored", "CompositeZ",
-                      "CompositeZ_mean"), names(m))
-  num <- setdiff(keep, c("method", "n_metrics_scored"))
-  mm <- copy(m)[, (num) := lapply(.SD, function(x) round(as.numeric(x), 4)), .SDcols = num]
-  scratch_table(mm[order(-CompositeZ), ..keep],
-                caption = "Integration methods: per-metric scores and composite")
-}
-```
-
-```{r Autosave, error=TRUE}
+```{r Autosave, error=TRUE, results="hide"}
 #| echo: false
 if (auto_save) {
   # Publish the FULL object, not the evaluation copy. `seurat_object` may have
@@ -2051,24 +1881,706 @@ if (auto_save) {
 }
 ```
 
-```{r eval-downsample-finding, results = 'asis'}
-if (exists(".eval_downsampled") && isTRUE(.eval_downsampled)) {
-  scratch_finding(sprintf(paste(
-    "Integration metrics were computed on a **%.0f%% downsample** (%s of %s cells),",
-    "stratified by batch and cell label. That keeps four integrations' worth of",
-    "clustering and kBET affordable. **The published object keeps all %s cells** —",
-    "the downsample never leaves this report. Set `thr_cell_proportion` to 1 to",
-    "evaluate on everything."),
-    100 * thr_frac,
-    format(ncol(seurat_object), big.mark = ","),
-    format(ncol(seurat_object_full), big.mark = ","),
-    format(ncol(seurat_object_full), big.mark = ",")),
-    type = "note", title = "Metrics computed on a downsample")
+```{r after-save-error-policy, include = FALSE}
+# Every output is on disk by now. Nothing below is worth failing the task for:
+# a failed render loses every declared output and Nextflow would re-run all four
+# integrations. So later chunks report their error inline and the render goes on.
+knitr::opts_chunk$set(error = TRUE)
+```
+
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
+
+```{r report-data, results = "hide"}
+# Read-only reporting from objects already in memory. Nothing here changes the
+# published object, the evaluation table or the method selection.
+suppressPackageStartupMessages(library(data.table))
+.disp    <- c(integrated.cca = "CCA", integrated.rpca = "RPCA", harmony = "Harmony", integrated.mnn = "FastMNN")
+.umap_of <- c(integrated.cca = "umap.cca", integrated.rpca = "umap.rpca", harmony = "umap.harmony", integrated.mnn = "umap.mnn")
+dname <- function(m) ifelse(m %in% names(.disp), .disp[m], m)
+
+.fin <- if (exists("seurat_object_full")) seurat_object_full else seurat_object
+.requested <- if (identical(input_integration_method, "all")) names(.disp) else
+  names(.disp)[match(input_integration_method, c("cca", "rpca", "harmony", "mnn"))]
+.ok     <- .requested[.requested %in% SeuratObject::Reductions(.fin)]
+.failed <- setdiff(.requested, .ok)
+.is_all <- identical(input_integration_method, "all") && exists("metrics_df")
+.lkey   <- if (exists("label_key")) label_key else label_col
+.best   <- if (exists("best_integration")) best_integration else if (length(.ok) == 1) .ok else NA_character_
+.sel_written <- file.exists("data/batch_method.selected.txt")
+
+# ---- cohort --------------------------------------------------------------
+md  <- .fin@meta.data
+CB  <- data.table(cell = rownames(md), batch = as.character(md[[batch_key]]), label = as.character(md[[.lkey]]))
+CB[is.na(batch) | !nzchar(batch), batch := "(missing)"]
+CB[is.na(label) | !nzchar(label), label := "(unlabelled)"]
+n_fin   <- nrow(CB)
+n_input <- if (exists("obj")) ncol(obj) else NA_integer_
+n_nt    <- if (exists("obj_non_tumor")) ncol(obj_non_tumor) else n_fin
+n_excl  <- if (is.na(n_input)) NA_integer_ else n_input - n_nt
+bt <- CB[, .N, by = batch][order(-N)]
+lt <- CB[, .N, by = label][order(-N)]
+n_batch <- nrow(bt)
+batch_lv <- bt$batch; label_lv <- lt$label
+pal_batch <- setNames(pub_cols(n_batch), batch_lv)
+pal_label <- setNames(pub_cols(length(label_lv)), label_lv)
+imb <- max(bt$N) / max(1, min(bt$N))
+
+# ---- confounding (moved from the earlier trust chunks; same rule) ---------
+# Collinear = a 1:1 mapping in both directions between batch and another
+# sample-level column, so removing one removes the other.
+collinear <- character(0); constant <- character(0)
+cands <- setdiff(intersect(c("orig.ident", "sample_id", "sample", "patient_id", "condition", "timepoint", "batch"),
+                           colnames(md)), batch_key)
+for (cc in cands) {
+  v <- as.character(md[[cc]])
+  if (length(unique(v)) < 2) { constant <- c(constant, cc); next }
+  n_pairs <- nrow(unique(data.table(a = CB$batch, b = v)))
+  if (n_pairs == length(unique(CB$batch)) && n_pairs == length(unique(v))) collinear <- c(collinear, cc)
+}
+
+# ---- composition difference between batches (same rule as before) -------
+comp <- CB[, .N, by = .(batch, label)][, pct := 100 * N / sum(N), by = batch]
+comp_big <- NULL
+if (n_batch == 2) {
+  w <- dcast(comp, label ~ batch, value.var = "pct", fill = 0)
+  b1 <- batch_lv[1]; b2 <- batch_lv[2]
+  w[, fold := pmax(get(b1), get(b2)) / pmax(pmin(get(b1), get(b2)), 0.1)]
+  w[, span := pmax(get(b1), get(b2))]
+  comp_big <- w[span >= 5][order(-fold)]
+}
+
+# ---- UMAPs ---------------------------------------------------------------
+# Baseline: the uncorrected UMAP every method block draws as "before" (stored in
+# the per-method objects). If none is available, the input object's own UMAP.
+.before <- NULL; .before_lab <- NA_character_
+for (nm in c("obj_cca", "obj_rp", "obj_har", "obj_mnn", "seurat_object")) {
+  if (!exists(nm)) next
+  o <- get(nm)
+  if (inherits(o, "Seurat") && "umap.before" %in% SeuratObject::Reductions(o)) {
+    .before <- SeuratObject::Embeddings(o, "umap.before")[, 1:2]; .before_lab <- "Uncorrected"; break
+  }
+}
+if (is.null(.before) && "umap" %in% SeuratObject::Reductions(.fin)) {
+  .before <- SeuratObject::Embeddings(.fin, "umap")[, 1:2]; .before_lab <- "Uncorrected (input UMAP)"
+}
+emb <- list()
+if (!is.null(.before)) emb[[.before_lab]] <- .before
+for (m in .ok) if (.umap_of[[m]] %in% SeuratObject::Reductions(.fin))
+  emb[[dname(m)]] <- SeuratObject::Embeddings(.fin, .umap_of[[m]])[, 1:2]
+common <- Reduce(intersect, c(list(CB$cell), lapply(emb, rownames)))
+set.seed(as.integer(params$seed))
+# Stratified sample, the same cells in every panel: proportional to each
+# (batch, cell type) group, with small groups kept whole up to 30 cells.
+UMAP_N <- 7000L
+grp <- CB[cell %in% common]
+ds_cells <- if (nrow(grp) > UMAP_N) grp[, .(cell = if (.N <= max(30L, round(.N * UMAP_N / nrow(grp)))) cell else
+                                            sample(cell, max(30L, round(.N * UMAP_N / nrow(grp))))), by = .(batch, label)]$cell else grp$cell
+UD <- rbindlist(lapply(names(emb), function(pn) {
+  e <- emb[[pn]][ds_cells, , drop = FALSE]
+  data.table(cell = ds_cells, panel = pn, x = e[, 1], y = e[, 2])
+}))
+UD <- merge(UD, CB, by = "cell")
+panels <- names(emb)
+sel_panel <- if (!is.na(.best)) dname(.best) else NA_character_
+
+# ---- metrics -------------------------------------------------------------
+MET <- data.table(
+  metric = c("kBET_observed", "kNN_batchH", "PCinvR2", "ASW_batch_flipped",
+            "kNN_labelAgree", "ARI_label", "ASW_label", "GraphConnectivity",
+            "kNNoverlap", "Trustworthiness"),
+  label = c("kBET rejection", "kNN batch entropy", "1 − batch R² (PCs)", "batch silhouette (negated)",
+            "kNN label agreement", "ARI (clusters vs labels)", "label silhouette", "graph connectivity",
+            "kNN overlap with uncorrected", "UMAP trustworthiness"),
+  group = c(rep("Batch removal", 4), rep("Biology conservation", 4), rep("Structure kept", 2)),
+  higher = c(FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE),
+  def = c(
+    "kBET rejection rate (default kBET settings) inside each cluster found on that method's embedding, averaged over clusters. 0 = every neighbourhood has the batch mix of the whole cluster.",
+    "Shannon entropy of the batch labels among each cell's shared-nearest-neighbour graph neighbours, divided by its maximum, averaged over cells. 0 = all neighbours from one batch.",
+    "1 minus the mean, over the embedding's dimensions, of the share of variance explained by batch (linear model per dimension, unweighted).",
+    "Average silhouette width of the batch labels, sign flipped. Near 0 = batches not separated; negative = batches form their own groups.",
+    "Share of each cell's graph neighbours that carry the same cell-type label, averaged over cells.",
+    "Adjusted Rand index between Louvain clusters on the embedding (resolution as set) and the cell-type labels.",
+    "Average silhouette width of the cell-type labels in the embedding (−1 to 1).",
+    "For each cell type, the share of its cells in the largest connected piece of the k = 20 neighbour graph restricted to that type, averaged over types.",
+    "Share of each cell's 20 nearest neighbours that were also its neighbours in the uncorrected PCA. Rewards changing little, so it pulls against batch removal.",
+    "Trustworthiness of the method's UMAP (k = 12) against the embedding it was drawn from: how faithfully the picture keeps local neighbours."))
+MET[, used := metric %in% c("kBET_observed", "kNN_batchH", "kNN_labelAgree", "PCinvR2", "ARI_label")]
+
+if (.is_all) {
+  M <- as.data.table(metrics_df)
+  MET <- MET[metric %in% names(M)]
+  M[, name := dname(method)]
+  setorder(M, -CompositeZ)
+  # Direction-corrected z-scores, the same transformation the selection used
+  # (scale() across methods, sign flipped where lower is better).
+  Z <- sapply(MET$metric, function(k) {
+    v <- as.numeric(M[[k]]); s <- stats::sd(v, na.rm = TRUE)
+    z <- if (is.finite(s) && s > 0) (v - mean(v, na.rm = TRUE)) / s else rep(NA_real_, length(v))
+    if (!MET[metric == k]$higher) -z else z
+  })
+  Z <- matrix(Z, nrow = nrow(M), dimnames = list(M$name, MET$metric))
+  zmean <- function(keys) rowMeans(Z[, intersect(keys, colnames(Z)), drop = FALSE], na.rm = TRUE)
+  M[, batch_sel := zmean(MET[used & group == "Batch removal"]$metric)]
+  M[, bio_sel   := zmean(MET[used & group != "Batch removal"]$metric)]
+  M[, batch_all := zmean(MET[group == "Batch removal"]$metric)]
+  M[, bio_all   := zmean(MET[group != "Batch removal"]$metric)]
+  ord <- M$CompositeZ
+  gap <- if (length(ord) > 1) ord[1] - ord[2] else NA_real_
+  spread <- diff(range(ord, na.rm = TRUE))
+  rel <- if (is.finite(gap) && spread > 0) gap / spread else NA_real_
+  incomplete <- M[n_metrics_scored < max(n_metrics_scored)]
+  ext_best <- if ("CompositeZ_ext" %in% names(M)) M$method[which.max(M$CompositeZ_ext)] else NA_character_
+  # Metrics on which the selected method is the worst of all methods.
+  worst_on <- character(0)
+  for (k in MET[used == TRUE]$metric) {
+    v <- M[[k]]; if (all(is.na(v))) next
+    wi <- if (MET[metric == k]$higher) which.min(v) else which.max(v)
+    if (length(wi) && M$method[wi] == .best) worst_on <- c(worst_on, MET[metric == k]$label)
+  }
+  n_batch_w <- length(MET[used & group == "Batch removal"]$metric); n_bio_w <- length(MET[used & group != "Batch removal"]$metric)
+}
+
+# Global kBET acceptance (uniform setup, with the uncorrected baseline).
+KB <- NULL
+if (exists("df_kb") && is.data.frame(df_kb)) {
+  KB <- as.data.table(df_kb)[, .(method, acceptance)]
+  KB[, name := ifelse(method %in% c("pca", "pca.before"), "Uncorrected PCA", dname(method))]
+  kb_note <- if (exists("subtitle_str")) subtitle_str else ""
+} else if (exists("kb") && is.data.frame(kb) && "kBET_acceptance" %in% names(kb)) {
+  KB <- as.data.table(kb)[, .(method, acceptance = kBET_acceptance)]
+  KB[, name := ifelse(method %in% c("pca", "pca.before"), "Uncorrected PCA", dname(method))]
+  kb_note <- "up to 5,000 cells, 20 dimensions"
+}
+kb_base <- if (!is.null(KB)) KB[name == "Uncorrected PCA"]$acceptance[1] else NA_real_
+kb_best <- if (!is.null(KB) && !is.na(.best)) KB[method == .best]$acceptance[1] else NA_real_
+
+# ---- mixing inside each cell type (report-only diagnostic) ---------------
+# For each cell: the share of its 30 nearest neighbours (in the embedding the
+# metrics used) that come from another batch, against the share expected if
+# its cell type were perfectly mixed across batches (1 - its own batch's share
+# of that cell type). The ratio per cell type is 1 for "as mixed as the
+# composition allows" and 0 for "fully segregated". Not used for selection.
+MIX <- NULL
+.mix_obj <- if (.is_all) seurat_object else .fin
+.mix_base <- intersect(c("pca.before", "pca"), SeuratObject::Reductions(.mix_obj))[1]
+.mix_reds <- c(.mix_base, intersect(.ok, SeuratObject::Reductions(.mix_obj)))
+.mix_nd   <- if (exists("thr_npc_eval")) thr_npc_eval else 20L
+if (requireNamespace("RANN", quietly = TRUE) && !is.na(.mix_base) && n_batch >= 2) {
+  mc <- colnames(.mix_obj)
+  if (length(mc) > 12000) { set.seed(as.integer(params$seed)); mc <- sample(mc, 12000) }
+  mb <- as.character(.mix_obj@meta.data[mc, batch_key]); ml <- as.character(.mix_obj@meta.data[mc, .lkey])
+  own <- data.table(b = mb, l = ml)[, n_bl := .N, by = .(b, l)][, n_l := .N, by = l]
+  expct <- 1 - own$n_bl / own$n_l
+  MIX <- rbindlist(lapply(.mix_reds, function(r) {
+    E <- SeuratObject::Embeddings(.mix_obj, r)[mc, , drop = FALSE]
+    E <- E[, seq_len(min(.mix_nd, ncol(E))), drop = FALSE]
+    nn <- RANN::nn2(E, E, k = 31)$nn.idx[, -1, drop = FALSE]
+    obs <- rowMeans(matrix(mb[nn], nrow = nrow(nn)) != mb)
+    data.table(red = r, label = ml, obs = obs, exp = expct)
+  }))
+  MIX <- MIX[, .(cells = .N, obs = mean(obs), exp = mean(exp)), by = .(red, label)]
+  MIX[, ratio := ifelse(exp >= 0.05, obs / exp, NA_real_)]
+  MIX[, col := ifelse(red == .mix_base, "Uncorrected PCA", dname(red))]
+  MIX <- MIX[cells >= 20]
 }
 ```
 
-```{r Parameters, error=TRUE}
-#| echo: false
-params
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s non-malignant cells · %d %s in <code>%s</code> · cell types from <code>%s</code></p>\n\n",
+            htmltools::htmlEscape(project_name), pub_fmt(n_fin), n_batch, if (n_batch == 1) "batch" else "batches",
+            batch_key, .lkey))
+caveats <- character(0)
+if (length(collinear)) caveats <- c(caveats, sprintf("batch is the same variable as <code>%s</code>, so correcting it also removes real differences between those groups", collinear[1]))
+if (n_batch < 3) caveats <- c(caveats, sprintf("with %d batches every mixing metric rests on a single contrast", n_batch))
+if (length(.failed)) caveats <- c(caveats, sprintf("%s produced no corrected embedding", paste(dname(.failed), collapse = ", ")))
+if (.is_all) {
+  if (nrow(incomplete)) caveats <- c(caveats, sprintf("%s was scored on fewer metrics than the others", paste(incomplete$name, collapse = ", ")))
+  if (!is.na(rel) && rel < 0.25) caveats <- c(caveats, "the winning margin is small, so a different seed or cell sample could reorder the methods")
+  pub_verdict(if (length(caveats)) "warning" else "good", sprintf("%s SELECTED", toupper(dname(.best))),
+              sprintf("%d of %d integration methods produced a corrected embedding. <b>%s</b> had the highest composite score (sum of %d direction-corrected z-scores), %s ahead of %s (%.0f%% of the spread across methods).%s",
+                      length(.ok), length(.requested), dname(.best), length(names(higher_better)),
+                      pub_fmt(gap, 2), M$name[2], 100 * ifelse(is.na(rel), 0, rel),
+                      if (length(caveats)) sprintf(" Read it with care: %s.", paste(caveats, collapse = "; ")) else ""))
+} else if (length(.ok)) {
+  pub_verdict("warning", sprintf("%s APPLIED", toupper(dname(.ok[1]))),
+              sprintf("Only %s was requested (<code>--bc_integration_method %s</code>), so there is no comparison between methods and no automatic selection.%s",
+                      dname(.ok[1]), input_integration_method,
+                      if (length(caveats)) sprintf(" Note: %s.", paste(caveats, collapse = "; ")) else ""))
+} else {
+  pub_verdict("critical", "NO CORRECTION", "No integration method produced a corrected embedding. The published object is the uncorrected input; see the task log for the error.")
+}
+pub_tiles(list(
+  list(value = sprintf("%d / %d", length(.ok), length(.requested)), label = "methods that ran", sub = paste(dname(.ok), collapse = " · "),
+       state = if (length(.failed)) "warning" else "good"),
+  if (!is.na(.best)) list(value = dname(.best), label = if (.is_all) "selected method" else "method applied",
+                          sub = if (.sel_written) "written to batch_method.selected.txt" else "", state = "info"),
+  if (.is_all) list(value = sprintf("+%s", pub_fmt(gap, 2)), label = "composite lead over runner-up",
+                    sub = sprintf("%.0f%% of the spread", 100 * ifelse(is.na(rel), 0, rel)),
+                    state = if (!is.na(rel) && rel < 0.25) "warning" else "good"),
+  list(value = pub_fmt(n_fin), label = "cells corrected and published", state = "info"),
+  if (.is_all) list(value = pub_fmt(ncol(seurat_object)), label = "cells used for the metrics",
+                    sub = if (isTRUE(.eval_downsampled)) sprintf("%.0f%% stratified sample", 100 * thr_frac) else "all cells", state = "info"),
+  list(value = n_batch, label = "batches", sub = sprintf("largest : smallest = %.1f : 1", imb), state = if (n_batch < 3) "warning" else "info"),
+  if (is.finite(kb_base) && is.finite(kb_best))
+    list(value = sprintf("%s → %s", pub_fmt(kb_base, 2), pub_fmt(kb_best, 2)), label = "kBET acceptance, uncorrected → selected",
+         sub = "share of neighbourhoods with the expected batch mix", state = "info")))
+```
+
+# The batches being corrected {#sec-design}
+
+```{r design-text, results = 'asis'}
+pub_step(
+  what = sprintf("Took the non-malignant cells handed over by stratification (%s cells%s), normalised them (assay <code>%s</code>), picked %s variable genes, ran a %d-component PCA, and treated <code>%s</code> as the batch to remove. Cell types come from <code>%s</code>; they are used only to judge how well each correction keeps biology apart, never by the corrections themselves.",
+                 pub_fmt(n_nt), if (isTRUE(n_excl > 0)) sprintf("; %s more carried a label in <code>exclude_labels</code> and were left out", pub_fmt(n_excl)) else "",
+                 assay, pub_fmt(N_HVGS), N_PCS, batch_key, .lkey),
+  how = "Batch correction assumes the batch is a technical nuisance and that every batch holds the same kinds of cells. The bars show whether that holds here: each bar is one batch, split by cell type. Very different bars mean the batches differ biologically, and a correction that makes them look alike is erasing a real difference.")
+```
+
+```{r design-bars}
+blab <- function(b) sprintf("batch %s (%s cells)", b, pub_fmt(bt$N[match(b, bt$batch)]))
+sb <- comp[, .(cat = blab(batch), grp = label, val = pct / 100)]
+pub_fig(pub_sbar(sb, xlab = "share of the batch's cells", colours = pal_label,
+                 order = blab(bt$batch), height = max(260, 60 * n_batch + 170)),
+        "Cell-type make-up of each batch",
+        sprintf("%d batches, %d cell types. Hover a segment for its share.%s", n_batch, length(label_lv),
+                if (!is.null(comp_big) && nrow(comp_big) && comp_big$fold[1] >= 3)
+                  sprintf(" The largest difference: %s is %.1f%% of batch %s and %.1f%% of batch %s.", comp_big$label[1],
+                          comp_big[[batch_lv[1]]][1], batch_lv[1], comp_big[[batch_lv[2]]][1], batch_lv[2]) else ""))
+```
+
+```{r design-findings, results = 'asis'}
+if (length(collinear)) {
+  scratch_finding(sprintf(paste(
+    "**`%s` is perfectly collinear with %s.** Every cell's batch is determined by",
+    "its %s and vice versa, so correcting the batch effect also removes any real",
+    "difference between those groups. Nothing downstream — trajectory, cell",
+    "communication, TME composition — can attribute a difference to biology rather",
+    "than to batch, because in this design they are the same variable.%s"),
+    batch_key, paste(sprintf("`%s`", collinear), collapse = ", "), collinear[1],
+    if (length(constant)) sprintf(" (`%s` is constant across all cells and carries no information.)",
+                                  paste(constant, collapse = "`, `")) else ""),
+    type = "caution", title = "Batch is confounded with biology")
+}
+if (!is.null(comp_big) && nrow(comp_big) && comp_big$fold[1] >= 3) {
+  k <- seq_len(min(3, nrow(comp_big)))
+  scratch_finding(sprintf(paste(
+    "The batches differ in composition, not just in technical signal: %s.",
+    "Cell counts are also imbalanced **%.1f:1** (%s). Mixing metrics such as kBET",
+    "reward batches being interspersed, so a method that forces these",
+    "populations together will score WELL while erasing a real difference.",
+    "Read the selected method as the best available compromise, not as evidence",
+    "that the batches ought to look alike."),
+    paste(sprintf("**%s** %.1f%% vs %.1f%% (%.0fx)", comp_big$label[k], comp_big[[batch_lv[1]]][k],
+                  comp_big[[batch_lv[2]]][k], comp_big$fold[k]), collapse = "; "),
+    imb, paste(sprintf("%s: %s", bt$batch, format(bt$N, big.mark = ",")), collapse = ", ")),
+    type = "caution", title = "Over-correction risk: batches differ biologically")
+}
+if (n_batch < 3) {
+  scratch_finding(sprintf(paste(
+    "Only **%d batches**. Every mixing score here measures one contrast between",
+    "two samples, so the method ranking describes this pair, not how the methods",
+    "would behave on a larger cohort. The composite z-scores rank %d methods against",
+    "each other; they carry no notion of statistical significance."), n_batch, length(.ok)),
+    type = "note", title = "Small cohort")
+}
+```
+
+```{r design-table}
+ct <- dcast(comp, label ~ batch, value.var = "N", fill = 0)
+setcolorder(ct, c("label", batch_lv))
+ct[, total := rowSums(.SD), .SDcols = batch_lv]
+for (b in batch_lv) ct[, (paste0("batch ", b, " %")) := round(100 * get(b) / sum(get(b)), 1)]
+setorder(ct, -total); setnames(ct, c("label", batch_lv), c("cell type", paste("batch", batch_lv)))
+pub_table(ct, "Cells per cell type and batch", "Counts, and each cell type's share of its batch (%).", page = 15, digits = 1)
+```
+
+# Before and after correction {#sec-umaps}
+
+```{r umap-text, results = 'asis'}
+pub_step(
+  what = sprintf("Drew a UMAP of the uncorrected data and one from each corrected embedding (%s). Every panel shows the same %s cells, sampled in proportion to each batch and cell type with small groups kept whole.",
+                 paste(dname(.ok), collapse = ", "), pub_fmt(length(ds_cells))),
+  how = "Coloured by batch, a good correction turns separate islands into one interleaved cloud. Coloured by cell type, a good correction keeps the cell types as distinct as they were before. A method that mixes batches by blurring cell types into each other is over-correcting. Click a legend entry to hide it; double-click to show only that group.")
+```
+
+```{r umap-helpers}
+umap_panel <- function(d, colour_by, pal, show_legend) {
+  p <- plotly::plot_ly()
+  for (g in names(pal)) {
+    dd <- d[d[[colour_by]] == g]
+    if (!nrow(dd)) next
+    p <- plotly::add_trace(p, x = dd$x, y = dd$y, type = "scattergl", mode = "markers", name = g, legendgroup = g,
+                           showlegend = show_legend, marker = list(size = 3, color = pal[[g]], opacity = 0.6),
+                           text = sprintf("%s<br>batch %s", dd$label, dd$batch), hoverinfo = "text")
+  }
+  p
+}
+umap_grid <- function(pns, colour_by, pal, ncol, height, legend_title) {
+  pl <- lapply(seq_along(pns), function(i) umap_panel(UD[panel == pns[i]], colour_by, pal, i == 1))
+  nr <- ceiling(length(pns) / ncol)
+  p <- plotly::subplot(pl, nrows = nr, margin = c(0.015, 0.015, 0.05, 0.05))
+  ann <- lapply(seq_along(pns), function(i) {
+    sfx <- if (i == 1) "" else i
+    t <- pns[i]; if (!is.na(sel_panel) && t == sel_panel) t <- paste(t, "(selected)")
+    list(text = sprintf("<b>%s</b>", t), xref = sprintf("x%s domain", sfx), yref = sprintf("y%s domain", sfx),
+         x = 0.02, y = 1.0, xanchor = "left", yanchor = "bottom", showarrow = FALSE, font = list(size = 13, color = PUB_INK))
+  })
+  axes <- list()
+  for (i in seq_along(pns)) {
+    sfx <- if (i == 1) "" else i
+    axes[[paste0("xaxis", sfx)]] <- list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = "", showline = TRUE, linecolor = "#dddddd", mirror = TRUE)
+    axes[[paste0("yaxis", sfx)]] <- list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = "", showline = TRUE, linecolor = "#dddddd", mirror = TRUE)
+  }
+  p <- do.call(plotly::layout, c(list(p, annotations = ann), axes[-(1:2)]))
+  pub_layout(p, height = height, xaxis = axes$xaxis, yaxis = axes$yaxis,
+             legend = list(orientation = "v", x = 1.01, y = 1, font = list(size = 10), itemsizing = "constant",
+                           title = list(text = legend_title)),
+             margin = list(l = 10, r = 10, t = 30, b = 10))
+}
+```
+
+```{r umap-lead}
+if (length(panels) >= 2) {
+  pn <- c(panels[1], if (!is.na(sel_panel) && sel_panel %in% panels) sel_panel else panels[2])
+  pub_fig(umap_grid(pn, "batch", pal_batch, 2, 470, batch_key),
+          sprintf("%s versus %s, coloured by batch", pn[1], pn[2]),
+          sprintf("%s cells per panel.%s", pub_fmt(length(ds_cells)),
+                  if (pn[1] == "Uncorrected (input UMAP)") " The uncorrected panel is the input object's own UMAP, because no method block left a baseline UMAP." else
+                    " The uncorrected panel comes from a fresh 30-component PCA of the same cells."))
+}
+```
+
+::: {.panel-tabset}
+
+## Every method, by batch
+
+```{r umap-all-batch}
+if (length(panels) >= 2)
+  pub_fig(umap_grid(panels, "batch", pal_batch, 3, if (length(panels) > 3) 640 else 340, batch_key),
+          "Every method, coloured by batch",
+          "Same cells in every panel. Interleaved colours mean the batches were mixed; separate islands of one colour mean they were not, or that those cells exist in only one batch (check the make-up chart above).")
+```
+
+## Every method, by cell type
+
+```{r umap-all-label}
+if (length(panels) >= 2)
+  pub_fig(umap_grid(panels, "label", pal_label, 3, if (length(panels) > 3) 640 else 340, "cell type"),
+          "Every method, coloured by cell type",
+          "Cell types should stay as separate after correction as before. Two types that were apart and now overlap were merged by the correction.")
+```
+
+:::
+
+# Method comparison {#sec-comparison}
+
+```{r comp-text, results = 'asis'}
+if (.is_all) {
+  pub_step(
+    what = sprintf("Scored each corrected embedding on %d metrics, computed on a %s of %s cells (stratified by batch and cell type) using the first %d dimensions of each embedding. Five of them (%s) decide the selection: each is turned into a z-score across methods, signs are flipped where lower is better, and the method with the highest sum wins. The other %d are computed for context and do not affect the choice.",
+                   nrow(MET), if (isTRUE(.eval_downsampled)) sprintf("%.0f%% sample", 100 * thr_frac) else "full set",
+                   pub_fmt(ncol(seurat_object)), thr_npc_eval, paste(MET[used == TRUE]$label, collapse = ", "), sum(!MET$used)),
+    how = sprintf("In the scorecard each cell's colour is the method's z-score on that metric (orange = better than the other methods, blue = worse) and the number is the raw value. Bold column names are the selection metrics. Columns are grouped by what they reward: removing batch, keeping cell types apart, or keeping the original neighbourhoods. Note the selection uses %d batch-removal metrics and %d biology metrics, so it leans towards mixing.",
+                  n_batch_w, n_bio_w))
+} else {
+  pub_step(what = "Only one integration method ran, so there is nothing to compare and no evaluation metrics were computed.",
+           how = "Run with <code>--bc_integration_method all</code> to compare CCA, RPCA, Harmony and FastMNN and select one automatically.")
+}
+```
+
+```{r scorecard}
+if (.is_all) {
+  Zm <- Z[, MET$metric, drop = FALSE]
+  Zc <- Zm; Zc[] <- pmax(-1.6, pmin(1.6, Zc))
+  rown <- ifelse(M$method == .best, paste0(M$name, " ★"), M$name)
+  coln <- ifelse(MET$used, sprintf("<b>%s</b>", MET$label), MET$label)
+  raw <- sapply(MET$metric, function(k) as.numeric(M[[k]]))
+  raw <- matrix(raw, nrow = nrow(M))
+  txt <- matrix(ifelse(is.na(raw), "n/a", formatC(raw, format = "f", digits = 3)), nrow = nrow(M))
+  hov <- matrix(sprintf("<b>%s</b><br>%s<br>value %s<br>z-score %s (direction-corrected)<br>%s",
+                        rep(M$name, ncol(raw)), rep(MET$label, each = nrow(raw)), txt,
+                        ifelse(is.na(Zm), "n/a", formatC(Zm, format = "f", digits = 2)),
+                        rep(ifelse(MET$used, "used for selection", "context only"), each = nrow(raw))), nrow = nrow(raw))
+  cs <- list(c(0, PUB_DIV[1]), c(0.25, PUB_DIV[2]), c(0.5, PUB_DIV[3]), c(0.75, PUB_DIV[4]), c(1, PUB_DIV[5]))
+  p <- plotly::plot_ly(x = coln, y = rown, z = Zc, type = "heatmap", colorscale = cs, zmin = -1.6, zmax = 1.6, zmid = 0,
+                       text = hov, hoverinfo = "text", xgap = 2, ygap = 2,
+                       colorbar = list(title = list(text = "z-score<br>(better →)", font = list(size = 11)), thickness = 12, len = 0.8))
+  ann <- list()
+  for (i in seq_len(nrow(Zm))) for (j in seq_len(ncol(Zm)))
+    ann[[length(ann) + 1L]] <- list(x = coln[j], y = rown[i], text = txt[i, j], showarrow = FALSE,
+                                    font = list(size = 12, color = if (!is.na(Zc[i, j]) && abs(Zc[i, j]) > 1) "white" else PUB_INK))
+  # Group headers and separators above the columns.
+  gr <- rle(MET$group); ends <- cumsum(gr$lengths); starts <- ends - gr$lengths + 1
+  for (g in seq_along(gr$values))
+    ann[[length(ann) + 1L]] <- list(x = (starts[g] + ends[g]) / 2 - 1, y = 1.02, xref = "x", yref = "paper", yanchor = "bottom",
+                                    text = sprintf("<b>%s</b>", gr$values[g]), showarrow = FALSE, font = list(size = 12, color = PUB_MUTED))
+  shp <- lapply(head(ends, -1), function(e) list(type = "line", x0 = e - 0.5, x1 = e - 0.5, yref = "paper", y0 = 0, y1 = 1.08,
+                                                 line = list(color = PUB_INK, width = 1.5)))
+  p <- plotly::layout(p, annotations = ann, shapes = shp)
+  p <- pub_layout(p, height = 150 + 58 * nrow(Zm), legend = FALSE,
+                  xaxis = list(tickangle = -30, showgrid = FALSE, title = list(text = ""), type = "category", showline = FALSE, ticks = ""),
+                  yaxis = list(showgrid = FALSE, autorange = "reversed", title = list(text = ""), showline = FALSE, ticks = ""),
+                  margin = list(l = 110, r = 20, t = 50, b = 150))
+  pub_fig(p, "Integration scorecard",
+          sprintf("Rows are ordered by the composite score; ★ marks the selected method. With %d methods a z-score cannot exceed ±%.1f, so colour shows rank more than size: read the raw numbers too. Several metrics differ only in the second or third decimal place (for example %s spans %s to %s).%s",
+                  nrow(M), (nrow(M) - 1) / sqrt(nrow(M)), MET[metric == "PCinvR2"]$label,
+                  pub_fmt(min(M$PCinvR2, na.rm = TRUE), 3), pub_fmt(max(M$PCinvR2, na.rm = TRUE), 3),
+                  if (any(is.na(Zm))) " Grey \"n/a\": the metric could not be computed for that method." else ""))
+}
+```
+
+```{r composite-bars}
+if (.is_all) {
+  d <- copy(M)[order(CompositeZ)]
+  d[, col := ifelse(method == .best, "#eb6834", "#9aa4a9")]
+  p <- plotly::plot_ly(d, y = ~factor(name, levels = name), x = ~CompositeZ, type = "bar", orientation = "h",
+                       marker = list(color = ~col), text = ~sprintf("%+.2f", CompositeZ), textposition = "outside", cliponaxis = FALSE,
+                       hovertext = ~sprintf("<b>%s</b><br>composite (z-sum) %+.3f<br>mean z %+.3f over %d metrics%s", name, CompositeZ,
+                                            CompositeZ_mean, n_metrics_scored, ifelse(nzchar(metrics_missing), paste0("<br>missing: ", metrics_missing), "")),
+                       hoverinfo = "text")
+  rng <- range(c(0, d$CompositeZ)); pad <- 0.18 * diff(rng)
+  p <- pub_layout(p, xlab = "composite score (sum of z-scores; higher is better)", height = 120 + 46 * nrow(d), legend = FALSE,
+                  xaxis = list(range = c(rng[1] - pad, rng[2] + pad), zeroline = TRUE, zerolinecolor = "#9a9a9a"),
+                  yaxis = list(title = list(text = "")), margin = list(l = 90, r = 40, t = 20, b = 55))
+  pub_fig(p, "Composite score used for the selection",
+          sprintf("Orange: the selected method, %s, ahead of %s by %s (%.0f%% of the spread between best and worst).%s",
+                  dname(.best), M$name[2], pub_fmt(gap, 2), 100 * ifelse(is.na(rel), 0, rel),
+                  if (length(worst_on)) sprintf(" It is nonetheless the worst of all methods on %s.", paste(worst_on, collapse = ", ")) else ""))
+}
+```
+
+```{r tradeoff}
+if (.is_all) {
+  p <- plotly::plot_ly()
+  for (i in seq_len(nrow(M))) {
+    p <- plotly::add_trace(p, x = c(M$batch_sel[i], M$batch_all[i]), y = c(M$bio_sel[i], M$bio_all[i]), type = "scatter", mode = "lines",
+                           line = list(color = "#c9c9c9", width = 1, dash = "dot"), hoverinfo = "skip", showlegend = FALSE)
+  }
+  mcol <- setNames(pub_cols(nrow(M)), M$name)
+  # Labels of two nearby methods collide: put the lower one's label underneath.
+  tpos <- rep("top center", nrow(M))
+  for (i in seq_len(nrow(M))) for (j in seq_len(nrow(M)))
+    if (i != j && sqrt((M$batch_sel[i] - M$batch_sel[j])^2 + (M$bio_sel[i] - M$bio_sel[j])^2) < 0.25 && M$bio_sel[i] < M$bio_sel[j])
+      tpos[i] <- "bottom center"
+  p <- plotly::add_trace(p, x = M$batch_sel, y = M$bio_sel, type = "scatter", mode = "markers+text", name = "selection metrics (5)",
+                         text = ifelse(M$method == .best, paste0("<b>", M$name, " ★</b>"), M$name), textposition = tpos,
+                         marker = list(size = 16, color = unname(mcol[M$name]), line = list(color = "white", width = 1.5)),
+                         hovertext = sprintf("<b>%s</b><br>batch removal %+.2f (mean z of %d)<br>biology %+.2f (mean z of %d)<br>composite %+.2f",
+                                             M$name, M$batch_sel, n_batch_w, M$bio_sel, n_bio_w, M$CompositeZ), hoverinfo = "text")
+  p <- plotly::add_trace(p, x = M$batch_all, y = M$bio_all, type = "scatter", mode = "markers", name = sprintf("all %d metrics", nrow(MET)),
+                         marker = list(size = 12, color = "white", line = list(color = unname(mcol[M$name]), width = 2.5)),
+                         hovertext = sprintf("<b>%s</b>, all metrics<br>batch removal %+.2f<br>biology + structure %+.2f", M$name, M$batch_all, M$bio_all),
+                         hoverinfo = "text")
+  p <- plotly::layout(p, shapes = list(
+    list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = 0, y1 = 0, line = list(color = "#9a9a9a", dash = "dash", width = 1)),
+    list(type = "line", yref = "paper", y0 = 0, y1 = 1, x0 = 0, x1 = 0, line = list(color = "#9a9a9a", dash = "dash", width = 1))),
+    annotations = list(list(xref = "paper", yref = "paper", x = 1, y = 1, xanchor = "right", yanchor = "top", showarrow = FALSE,
+                            text = "mixes batches and keeps biology", font = list(size = 11, color = PUB_MUTED)),
+                       list(xref = "paper", yref = "paper", x = 0, y = 0, xanchor = "left", yanchor = "bottom", showarrow = FALSE,
+                            text = "worse on both", font = list(size = 11, color = PUB_MUTED))))
+  lim <- max(abs(c(M$batch_sel, M$bio_sel, M$batch_all, M$bio_all)), na.rm = TRUE) * 1.3
+  pub_fig(pub_layout(p, xlab = "batch removal (mean z-score, right is better)", ylab = "biology conservation (mean z-score, up is better)",
+                     height = 500, xaxis = list(range = c(-lim, lim)), yaxis = list(range = c(-lim, lim)),
+                     legend = list(orientation = "h", x = 0, y = -0.16)),
+          "Batch removal against biology conservation",
+          sprintf("Filled markers average the selection metrics (%d batch, %d biology); open markers add the context-only metrics (dotted lines join each method's two positions). For a method with no missing metric the composite equals %d × the horizontal plus %d × the vertical position of its filled marker, so it weighs batch removal more. Positions are relative to these %d methods only; 0 is their average, not a quality threshold.",
+                  n_batch_w, n_bio_w, n_batch_w, n_bio_w, nrow(M)))
+}
+```
+
+```{r kbet-bars}
+if (!is.null(KB) && nrow(KB)) {
+  d <- copy(KB)
+  d[, col := ifelse(name == "Uncorrected PCA", "#9aa4a9", ifelse(method %in% .best, "#eb6834", "#2a78d6"))]
+  d[, name := factor(name, levels = name)]
+  p <- plotly::plot_ly(d, x = ~name, y = ~acceptance, type = "bar", marker = list(color = ~col),
+                       text = ~pub_fmt(acceptance, 3), textposition = "outside", cliponaxis = FALSE,
+                       hovertext = ~sprintf("<b>%s</b><br>kBET acceptance %s", name, pub_fmt(acceptance, 3)), hoverinfo = "text")
+  p <- pub_layout(p, ylab = "kBET acceptance (1 − rejection rate)", height = 380, legend = FALSE,
+                  yaxis = list(range = c(0, 1.08)), xaxis = list(title = list(text = "")))
+  pub_fig(p, "kBET acceptance before and after correction",
+          sprintf("One kBET test on the same cells, dimensions and neighbourhood size for every embedding (%s), so the bars are directly comparable; grey is the uncorrected PCA, orange the selected method. Higher means more neighbourhoods have the batch mix of the whole dataset. This global version is not the per-cluster kBET in the scorecard. When batches differ in cell-type make-up, perfect acceptance is neither reachable nor desirable.",
+                  kb_note))
+}
+```
+
+```{r comp-findings, results = 'asis'}
+if (.is_all) {
+  if (nrow(incomplete)) {
+    scratch_finding(sprintf(paste(
+      "**%s scored on %s of %d metrics** (missing: %s). The composite sums",
+      "z-scores with `na.rm = TRUE`, so a method with a missing metric is summed",
+      "over fewer terms rather than penalised — it is not comparable with the",
+      "others. The winner **%s** was chosen against an incomplete field."),
+      paste(incomplete$name, collapse = ", "), paste(incomplete$n_metrics_scored, collapse = "/"),
+      max(M$n_metrics_scored), paste(unique(incomplete$metrics_missing), collapse = "; "), dname(.best)),
+      type = "caution", title = "Method ranking used incomplete metrics")
+  }
+  if (nrow(M) >= 2) {
+    scratch_finding(sprintf(paste(
+      "**%s** was selected (composite %.3f) ahead of **%s** (%.3f) — a gap of %.3f,",
+      "%.0f%% of the full spread across methods.%s%s%s"),
+      dname(.best), M$CompositeZ[1], M$name[2], M$CompositeZ[2], gap, 100 * ifelse(is.na(rel), 0, rel),
+      if (length(worst_on)) sprintf(" It ranks **worst of all methods** on %s.", paste(worst_on, collapse = ", ")) else "",
+      if (!is.na(rel) && rel < 0.25) " The methods are close enough that this choice is weakly supported; re-running with a different seed or cell subset could reorder them." else "",
+      if (!is.na(ext_best)) {
+        if (ext_best == .best) sprintf(" Scoring all %d metrics instead of the five gives the same winner.", nrow(MET))
+        else sprintf(" Scoring all %d metrics instead of the five would pick **%s** instead.", nrow(MET), dname(ext_best))
+      } else ""),
+      type = if ((!is.na(rel) && rel < 0.25) || length(worst_on) || (!is.na(ext_best) && ext_best != .best)) "caution" else "note",
+      title = "How decisive is the method choice?")
+  }
+  if (isTRUE(.eval_downsampled)) {
+    scratch_finding(sprintf(paste(
+      "Integration metrics were computed on a **%.0f%% downsample** (%s of %s cells),",
+      "stratified by batch and cell label. That keeps four integrations' worth of",
+      "clustering and kBET affordable. **The published object keeps all %s cells** —",
+      "the downsample never leaves this report. Set `thr_cell_proportion` to 1 to",
+      "evaluate on everything."),
+      100 * thr_frac, pub_fmt(ncol(seurat_object)), pub_fmt(ncol(seurat_object_full)), pub_fmt(ncol(seurat_object_full))),
+      type = "note", title = "Metrics computed on a downsample")
+  }
+}
+```
+
+```{r metrics-table}
+if (.is_all) {
+  keep <- c("name", MET$metric, "n_metrics_scored", "CompositeZ", "CompositeZ_mean", if ("CompositeZ_ext" %in% names(M)) "CompositeZ_ext")
+  tb <- copy(M)[, ..keep]
+  num <- setdiff(keep, c("name", "n_metrics_scored"))
+  tb[, (num) := lapply(.SD, function(x) round(as.numeric(x), 4)), .SDcols = num]
+  setnames(tb, c("name", MET$metric), c("method", MET$label))
+  setnames(tb, c("n_metrics_scored", "CompositeZ", "CompositeZ_mean"), c("selection metrics scored", "composite (z-sum)", "composite (mean z)"))
+  if ("CompositeZ_ext" %in% names(tb)) setnames(tb, "CompositeZ_ext", sprintf("composite, all %d metrics", nrow(MET)))
+  pub_table(tb, "Every metric for every method",
+            sprintf("Raw values, rows ordered by the selection composite, metric columns in scorecard order (batch removal, biology, structure). Also saved as <code>data/%s_evaluation_table.csv</code> (selection metrics) and <code>data/%s_evaluation_table_all_metrics.csv</code> (all).",
+                    project_name, project_name), page = 10, digits = 3)
+}
+```
+
+<details><summary>What each metric measures</summary>
+
+```{r metric-defs}
+if (.is_all) {
+  pub_table(MET[, .(metric = label, group, `better when` = ifelse(higher, "higher", "lower"),
+                    `used for selection` = ifelse(used, "yes", "no"), `how it is computed` = def)],
+            "Metric definitions", sprintf("As implemented in this notebook; neighbour graphs use the first %d dimensions of each embedding, clusters use resolution %s.",
+                                          thr_npc_eval, thr_resolution), page = 12)
+}
+```
+
+</details>
+
+# Mixing within each cell type {#sec-mixing}
+
+```{r mixing-text, results = 'asis'}
+if (!is.null(MIX) && nrow(MIX)) {
+  pub_step(
+    what = sprintf("For each cell, counted how many of its 30 nearest neighbours (first %d dimensions of each embedding%s) come from another batch, and divided by the share expected if its cell type were perfectly mixed across batches. Averaged per cell type. This is a reading aid computed for this report; it does not feed the selection.",
+                   .mix_nd, if (.is_all) ", same cells as the metrics" else ""),
+    how = "1 means the cell type is as mixed as its make-up allows; 0 means its cells only neighbour their own batch. Read across a row to see which method mixed that cell type. Cell types found almost entirely in one batch cannot be mixed and are shown as n/a; that is the honest answer for them, not a failure of correction.")
+}
+```
+
+```{r mixing-heat}
+if (!is.null(MIX) && nrow(MIX)) {
+  cols_order <- c("Uncorrected PCA", dname(.ok))
+  cols_order <- cols_order[cols_order %in% MIX$col]
+  W <- dcast(MIX, label ~ col, value.var = "ratio")
+  NC <- dcast(MIX, label ~ col, value.var = "cells")
+  EX <- dcast(MIX, label ~ col, value.var = "exp")
+  ordl <- lt$label[lt$label %in% W$label]
+  W <- W[match(ordl, label)]; NC <- NC[match(ordl, label)]; EX <- EX[match(ordl, label)]
+  R <- as.matrix(W[, ..cols_order]); rownames(R) <- W$label
+  colnames(R) <- ifelse(cols_order == sel_panel, paste0(cols_order, " ★"), cols_order)
+  Rc <- R; Rc[] <- pmin(1.2, R)
+  txt <- matrix(ifelse(is.na(R), "n/a", formatC(R, format = "f", digits = 2)), nrow(R))
+  hov <- matrix(sprintf("<b>%s</b> · %s<br>mixing ratio %s<br>%s cells; expected other-batch share %.2f",
+                        rep(rownames(R), ncol(R)), rep(colnames(R), each = nrow(R)), txt,
+                        pub_fmt(as.vector(as.matrix(NC[, ..cols_order]))), as.vector(as.matrix(EX[, ..cols_order]))), nrow(R))
+  cs <- lapply(seq_along(PUB_SEQ), function(i) list((i - 1) / (length(PUB_SEQ) - 1), PUB_SEQ[i]))
+  p <- plotly::plot_ly(x = colnames(R), y = rownames(R), z = Rc, type = "heatmap", colorscale = cs, zmin = 0, zmax = 1.2,
+                       text = hov, hoverinfo = "text", xgap = 2, ygap = 2,
+                       colorbar = list(title = list(text = "mixing ratio", font = list(size = 11)), thickness = 12, len = 0.8))
+  ann <- list()
+  for (i in seq_len(nrow(R))) for (j in seq_len(ncol(R)))
+    ann[[length(ann) + 1L]] <- list(x = colnames(R)[j], y = rownames(R)[i], text = txt[i, j], showarrow = FALSE,
+                                    font = list(size = 11, color = if (!is.na(Rc[i, j]) && Rc[i, j] > 0.6) "white" else PUB_INK))
+  p <- plotly::layout(p, annotations = ann)
+  p <- pub_layout(p, height = max(300, 30 * nrow(R) + 140), legend = FALSE,
+                  xaxis = list(showgrid = FALSE, title = list(text = ""), side = "top", showline = FALSE, ticks = ""),
+                  yaxis = list(showgrid = FALSE, autorange = "reversed", title = list(text = ""), showline = FALSE, ticks = ""),
+                  margin = list(l = 150, r = 20, t = 60, b = 20))
+  base_row <- if ("Uncorrected PCA" %in% colnames(R)) R[, "Uncorrected PCA"] else NULL
+  sel_col <- if (!is.na(sel_panel) && paste0(sel_panel, " ★") %in% colnames(R)) R[, paste0(sel_panel, " ★")] else NULL
+  pub_fig(p, "How well each cell type was mixed across batches",
+          sprintf("Cell types with at least 20 cells, largest first; values above 1.2 are drawn at 1.2.%s",
+                  if (!is.null(base_row) && !is.null(sel_col) && any(is.finite(base_row) & is.finite(sel_col)))
+                    sprintf(" Median over cell types: %s uncorrected, %s after %s.", pub_fmt(stats::median(base_row, na.rm = TRUE), 2),
+                            pub_fmt(stats::median(sel_col, na.rm = TRUE), 2), sel_panel) else ""))
+}
+```
+
+# The selection and what uses it {#sec-selection}
+
+```{r selection-text, results = 'asis'}
+pub_step(
+  what = if (.is_all && .sel_written)
+    sprintf("Wrote <code>%s</code> to <code>data/batch_method.selected.txt</code> and published one object with every corrected embedding attached, so a later stage can use any of them.", .best)
+  else if (.is_all) "Automatic selection is switched off (<code>input_auto_selection: false</code>), so no selection file was written; the published object carries every corrected embedding."
+  else "One method ran; its embedding is attached to the published object.",
+  how = "The table lists what the published object holds. Each corrected embedding has a UMAP drawn from it. The evaluation used a sample of cells; the published object holds all of them.")
+```
+
+```{r selection-note, results = 'asis'}
+pub_note(sprintf(paste(
+  "No later stage of this pipeline reads <code>batch_method.selected.txt</code>: the published object carries every corrected",
+  "embedding (%s) and each downstream stage chooses its own (cell trajectory, for example, uses <code>umap.rpca</code> whenever it",
+  "is present). The selection is a recommendation to read alongside the scorecard, not a setting that changes later results."),
+  paste(sprintf("<code>%s</code>", .ok), collapse = ", ")), type = "note", title = "Who reads the selection")
+```
+
+```{r reductions-table}
+rd <- data.table(reduction = SeuratObject::Reductions(.fin))
+rd[, dimensions := vapply(reduction, function(r) ncol(SeuratObject::Embeddings(.fin, r)), integer(1))]
+rd[, `what it is` := fcase(
+  reduction == "pca", "uncorrected PCA of these cells (this stage)",
+  reduction == "umap", "UMAP carried over from the input object",
+  reduction %in% names(.disp), paste(dname(reduction), "corrected embedding"),
+  reduction %in% .umap_of, paste("UMAP of the", dname(names(.umap_of)[match(reduction, .umap_of)]), "embedding"),
+  default = "")]
+rd[, selected := ifelse(!is.na(.best) & (reduction == .best | reduction == .umap_of[.best]), "yes", "")]
+pub_table(rd, "Embeddings in the published object", sprintf("%s cells. The selected method's rows are marked.", pub_fmt(n_fin)), page = 12)
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+if (.is_all && exists("metrics_df")) {
+  try(utils::write.csv(metrics_df, file.path("data", paste0(project_name, "_evaluation_table_all_metrics.csv")), row.names = FALSE), silent = TRUE)
+}
+.f <- function(p) file.exists(p)
+pub_outputs(
+  list(sprintf("batchcorrection/data/%s_%s_batch_object.RDS", project_name, input_batch_step), sprintf("The published object: all %s non-malignant cells with every corrected embedding and its UMAP. Trajectory, cell communication and TME read it.", pub_fmt(n_fin))),
+  if (.f("data/batch_method.selected.txt")) list("batchcorrection/data/batch_method.selected.txt", "The selected reduction name, one line."),
+  if (.f(file.path("data", paste0(project_name, "_evaluation_table.csv")))) list(sprintf("batchcorrection/data/%s_evaluation_table.csv / .RDS", project_name), "The five selection metrics, metric counts and composite scores per method."),
+  if (.f(file.path("data", paste0(project_name, "_evaluation_table_all_metrics.csv")))) list(sprintf("batchcorrection/data/%s_evaluation_table_all_metrics.csv", project_name), "All ten metrics, both composites."),
+  list(sprintf("batchcorrection/data/%s", basename(TARGET_RDS)), "The preprocessed, uncorrected non-malignant object (normalised, variable genes, PCA)."),
+  if (dir.exists("data/CCA") || dir.exists("data/RPCA") || dir.exists("data/Harmony") || dir.exists("data/MNN"))
+    list("batchcorrection/data/{CCA,RPCA,Harmony,MNN}/", "One object per method as it left that method's block (including the uncorrected baseline UMAP)."),
+  if (dir.exists("data/evaluation")) list(sprintf("batchcorrection/data/evaluation/%s_with_all_integrations.RDS", project_name), "All reductions on the common cell set, before the evaluation downsample."),
+  list("batchcorrection/figures/{CCA,RPCA,Harmony,MNN}/", "Static before/after UMAPs, elbow plots and per-method kBET bars (PNG, PDF, HTML)."),
+  if (dir.exists("figures/evaluation")) list("batchcorrection/figures/evaluation/", "Composite-score and kBET figures; <code>kBET_values.tsv</code> holds the kBET numbers."))
+```
+
+<details><summary>Parameters and session info</summary>
+
+```{r session-info}
+str(params, give.attr = FALSE)
 sessionInfo()
 ```
+
+</details>
+
