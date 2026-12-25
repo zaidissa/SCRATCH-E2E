@@ -28,6 +28,7 @@ workflow INTEGRATION {
         ch_compartment   // stratification assignment + TME tables
         ch_annotation    // per-cell annotator labels (concordance table)
         ch_page_config
+        ch_stages_json   // which stages this run enabled (main.nf resolveStages)
 
     main:
 
@@ -102,13 +103,23 @@ workflow INTEGRATION {
             .collect()
             .ifEmpty([])
 
+        // The front page summarises the cohort from the per-cell table and the
+        // join status, so it needs those two files (not the master RDS).
+        ch_master_cells = INTEGRATE_OBJECTS.out.data
+            .flatten()
+            .filter { it.name.endsWith('_cell_table.csv') || it.name == 'stage_join_status.csv' }
+            .collect()
+            .ifEmpty([])
+
         MASTER_REPORT(
             ch_nb_master,
             ch_page_config,
-            RUN_MANIFEST.out.manifest.mix(RUN_MANIFEST.out.tables).collect().ifEmpty([]),
+            RUN_MANIFEST.out.manifest.mix(RUN_MANIFEST.out.tables)
+                .mix(RUN_MANIFEST.out.params_json).mix(ch_stages_json).collect().ifEmpty([]),
             ch_all_reports,
             ch_all_figures,
-            CROSS_ANALYSIS.out.data.flatten().collect().ifEmpty([])
+            CROSS_ANALYSIS.out.data.flatten().collect().ifEmpty([]),
+            ch_master_cells
         )
 
     emit:

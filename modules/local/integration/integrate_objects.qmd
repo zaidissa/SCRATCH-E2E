@@ -1,19 +1,20 @@
 ---
-title: "SCRATCH-E2E — Master object integration"
+title: "Joining every stage onto the cells"
+subtitle: "SCRATCH-E2E · integration stage"
 execute:
   freeze: false
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
-    toc-depth: 3
+    toc-location: left
+    toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: true
-    fig-format: png
-    fig-dpi: 300
-    fig-align: center
+    html-table-processing: none
 params:
   seurat_object: null
   project_name: "project"
@@ -26,13 +27,9 @@ params:
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -60,22 +57,11 @@ dir.create("figures", showWarnings = FALSE, recursive = TRUE)
 stage_root <- params$stage_inputs
 ```
 
-## What this step does
+<!-- COMPUTE (unchanged): each stage's per-cell table is joined onto the
+     object, then the master object, the cell table and stage_join_status.csv
+     are written. Nothing here prints; the report below reads what it leaves. -->
 
-Each analysis stage of SCRATCH-E2E writes its own per-cell result: copy-number
-calls, metaprogram scores, pseudotime, TCR clonotypes. Individually they are
-tables keyed by cell barcode. This step joins all of them back onto the object
-the downstream stages were run from, producing:
-
-* `<project>_master_object.RDS` — one Seurat object carrying every stage's
-  per-cell annotation in its metadata
-* `<project>_cell_table.csv` — the same metadata as a tidy table, which is what
-  the cross-stage analysis and the master report read
-
-Joining once here means the cross-stage analyses never have to re-open the
-large object, and any stage that did not run simply contributes no columns.
-
-```{r load-object}
+```{r load-object, results = "hide"}
 stopifnot(!is.null(params$seurat_object))
 obj <- readRDS(params$seurat_object)
 
@@ -86,7 +72,7 @@ setkey(meta, cell_id)
 cat("Starting metadata columns:", ncol(meta) - 1L, "\n")
 ```
 
-```{r helpers}
+```{r helpers, results = "hide"}
 # Discover a stage's contributed files without assuming they exist. A stage that
 # was skipped leaves an empty (or absent) directory and is simply not joined.
 stage_files <- function(stage, pattern = "\\.(csv|tsv|txt)$") {
@@ -193,9 +179,7 @@ join_stage <- function(meta, dt, prefix, stage, file = NA_character_) {
 joined_stages <- function() unique(join_log[matched > 0L, stage])
 ```
 
-## Copy number
-
-```{r cnv}
+```{r cnv, results = "hide"}
 for (stage in c("cnv_infercnv")) {
   fs <- stage_files(stage)
   if (!length(fs)) { cat("no output from", stage, "\n"); next }
@@ -227,9 +211,7 @@ for (stage in c("cnv_infercnv")) {
 }
 ```
 
-## Cell-type annotation
-
-```{r annotation}
+```{r annotation, results = "hide"}
 # The base object is the AZIMUTH output, so it carries azimuth_labels and nothing
 # from scType -- this pipeline's own annotator, six notebooks' worth. The
 # concordance table is per-cell and holds every annotator side by side, so the
@@ -247,9 +229,7 @@ if (length(ann)) {
 }
 ```
 
-## Compartment (malignant / non-malignant)
-
-```{r compartment}
+```{r compartment, results = "hide"}
 # STRATIFY's assignment was staged into stage_inputs/compartment on every run and
 # this notebook had no code path that read it, so `malignant_status` -- the
 # central result of the pipeline -- never reached the master object or the cell
@@ -280,9 +260,7 @@ if (length(asg)) {
 }
 ```
 
-## Metaprograms
-
-```{r metaprog}
+```{r metaprog, results = "hide"}
 fs <- stage_files("metaprog")
 mp_files <- fs[grepl("MP_list_final|metaprogram|mp_score", basename(fs), ignore.case = TRUE)]
 
@@ -345,9 +323,7 @@ if (length(mp_files)) {
 }
 ```
 
-## Trajectory
-
-```{r trajectory}
+```{r trajectory, results = "hide"}
 fs <- stage_files("trajectory")
 pt <- fs[grepl("pseudotime|concordance|slingshot|monocle|cytotrace",
                basename(fs), ignore.case = TRUE)]
@@ -360,9 +336,7 @@ if (length(pt)) {
 }
 ```
 
-## TCR
-
-```{r tcr}
+```{r tcr, results = "hide"}
 fs <- stage_files("tcr")
 tc <- fs[grepl("cell|clone|clonotype", basename(fs), ignore.case = TRUE)]
 if (length(tc)) {
@@ -374,9 +348,7 @@ if (length(tc)) {
 }
 ```
 
-## Assemble and save
-
-```{r assemble}
+```{r assemble, results = "hide"}
 setDF(meta)
 rownames(meta) <- meta$cell_id
 
@@ -391,6 +363,14 @@ cat("Stages joined:", if (length(joined)) paste(joined, collapse = ", ") else "n
 cat("New per-cell columns added:", length(new_cols), "\n")
 
 saveRDS(obj, file.path("data", paste0(params$project_name, "_master_object.RDS")))
+# UMAP coordinates go into the TABLE only (the object already carries the
+# reduction), so the master report can draw the cohort without loading the RDS.
+.red <- intersect(c("umap", "UMAP", "umap.harmony", "umap.integrated"), Reductions(obj))[1]
+if (!is.na(.red)) {
+  .u <- Embeddings(obj, reduction = .red)[, 1:2, drop = FALSE]
+  .i <- match(meta$cell_id, rownames(.u))
+  meta$umap_1 <- .u[.i, 1]; meta$umap_2 <- .u[.i, 2]
+}
 fwrite(meta, file.path("data", paste0(params$project_name, "_cell_table.csv")))
 
 # The status table now carries the EVIDENCE for each verdict, not just the
@@ -419,67 +399,7 @@ setcolorder(status, c("stage", "joined", "matched", "match_pct", "usable",
 fwrite(status, file.path("data", "stage_join_status.csv"))
 ```
 
-```{r join-findings, results = 'asis'}
-# A stage that contributed a file but matched no cells is the failure this
-# notebook used to hide. Say so where it will be read.
-staged_but_empty <- status[!is.na(file) & matched == 0L]
-if (nrow(staged_but_empty)) {
-  scratch_finding(sprintf(paste(
-    "**%s** contributed a file but matched **0 of %s** cells: %s.",
-    "Its columns were left off the master object rather than added as NAs.",
-    "The usual cause is a barcode format that does not match the master object's",
-    "`cell_id` (a sample prefix present on one side only)."),
-    paste(staged_but_empty$stage, collapse = ", "),
-    format(nrow(meta), big.mark = ","),
-    paste(sprintf("%s -> %s", staged_but_empty$stage, staged_but_empty$file),
-          collapse = "; ")),
-    type = "caution", title = "Stage joined nothing")
-}
-
-partial <- status[matched > 0L & match_pct < 95]
-if (nrow(partial)) {
-  scratch_finding(sprintf(
-    "Partial joins: %s. Cells outside the matched set carry NA for those columns.",
-    paste(sprintf("**%s** %s%% (%s of %s)", partial$stage, partial$match_pct,
-                  format(partial$matched, big.mark = ","),
-                  format(partial$total, big.mark = ",")), collapse = "; ")),
-    type = "note", title = "Partial joins")
-}
-
-# A join that matches every cell but delivers a usable value for few of them is
-# the failure this table could not previously express. Report it separately from
-# a partial join, because the causes and the remedies are different: a partial
-# join means the stage saw fewer cells, an unusable one means it saw them and
-# could not compute anything for them.
-thin <- status[joined == TRUE & usable < 0.5 * matched]
-if (nrow(thin)) {
-  scratch_finding(sprintf(paste(
-    "%s matched cells but delivered a usable value for far fewer: %s.",
-    "The join is not the problem — the stage produced NA/Inf for those cells.",
-    "For trajectory that means Monocle3 could not reach them from the root, so",
-    "any pseudotime-dependent result covers the usable fraction only."),
-    paste(sprintf("**%s**", thin$stage), collapse = ", "),
-    paste(sprintf("%s of %s matched (%s%% of all cells)",
-                  format(thin$usable, big.mark = ","),
-                  format(thin$matched, big.mark = ","), thin$usable_pct),
-          collapse = "; ")),
-    type = "caution", title = "Joined but largely unusable")
-}
-
-ok <- status[joined == TRUE]
-if (nrow(ok)) {
-  scratch_finding(sprintf(
-    "Joined %s stage(s) onto %s cells: %s.",
-    nrow(ok), format(nrow(meta), big.mark = ","),
-    paste(sprintf("**%s** (+%s cols, %s%% usable)", ok$stage, ok$columns, ok$usable_pct),
-          collapse = ", ")),
-    type = "note", title = "Cross-stage join")
-}
-
-scratch_table(status, caption = "Per-stage join result, with the file each stage contributed")
-```
-
-```{r overview-plot, fig.width = 9, fig.height = 4}
+```{r overview-plot, results = "hide", fig.show = "hide", fig.width = 9, fig.height = 4}
 avail <- intersect(c(params$celltype_col, "metaprog_assigned"), colnames(obj@meta.data))
 if (length(avail) && "umap" %in% Reductions(obj)) {
   for (col in avail) {
@@ -492,8 +412,137 @@ if (length(avail) && "umap" %in% Reductions(obj)) {
 }
 ```
 
-## Session info
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
 
-```{r session, echo = FALSE}
+```{r report-data}
+st <- as.data.table(status)
+empty   <- st[!is.na(file) & matched == 0L]
+partial <- st[matched > 0L & match_pct < 95]
+# Stages whose coverage is partial BY DESIGN (they analyse one compartment).
+by_design <- c(metaprog = "malignant cells only", trajectory = "non-malignant cells only")
+thin    <- st[joined == TRUE & usable < 0.5 * matched & !(stage %in% names(by_design))]
+ok      <- st[joined == TRUE]
+n_new   <- length(new_cols)
+```
+
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s cells · %s features</p>\n\n",
+            htmltools::htmlEscape(params$project_name), pub_fmt(ncol(obj)), pub_fmt(nrow(obj))))
+pub_verdict(if (nrow(empty)) "warning" else "good",
+            sprintf("%d STAGES JOINED", nrow(ok)),
+            paste0(sprintf("Each stage's per-cell result was joined onto the cells by barcode, adding %d columns. ", n_new),
+                   if (nrow(empty)) sprintf("<b>%s contributed a file but matched no cells</b> (usually a barcode prefix present on one side only); its columns were left off. ",
+                                            paste(empty$stage, collapse = ", ")) else "Every stage that contributed a file matched cells. ",
+                   if (nrow(thin)) sprintf("%s matched cells but delivered a usable value for far fewer (%s).",
+                                           paste(thin$stage, collapse = ", "),
+                                           paste(sprintf("%s: %s%% usable", thin$stage, thin$usable_pct), collapse = "; ")) else ""))
+pub_tiles(list(
+  list(value = pub_fmt(ncol(obj)), label = "cells", state = "info"),
+  list(value = nrow(ok), label = "stages joined", state = "info"),
+  list(value = n_new, label = "columns added", state = "info"),
+  list(value = nrow(empty), label = "stages that matched nothing", state = if (nrow(empty)) "warning" else "good")))
+```
+
+# What each stage contributed {#sec-join}
+
+```{r join-text, results = 'asis'}
+pub_step(
+  what = "Read every stage's per-cell table, matched it to the object by cell barcode and added its columns with a stage prefix (<code>ann_</code>, <code>cnvinfercnv_</code>, <code>metaprog_</code>, <code>traj_</code>, <code>tcr_</code>), so two stages can never overwrite each other.",
+  how = "<b>Matched</b>: cells whose barcode was found in the stage's table. <b>Usable</b>: matched cells with a real value (not NA or Inf). They differ when a stage sees a cell but cannot compute for it, e.g. Monocle3 gives Inf pseudotime to cells it cannot reach from the root.")
+```
+
+```{r join-fig}
+s <- st[order(-usable_pct)]
+p <- plot_ly(s, y = ~stage, x = ~match_pct, type = "bar", orientation = "h", name = "matched", marker = list(color = "#9ec5ee"),
+             hovertext = sprintf("%s: %s of %s matched (%.1f%%)", s$stage, pub_fmt(s$matched), pub_fmt(s$total), s$match_pct), hoverinfo = "text") |>
+     add_trace(x = ~usable_pct, name = "usable", marker = list(color = "#2a78d6"),
+               hovertext = sprintf("%s: %s usable (%.1f%%)", s$stage, pub_fmt(s$usable), s$usable_pct), hoverinfo = "text")
+p <- plotly::layout(p, barmode = "group", yaxis = list(categoryorder = "array", categoryarray = rev(s$stage)))
+htmltools::tagList(
+  pub_fig(pub_layout(p, xlab = "% of all cells", height = max(260, 46 * nrow(s) + 110), legend = list(orientation = "h", x = 0, y = 1.08),
+                     margin = list(l = 120, r = 20, t = 40, b = 50), xaxis = list(range = c(0, 105))),
+          "Cells each stage delivered",
+          paste0("Light bars: barcodes matched; dark bars: matched cells with a usable value.",
+                 if (any(names(by_design) %in% st$stage)) sprintf(" Partial by design: %s.",
+                   paste(sprintf("%s (%s)", names(by_design), by_design)[names(by_design) %in% st[joined == TRUE]$stage], collapse = ", ")) else "")),
+  pub_table(st[, .(stage, joined, matched, `match %` = match_pct, usable, `usable %` = usable_pct, total, `columns added` = columns, `file read` = file)],
+            "Join result per stage", page = 15))
+```
+
+```{r join-notes, results = 'asis'}
+if (nrow(partial)) pub_note(sprintf("Partial joins: %s. Cells outside the matched set carry NA for those columns.%s",
+  paste(sprintf("<b>%s</b> %s%% (%s of %s)", partial$stage, partial$match_pct, pub_fmt(partial$matched), pub_fmt(partial$total)), collapse = "; "),
+  if (any(partial$stage %in% names(by_design))) " For meta-programs and trajectory this is expected: each analyses one compartment." else ""),
+  "note", "Partial joins")
+if (nrow(thin)) pub_note(sprintf("%s: the join worked, but the stage produced NA/Inf for most matched cells, so any result that depends on it covers the usable fraction only.",
+  paste(sprintf("<b>%s</b> %s of %s matched cells usable", thin$stage, pub_fmt(thin$usable), pub_fmt(thin$matched)), collapse = "; ")),
+  "caution", "Joined but largely unusable")
+```
+
+# The joined results on the cells {#sec-umap}
+
+```{r umap-text, results = 'asis'}
+red <- intersect(c("umap", "UMAP", "umap.harmony", "umap.integrated"), Reductions(obj))[1]
+if (!is.na(red)) pub_step(
+  what = sprintf("The cohort UMAP (<code>%s</code>) coloured by the main per-cell results that were joined.", red),
+  how = "A quick visual check that each stage's result lands on the cells it should: the malignant call on the tumour lineage, meta-programs on malignant cells, pseudotime on the non-malignant compartment.")
+```
+
+```{r umaps}
+if (!is.na(red)) {
+  U <- Embeddings(obj, reduction = red)[, 1:2]
+  md <- obj@meta.data
+  set.seed(1); idx <- if (nrow(U) > 60000) sort(sample(nrow(U), 60000)) else seq_len(nrow(U))
+  cat_fig <- function(col, title, caption, fixed = NULL) {
+    v <- as.character(md[[col]]); v[is.na(v) | !nzchar(v)] <- "(none)"
+    lv <- names(sort(table(v[idx]), decreasing = TRUE)); cols <- setNames(pub_cols(length(lv)), lv); cols[names(cols) %in% c("(none)", "Unknown")] <- "#d5d8da"
+    if (!is.null(fixed)) cols[intersect(names(fixed), names(cols))] <- fixed[intersect(names(fixed), names(cols))]
+    p <- plot_ly()
+    for (g in lv) { k <- idx[v[idx] == g]
+      p <- add_trace(p, x = U[k, 1], y = U[k, 2], type = "scattergl", mode = "markers", name = g,
+                     marker = list(size = 3, color = cols[[g]], opacity = 0.75), hoverinfo = "name") }
+    pub_fig(pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 520, legend = list(orientation = "v", x = 1.01, y = 1, itemsizing = "constant"),
+                       xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""), yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x"),
+                       margin = list(l = 40, r = 190, t = 20, b = 40)), title, caption)
+  }
+  figs <- list()
+  ctc <- intersect(c(params$celltype_col, "azimuth_labels", "ann_scType"), colnames(md))[1]
+  if (!is.na(ctc)) figs <- c(figs, list(cat_fig(ctc, "Cell type", sprintf("<code>%s</code>.", ctc))))
+  if ("malignant_status" %in% colnames(md)) figs <- c(figs, list(cat_fig("malignant_status", "Malignant call (stratification)", "Joined from the compartment assignment.", fixed = c(malignant = "#c0392b", non_malignant = "#2a78d6"))))
+  if ("metaprog_assigned" %in% colnames(md)) figs <- c(figs, list(cat_fig("metaprog_assigned", "Assigned meta-program", "Assigned to malignant cells only; grey cells have none.")))
+  if ("traj_pseudotime" %in% colnames(md)) {
+    pt <- suppressWarnings(as.numeric(md$traj_pseudotime)); fin <- is.finite(pt)
+    k1 <- idx[fin[idx]]; k0 <- idx[!fin[idx]]
+    p <- plot_ly() |>
+      add_trace(x = U[k0, 1], y = U[k0, 2], type = "scattergl", mode = "markers", name = "no usable pseudotime",
+                marker = list(size = 3, color = "#d5d8da"), hoverinfo = "name") |>
+      add_trace(x = U[k1, 1], y = U[k1, 2], type = "scattergl", mode = "markers", name = "pseudotime",
+                marker = list(size = 3, color = pt[k1], colorscale = "Viridis", showscale = TRUE, cmin = min(pt[fin]), cmax = max(pt[fin]),
+                              colorbar = list(title = list(text = "pseudotime"), thickness = 12, len = 0.6)),
+                text = sprintf("pseudotime %.2f", pt[k1]), hoverinfo = "text")
+    figs <- c(figs, list(pub_fig(pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 520, legend = list(orientation = "h", x = 0, y = -0.05),
+                                            xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""), yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x")),
+                                 "Pseudotime", sprintf("%s cells with a finite pseudotime; grey cells have none (other compartment, or unreachable from the root).", pub_fmt(sum(fin))))))
+  }
+  if (length(figs)) htmltools::tagList(figs)
+}
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list(sprintf("integration/data/%s_master_object.RDS", params$project_name), "The Seurat object with every stage's per-cell result in its metadata."),
+  list(sprintf("integration/data/%s_cell_table.csv", params$project_name), "The same metadata as a table, plus UMAP coordinates; read by the cross-stage analysis and the master report."),
+  list("integration/data/stage_join_status.csv", "The join result per stage (the figure above)."))
+```
+
+<details><summary>Session info</summary>
+
+```{r session-info}
 sessionInfo()
 ```
+
+</details>

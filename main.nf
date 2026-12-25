@@ -699,7 +699,9 @@ workflow {
             ch_tcr_summary.flatten().filter  { !it.toString().contains('_figlibs') }.collect().ifEmpty([]),
             ch_assignment.mix(ch_tme).flatten().filter { !it.toString().contains('_figlibs') }.collect().ifEmpty([]),
             ch_annotation_tables.flatten().filter { !it.toString().contains('_figlibs') }.collect().ifEmpty([]),
-            ch_page_config
+            ch_page_config,
+            // The master report's stage table: which stages this run enabled.
+            Channel.of(groovy.json.JsonOutput.toJson(run)).collectFile(name: 'stages_enabled.json')
         )
     }
 }

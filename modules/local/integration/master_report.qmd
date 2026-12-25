@@ -1,34 +1,33 @@
 ---
-title: "SCRATCH-E2E — Analysis report"
+title: "Analysis summary"
+subtitle: "SCRATCH-E2E · master report"
 execute:
   freeze: false
   cache: false
-  warning: false
   echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
     page-layout: full
-    fig-format: png
-    fig-dpi: 300
+    html-table-processing: none
 params:
   project_name: "project"
   inputs_dir: "inputs"
   interactive: true
   work_directory: "."
+  celltype_col: ""
 ---
 
 ```{r scratch-viz-setup, include=FALSE}
-# Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -38,292 +37,336 @@ local({
 ```
 
 ```{r setup, include = FALSE}
-suppressPackageStartupMessages({
-  library(data.table)
-  library(jsonlite)
-  library(knitr)
-})
-
-if (!is.null(params$work_directory) && dir.exists(params$work_directory)) {
-  setwd(params$work_directory)
-}
-
+suppressPackageStartupMessages({ library(data.table); library(jsonlite); library(plotly) })
+if (!is.null(params$work_directory) && dir.exists(params$work_directory)) setwd(params$work_directory)
 inputs <- params$inputs_dir
-
-read_json_safe <- function(p) {
-  if (!file.exists(p)) return(NULL)
-  tryCatch(fromJSON(p), error = function(e) NULL)
+find1 <- function(sub, pattern) {
+  d <- file.path(inputs, sub); if (!dir.exists(d)) return(NA_character_)
+  f <- list.files(d, pattern = pattern, recursive = TRUE, full.names = TRUE); if (length(f)) f[1] else NA_character_
 }
-find_files <- function(sub, pattern) {
-  d <- file.path(inputs, sub)
-  if (!dir.exists(d)) return(character(0))
-  list.files(d, pattern = pattern, recursive = TRUE, full.names = TRUE)
-}
-
-manifest <- read_json_safe(file.path(inputs, "manifest", "run_manifest.json"))
-if (is.null(manifest)) {
-  mf <- find_files("manifest", "run_manifest\\.json$")
-  if (length(mf)) manifest <- read_json_safe(mf[1])
-}
-
-trace_file <- find_files("manifest", "^trace\\.csv$")
-cross_csv  <- find_files("cross", "\\.csv$")
-reports    <- find_files("reports", "\\.html$")
-figures    <- find_files("figures", "\\.(png|jpe?g|svg)$")
+read_json_safe <- function(p) if (!is.na(p) && file.exists(p)) tryCatch(fromJSON(p), error = function(e) NULL) else NULL
+manifest <- read_json_safe(find1("manifest", "^run_manifest\\.json$"))
+rparams  <- read_json_safe(find1("manifest", "^resolved_params\\.json$"))
+enabled  <- read_json_safe(find1("manifest", "^stages_enabled\\.json$"))
+pget <- function(k, default = NA) { v <- rparams[[k]]; if (is.null(v) || (length(v) == 1 && is.na(v))) default else v }
+cross_dir <- file.path(inputs, "cross")
+cross <- function(name) { f <- file.path(cross_dir, name); if (file.exists(f)) tryCatch(fread(f), error = function(e) NULL) else NULL }
+status <- { f <- find1("cells", "^stage_join_status\\.csv$"); if (!is.na(f)) fread(f) else NULL }
 ```
 
-```{=html}
-<style>
-/* Light and dark are both selected, not an automatic flip. Values come from the
-   validated reference palette; the theme toggle must win over the OS setting in
-   both directions. */
-.viz-root {
-  color-scheme: light;
-  --surface-1:      #fcfcfb;
-  --plane:          #f9f9f7;
-  --text-primary:   #0b0b0b;
-  --text-secondary: #52514e;
-  --text-muted:     #898781;
-  --grid:           #e1e0d9;
-  --border:         rgba(11,11,11,0.10);
-  --series-1:       #2a78d6;
-  --good:           #0ca30c;
-  --muted-fill:     #898781;
+```{r load-cells, include = FALSE}
+# The per-cell table joins every stage's result onto the cohort. Only the
+# columns this page draws are read: at a million cells the full table is GBs.
+cell_file <- find1("cells", "_cell_table\\.csv$")
+hdr <- if (!is.na(cell_file)) names(fread(cell_file, nrows = 0)) else character(0)
+pick <- function(cands) { h <- intersect(cands[nzchar(cands)], hdr); if (length(h)) h[1] else NA_character_ }
+primary <- tolower(as.character(pget("annot_primary", "sctype")))
+col_ct  <- pick(c(params$celltype_col, if (primary == "azimuth") c("azimuth_labels", "ann_Azimuth"),
+                  "ann_scType", "azimuth_labels", "ann_Azimuth", "seurat_clusters"))
+col_lib <- pick(c("orig.ident", "sample_id", "sample"))
+col_ind <- pick(c(as.character(pget("numbat_group_col", "patient_id")), "patient_id", "individual", "donor_id"))
+col_mal <- pick(c("malignant_status"))
+col_ev  <- pick(c("evidence_basis"))
+col_cl  <- pick(c("seurat_clusters"))
+col_mp  <- pick(c("metaprog_assigned"))
+col_pt  <- pick(c("traj_pseudotime"))
+col_st  <- pick(c("sample_type", as.character(pget("numbat_sample_type_col", "sample_type")), "timepoint", "condition"))
+keep <- na.omit(unique(c("cell_id", col_ct, col_lib, col_ind, col_mal, col_ev, col_cl, col_mp, col_pt, col_st,
+                         intersect(c("umap_1", "umap_2", "nCount_RNA", "nFeature_RNA"), hdr))))
+C <- if (length(keep) > 1) fread(cell_file, select = keep) else data.table()
+blank <- function(x) { x <- trimws(as.character(x)); x[is.na(x) | !nzchar(x) | toupper(x) %in% c("NA", "NAN")] <- NA; x }
+if (nrow(C)) {
+  C[, ct  := if (!is.na(col_ct))  blank(get(col_ct))  else NA_character_]
+  C[, lib := if (!is.na(col_lib)) blank(get(col_lib)) else NA_character_]
+  C[, ind := if (!is.na(col_ind)) blank(get(col_ind)) else NA_character_]
+  C[, mal := if (!is.na(col_mal)) blank(get(col_mal)) else NA_character_]
+  C[is.na(ct), ct := "(unlabelled)"]
 }
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .viz-root {
-    color-scheme: dark;
-    --surface-1:      #1a1a19;
-    --plane:          #0d0d0d;
-    --text-primary:   #ffffff;
-    --text-secondary: #c3c2b7;
-    --text-muted:     #898781;
-    --grid:           #2c2c2a;
-    --border:         rgba(255,255,255,0.10);
-    --series-1:       #3987e5;
+n_cells <- nrow(C)
+n_lib <- if (n_cells) uniqueN(na.omit(C$lib)) else 0L
+n_ind <- if (n_cells) uniqueN(na.omit(C$ind)) else 0L
+has_mal <- n_cells && any(!is.na(C$mal))
+mal_frac <- if (has_mal) mean(C$mal == "malignant", na.rm = TRUE) else NA_real_
+ct_n <- if (n_cells) C[, .N, by = ct][order(-N)] else data.table(ct = character(), N = integer())
+ct_cols <- setNames(pub_cols(nrow(ct_n)), ct_n$ct); ct_cols[names(ct_cols) %in% c("Unknown", "(unlabelled)")] <- "#b9bfc2"
+MAL_COLS <- c(malignant = "#c0392b", non_malignant = "#2a78d6", undetermined = "#b9bfc2")
+```
+
+```{r stage-registry, include = FALSE}
+# Every stage, the evidence that it delivered, and where its reports are
+# published relative to this page (<project>/master_report/index.html).
+reg <- list(
+  list(key = "qc", name = "Quality control", reports = c("QC summary" = "qc/report/notebook_quality_table_report.html",
+       "Merge" = "qc/report/notebook_seurat_merge.html", "Doublets" = "qc/report/notebook_scdblfinder.html")),
+  list(key = "cluster", name = "Normalisation and clustering", reports = c("Normalisation and PCA" = "cluster/report/notebook_dimensionality_reduction.html",
+       "Clustering" = "cluster/report/notebook_seurat_clustering.html")),
+  list(key = "annotation", name = "Cell-type annotation", reports = c("Major lineages" = "annotation/report/notebook_sctype_major.html",
+       "Final labels" = "annotation/report/notebook_sctype_aggregate.html", "Annotator agreement" = "annotation/report/notebook_annotation_concordance.html")),
+  list(key = "cnv", name = "Copy-number calling", reports = c("Caller concordance" = "cnv/report/notebook_cnv_concordance.html")),
+  list(key = "stratify", name = "Malignant / non-malignant split", reports = c("Compartments" = "stratify/report/stratify_compartments.html")),
+  list(key = "metaprog", name = "Tumour meta-programs", reports = c("Meta-programs" = "metaprog/report/Metaprog_PostNMF.html",
+       "Programme clustering" = "metaprog/report/Metaprog_leiden.html")),
+  list(key = "batchcorrect", name = "Batch correction", reports = c("Integration methods" = "batchcorrection/report/notebook_batch_correctionR.html")),
+  list(key = "trajectory", name = "Trajectory", reports = c("Pseudotime" = "trajectory/report/CellTrajectory.html")),
+  list(key = "cellcomm", name = "Cell communication", reports = c("LIANA" = "cellcomm/report/Run_LIANA.html",
+       "CellChat" = "cellcomm/report/Run_CellChat.html", "NicheNet" = "cellcomm/report/Run_NicheNet.html")),
+  list(key = "tme", name = "Microenvironment", reports = c("TME" = "tme/report/tme_characterisation.html")),
+  list(key = "tcr", name = "TCR repertoire", reports = c()),
+  list(key = "integration", name = "Cross-stage integration", reports = c("Data integration" = "integration/report/integrate_objects.html",
+       "Cross-stage analysis" = "integration/report/cross_analysis.html")))
+# inferCNV runs per individual by default; each has its own report.
+if (n_ind > 0) {
+  inds <- sort(unique(na.omit(C$ind)))
+  reg[[4]]$reports <- c(reg[[4]]$reports, setNames(sprintf("cnv/infercnv/%s/report/notebook_infercnv.html", inds),
+                                                    sprintf("inferCNV %s", inds)))
+}
+js <- function(st) if (!is.null(status) && st %in% status$stage) status[status$stage == st][1] else NULL
+lr <- cross("lr_interaction_load.csv")
+headline <- function(key) {
+  switch(key,
+    qc = if (n_cells) sprintf("%s cells kept from %d libraries", pub_fmt(n_cells), n_lib) else "",
+    cluster = if (!is.na(col_cl)) sprintf("%d clusters", uniqueN(C[[col_cl]])) else "",
+    annotation = if (!is.na(col_ct)) sprintf("%d cell types (%s)", nrow(ct_n[!ct %in% c("Unknown", "(unlabelled)")]), col_ct) else "",
+    cnv = { s <- js("cnv_infercnv"); if (!is.null(s) && s$joined) sprintf("inferCNV joined for %s cells", pub_fmt(s$usable)) else "" },
+    stratify = if (has_mal) sprintf("%.1f%% of cells malignant", 100 * mal_frac) else "",
+    metaprog = if (!is.na(col_mp)) { m <- na.omit(blank(C[[col_mp]])); sprintf("%d meta-program(s) over %s malignant cells", uniqueN(m), pub_fmt(length(m))) } else "",
+    trajectory = { s <- js("trajectory"); if (!is.null(s) && s$joined) sprintf("usable pseudotime for %s cells (%.1f%%)", pub_fmt(s$usable), s$usable_pct) else "" },
+    cellcomm = if (!is.null(lr) && nrow(lr)) sprintf("%s sender-receiver links, %s interactions", pub_fmt(nrow(lr)), pub_fmt(sum(lr$N))) else "",
+    "")
+}
+delivered <- function(key) {
+  switch(key,
+    qc = n_cells > 0, cluster = !is.na(col_cl), annotation = !is.na(col_ct) && col_ct != "seurat_clusters",
+    cnv = isTRUE(js("cnv_infercnv")$joined), stratify = has_mal, metaprog = isTRUE(js("metaprog")$joined),
+    trajectory = isTRUE(js("trajectory")$joined), tcr = isTRUE(js("tcr")$joined),
+    cellcomm = !is.null(lr) && nrow(lr) > 0, integration = !is.null(status), NA)
+}
+stages <- rbindlist(lapply(reg, function(r) {
+  en <- if (!is.null(enabled) && !is.null(enabled[[r$key]])) isTRUE(enabled[[r$key]]) else NA
+  dl <- delivered(r$key)
+  state <- if (isFALSE(en)) "not run" else if (isTRUE(dl)) "completed" else if (is.na(dl)) (if (isTRUE(en)) "see report" else "unknown") else "no output"
+  data.table(id = r$key, stage = r$name, state = state, headline = if (state == "completed") headline(r$key) else if (state == "see report") "enabled; this summary holds no per-cell result to check it against" else "",
+             links = if (state %in% c("completed", "see report") && length(r$reports))
+               paste(sprintf('<a href="../%s">%s</a>', r$reports, names(r$reports)), collapse = " · ") else "")
+}))
+stages <- stages[!(id == "tcr" & state == "not run")]
+n_done <- stages[state == "completed", .N]; n_check <- stages[state %in% c("completed", "no output"), .N]
+n_seerep <- stages[state == "see report", stage]
+```
+
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
+
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b>%s</p>\n\n",
+            htmltools::htmlEscape(params$project_name),
+            if (!is.null(manifest)) sprintf(" · %s %s · run <code>%s</code> started %s", manifest$pipeline, manifest$version,
+                                            manifest$run_name, substr(manifest$start, 1, 16)) else ""))
+problems <- stages[state %in% c("no output", "unknown"), stage]
+pub_verdict(if (length(problems)) "warning" else "good",
+            sprintf("%d OF %d STAGES", n_done, n_check),
+            sprintf("%s cells from %d libraries%s were analysed%s.%s",
+                    pub_fmt(n_cells), n_lib, if (n_ind) sprintf(" and %d individuals", n_ind) else "",
+                    if (has_mal) sprintf("; <b>%.1f%%</b> of them were called malignant", 100 * mal_frac) else "",
+                    if (length(problems)) sprintf(" <b>No output reached this report from: %s.</b> Open that stage's report for the reason.",
+                                                  paste(problems, collapse = ", ")) else sprintf(" Every stage with a per-cell result delivered it%s.", if (length(n_seerep)) sprintf("; %s ran as well, and their reports carry their results", paste(n_seerep, collapse = " and ")) else "")))
+pub_tiles(Filter(Negate(is.null), list(
+  list(value = pub_fmt(n_cells), label = "cells analysed", state = "info"),
+  list(value = n_lib, label = "libraries", state = "info"),
+  if (n_ind) list(value = n_ind, label = "individuals", state = "info"),
+  list(value = nrow(ct_n[!ct %in% c("Unknown", "(unlabelled)")]), label = "cell types", state = "info"),
+  if (has_mal) list(value = sprintf("%.1f%%", 100 * mal_frac), label = "malignant", state = "info"),
+  list(value = sprintf("%d / %d", n_done, n_check), label = "stages delivered", state = if (length(problems)) "warning" else "good"))))
+```
+
+# Cohort at a glance {#sec-cohort}
+
+```{r cohort-text, results = 'asis'}
+if (n_cells) pub_step(
+  what = sprintf("Every cell that passed QC, with its final cell-type label (<code>%s</code>)%s.", col_ct,
+                 if (has_mal) " and the malignant / non-malignant call from the stratification stage" else ""),
+  how = "Each point is a cell on the cohort UMAP. Click a legend entry to hide a group; double-click to isolate it. The bars below give the same labels as shares of each individual and library, which is where a batch-specific or patient-specific population shows up.")
+```
+
+```{r cohort-umaps}
+umap_fig <- function(grp, cols, title, caption) {
+  set.seed(1); cap <- max(400L, ceiling(60000 / max(1L, length(cols))))
+  d <- C[!is.na(umap_1)][, .SD[if (.N > cap) sample(.N, cap) else seq_len(.N)], by = grp]
+  p <- plot_ly()
+  for (g in names(cols)) {
+    dd <- d[get(grp) == g]; if (!nrow(dd)) next
+    p <- add_trace(p, x = dd$umap_1, y = dd$umap_2, type = "scattergl", mode = "markers", name = g,
+                   marker = list(size = 3, color = cols[[g]], opacity = 0.75),
+                   text = sprintf("%s<br>%s · %s", dd$ct, dd$lib, if ("mal" %in% names(dd)) dd$mal else ""), hoverinfo = "text")
   }
+  pub_fig(pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 560,
+                     legend = list(orientation = "v", x = 1.01, y = 1, font = list(size = 11), itemsizing = "constant"),
+                     xaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = ""),
+                     yaxis = list(showgrid = FALSE, showticklabels = FALSE, ticks = "", scaleanchor = "x"),
+                     margin = list(l = 40, r = 200, t = 20, b = 40)),
+          title, sprintf("%s Up to %s cells per group are drawn (%s of %s in total).", caption, pub_fmt(cap), pub_fmt(nrow(d)), pub_fmt(n_cells)))
 }
-:root[data-theme="dark"] .viz-root {
-  color-scheme: dark;
-  --surface-1:      #1a1a19;
-  --plane:          #0d0d0d;
-  --text-primary:   #ffffff;
-  --text-secondary: #c3c2b7;
-  --text-muted:     #898781;
-  --grid:           #2c2c2a;
-  --border:         rgba(255,255,255,0.10);
-  --series-1:       #3987e5;
-}
-
-.viz-root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-
-.tile-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 12px;
-  margin: 1rem 0 1.5rem;
-}
-.tile {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 14px 16px;
-}
-.tile .label {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.tile .value {
-  font-size: 1.85rem;
-  font-weight: 650;
-  color: var(--text-primary);   /* value wears ink, never a series colour */
-  line-height: 1.25;
-  margin-top: 2px;
-}
-.tile .sub { font-size: 0.8rem; color: var(--text-secondary); }
-
-.stage-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px;
-  margin: 1rem 0;
-}
-.stage {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px 14px;
-  display: flex; align-items: center; gap: 10px;
-}
-/* Status is never colour alone: every chip carries a glyph and a text label. */
-.dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
-.dot.ran     { background: var(--good); }
-.dot.skipped { background: var(--muted-fill); }
-.stage .name { color: var(--text-primary); font-weight: 550; font-size: 0.92rem; }
-.stage .state { color: var(--text-secondary); font-size: 0.78rem; }
-
-.gallery {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 14px;
-}
-.gallery figure {
-  margin: 0; background: var(--surface-1);
-  border: 1px solid var(--border); border-radius: 8px; padding: 10px;
-}
-.gallery img { width: 100%; height: auto; display: block; border-radius: 4px; }
-.gallery figcaption {
-  font-size: 0.78rem; color: var(--text-secondary);
-  margin-top: 6px; word-break: break-word;
-}
-.table-scroll { overflow-x: auto; }
-table { font-variant-numeric: tabular-nums; }  /* columns must align vertically */
-</style>
-<div class="viz-root">
-```
-
-# `r params$project_name`
-
-```{r headline, results = "asis"}
-tile <- function(label, value, sub = "") {
-  sprintf('<div class="tile"><div class="label">%s</div><div class="value">%s</div><div class="sub">%s</div></div>',
-          label, value, sub)
-}
-
-n_reports <- length(reports)
-n_figures <- length(figures)
-
-dur <- "n/a"
-if (!is.null(trace_file) && length(trace_file)) {
-  tr <- tryCatch(fread(trace_file[1]), error = function(e) NULL)
-  if (!is.null(tr) && "realtime" %in% names(tr)) {
-    # trace realtime is milliseconds
-    total_h <- suppressWarnings(sum(as.numeric(tr$realtime), na.rm = TRUE) / 3.6e6)
-    if (is.finite(total_h)) dur <- sprintf("%.1f h", total_h)
+if (n_cells && all(c("umap_1", "umap_2") %in% names(C))) {
+  figs <- list(umap_fig("ct", ct_cols, "The cohort by cell type", "Unknown and unlabelled cells are grey."))
+  if (has_mal) {
+    C[, malc := fifelse(is.na(mal), "undetermined", mal)]
+    figs <- c(figs, list(umap_fig("malc", MAL_COLS[intersect(names(MAL_COLS), unique(C$malc))], "Malignant and non-malignant cells",
+                                  "The consensus call from the stratification stage (CNV callers, with the annotation as tie-break).")))
   }
-}
-
-cat('<div class="tile-row">')
-cat(tile("Pipeline",   if (!is.null(manifest)) manifest$version else "SCRATCH-E2E", "version"))
-cat(tile("NMF engine", if (!is.null(manifest)) manifest$nmf_engine else "n/a", "metaprogram factorisation"))
-cat(tile("Stage reports", n_reports, "rendered notebooks"))
-cat(tile("Figures",    n_figures, "published"))
-cat(tile("Compute",    dur, "summed task runtime"))
-cat('</div>')
-```
-
-## Stages
-
-```{r stages, results = "asis"}
-# A stage counts as having run if it published at least one report or figure.
-stage_names <- c("align", "qc", "cluster", "annotation", "batchcorrection",
-                 "cnv", "metaprog", "trajectory", "cellcomm", "tcr", "integration")
-
-all_paths <- c(reports, figures)
-ran <- vapply(stage_names, function(s) any(grepl(s, all_paths, fixed = TRUE)), logical(1))
-
-cat('<div class="stage-grid">')
-for (i in seq_along(stage_names)) {
-  cls   <- if (ran[i]) "ran" else "skipped"
-  glyph <- if (ran[i]) "&#10003;" else "&#8211;"      # check / en-dash, not colour alone
-  state <- if (ran[i]) "ran" else "not run"
-  cat(sprintf('<div class="stage"><span class="dot %s"></span><span><span class="name">%s %s</span><br><span class="state">%s</span></span></div>',
-              cls, glyph, stage_names[i], state))
-}
-cat('</div>')
-```
-
-## Cross-stage findings
-
-```{r cross, results = "asis"}
-if (length(cross_csv)) {
-  for (f in sort(cross_csv)) {
-    dt <- tryCatch(fread(f), error = function(e) NULL)
-    if (is.null(dt) || !nrow(dt)) next
-    cat("\n\n### ", tools::file_path_sans_ext(basename(f)), "\n\n", sep = "")
-    cat('<div class="table-scroll">')
-    print(kable(head(dt, 25), format = "html"))
-    cat('</div>')
-    if (nrow(dt) > 25) cat(sprintf("\n\n_Showing 25 of %d rows._\n", nrow(dt)))
-  }
-} else {
-  cat("\n_No cross-stage tables were produced. The integration stage needs at least two analysis stages to have run._\n")
+  htmltools::tagList(figs)
+} else if (n_cells) {
+  htmltools::HTML("<p><i>The cell table has no UMAP coordinates (the integration stage found no UMAP on the object).</i></p>")
 }
 ```
 
-## Figures
+```{r cohort-comp}
+comp_fig <- function(by, label) {
+  d <- C[!is.na(get(by)), .N, by = c(by, "ct")]; setnames(d, by, "cat")
+  d[, val := N / sum(N), by = cat]
+  ord <- d[, .(n = sum(N)), by = cat][order(-n)]$cat
+  pub_sbar(d[, .(cat, grp = ct, val)], xlab = sprintf("share of the %s's cells", label), colours = ct_cols[unique(d$ct)], order = ord)
+}
+out <- list()
+if (n_cells && n_ind > 1) out <- c(out, list(pub_fig(comp_fig("ind", "individual"), "Cell-type composition of each individual",
+  "A population present in one individual only is either that person's biology or a sample-handling effect; the stage reports separate the two.")))
+if (n_cells && n_lib > 1) out <- c(out, list(pub_fig(comp_fig("lib", "library"), "Cell-type composition of each library",
+  "Libraries from the same individual should look alike unless they are different sites, timepoints or compartments.")))
+if (has_mal && n_lib > 1) {
+  m <- C[!is.na(lib), .(malignant = mean(mal == "malignant", na.rm = TRUE), n = .N), by = .(lib, ind)][order(-malignant)]
+  hb <- data.frame(label = m$lib, value = 100 * m$malignant,
+                   hover = sprintf("%s (%s)<br>%.1f%% malignant of %s cells", m$lib, m$ind, 100 * m$malignant, pub_fmt(m$n)))
+  out <- c(out, list(pub_fig(pub_hbar(hb, xlab = "% of the library's cells called malignant", suffix = "%", colour = "#c0392b"),
+                             "Malignant fraction per library",
+                             "Normal-tissue, blood or CSF libraries should sit near zero; a high value there is worth a look at the CNV reports.")))
+}
+if (length(out)) htmltools::tagList(out)
+```
 
-```{r gallery, results = "asis"}
-if (length(figures)) {
-  cat('<div class="gallery">')
-  for (f in sort(figures)) {
-    # Embed as data URI so the report stays self-contained when copied.
-    mime <- switch(tolower(tools::file_ext(f)),
-                   png = "image/png", svg = "image/svg+xml",
-                   jpg = "image/jpeg", jpeg = "image/jpeg", "image/png")
-    uri <- tryCatch(
-      paste0("data:", mime, ";base64,", base64enc::base64encode(f)),
-      error = function(e) f
-    )
-    cat(sprintf('<figure><img src="%s" alt="%s"><figcaption>%s</figcaption></figure>',
-                uri, basename(f), basename(f)))
-  }
-  cat('</div>')
-} else {
-  cat("\n_No figures were published._\n")
+# What each stage found {#sec-stages}
+
+```{r stages-text, results = 'asis'}
+pub_step(
+  what = "One row per stage of the pipeline: whether it was enabled for this run, whether its result reached this summary, its headline number and links to its reports.",
+  how = "<b>completed</b>: the stage ran and its result is joined onto the cells here. <b>see report</b>: enabled for this run, but it contributes no per-cell column, so this page cannot check it; its report has the result. <b>no output</b>: enabled, but nothing reached the integration step; open its report or the run log. <b>not run</b>: outside this run's stage range.")
+```
+
+```{r stages-table}
+st <- copy(stages)
+st[, state := sprintf('<span style="font-weight:600;color:%s">%s</span>',
+                      c(completed = "#1e7b34", "see report" = "#2a78d6", "no output" = "#b35c00", unknown = "#b35c00", "not run" = "#8a8a8a")[state], state)]
+DT::datatable(st[, .(Stage = stage, Status = state, `Headline result` = headline, Reports = links)],
+              escape = FALSE, rownames = FALSE, class = "compact stripe hover",
+              options = list(dom = "t", pageLength = 50, ordering = FALSE))
+```
+
+# Findings that need more than one stage {#sec-cross}
+
+```{r cross-text, results = 'asis'}
+pub_step(
+  what = "Results that only exist once two stages are put together: the malignant call against the cell-type label, the composition by condition, and who talks to whom in the cell-communication analysis.",
+  how = "Each figure summarises a table written by the cross-stage analysis; the full tables and more views are in its report (<a href='../integration/report/cross_analysis.html'>cross-stage analysis</a>).")
+```
+
+```{r cross-figs}
+out <- list()
+cc <- cross("cnv_by_celltype.csv")
+if (!is.null(cc) && nrow(cc) && all(c("ct", "call", "N") %in% names(cc))) {
+  cc[, val := N / sum(N), by = ct]
+  ord <- cc[, .(n = sum(N)), by = ct][order(-n)]$ct
+  cols <- MAL_COLS[intersect(names(MAL_COLS), unique(cc$call))]
+  extra <- setdiff(unique(cc$call), names(cols)); if (length(extra)) cols <- c(cols, setNames(pub_cols(length(extra)), extra))
+  out <- c(out, list(pub_fig(pub_sbar(cc[, .(cat = ct, grp = call, val)], xlab = "share of the cell type", colours = cols, order = ord),
+    "Malignant call within each cell type",
+    "The tumour lineage should be mostly malignant and immune/stromal lineages essentially never; a malignant share in an immune lineage points at a CNV false positive or a mislabelled cluster.")))
+}
+cp <- cross("composition_by_condition.csv")
+if (!is.null(cp) && nrow(cp) && all(c("cond", "ct", "frac") %in% names(cp)) && uniqueN(cp$cond) > 1) {
+  M <- as.matrix(dcast(cp, cond ~ ct, value.var = "frac", fill = 0), rownames = "cond") * 100
+  M <- M[, order(-colSums(M)), drop = FALSE]
+  w <- pub_heatmap(M, M, colourbar = "% of cells", text_fmt = function(v) sprintf("%.1f%%", v), height = max(300, 40 * nrow(M) + 200))
+  out <- c(out, list(pub_fig(pub_heat_labels(w, M, matrix(sprintf("%.0f", M), nrow(M)), size = 10),
+    "Cell-type composition by condition", "Share of each condition's cells in every cell type.")))
+}
+if (!is.null(lr) && nrow(lr) && all(c("source", "target", "N") %in% names(lr))) {
+  M <- as.matrix(dcast(lr, source ~ target, value.var = "N", fill = 0), rownames = "source")
+  o <- names(sort(rowSums(M) + colSums(M)[rownames(M)], decreasing = TRUE)); o <- intersect(o, intersect(rownames(M), colnames(M)))
+  M <- M[c(o, setdiff(rownames(M), o)), c(o, setdiff(colnames(M), o)), drop = FALSE]
+  w <- pub_heatmap(M, M, colourbar = "interactions", text_fmt = function(v) sprintf("%s interactions", pub_fmt(v)),
+                   height = max(380, 26 * nrow(M) + 200))
+  out <- c(out, list(pub_fig(plotly::layout(w, xaxis = list(title = list(text = "receiver")), yaxis = list(title = list(text = "sender"))),
+    "Who signals to whom",
+    "Number of significant ligand-receptor interactions from each sender (row) to each receiver (column), from the cell-communication stage. Counts reflect how many pairs pass, not their strength; the LIANA and CellChat reports rank the pairs themselves.")))
+}
+if (length(out)) htmltools::tagList(out) else htmltools::HTML("<p><i>No cross-stage tables were produced (the integration stage needs at least two analysis stages).</i></p>")
+```
+
+# How completely each stage joined {#sec-join}
+
+```{r join-text, results = 'asis'}
+if (!is.null(status)) pub_step(
+  what = "Each stage's per-cell result was joined onto the cohort by cell barcode.",
+  how = "<b>Matched</b>: cells whose barcode was found in the stage's table. <b>Usable</b>: matched cells that carry a real value (not NA or Inf). A stage that covers one compartment by design (meta-programs: malignant cells; trajectory: non-malignant) is expected to be partial; a stage that matched nothing at all is a barcode mismatch.")
+```
+
+```{r join-fig}
+if (!is.null(status) && nrow(status)) {
+  s <- status[order(-usable_pct)]
+  p <- plot_ly(s, y = ~stage, x = ~match_pct, type = "bar", orientation = "h", name = "matched", marker = list(color = "#9ec5ee"),
+               hovertext = sprintf("%s: %s of %s cells matched (%.1f%%)", s$stage, pub_fmt(s$matched), pub_fmt(s$total), s$match_pct), hoverinfo = "text") |>
+       add_trace(x = ~usable_pct, name = "usable", marker = list(color = "#2a78d6"),
+                 hovertext = sprintf("%s: %s usable (%.1f%%)", s$stage, pub_fmt(s$usable), s$usable_pct), hoverinfo = "text")
+  p <- plotly::layout(p, barmode = "group", yaxis = list(categoryorder = "array", categoryarray = rev(s$stage)))
+  htmltools::tagList(
+    pub_fig(pub_layout(p, xlab = "% of all cells", height = max(260, 46 * nrow(s) + 110),
+                       legend = list(orientation = "h", x = 0, y = 1.08), margin = list(l = 120, r = 20, t = 40, b = 50),
+                       xaxis = list(range = c(0, 105))),
+            "Cells each stage delivered", "Light bars: barcodes matched; dark bars: matched cells with a usable value."),
+    pub_table(status[, .(stage, joined, matched, `match %` = match_pct, usable, `usable %` = usable_pct, total, columns, file)],
+              "Stage join status", page = 15))
 }
 ```
 
-## Per-stage reports
+# Run provenance {#sec-provenance}
 
-```{r report-index, results = "asis"}
-if (length(reports)) {
-  idx <- data.table(report = basename(reports),
-                    stage  = basename(dirname(reports)),
-                    link   = sprintf('<a href="stages/%s">open</a>', basename(reports)))
-  setorder(idx, stage, report)
-  cat('<div class="table-scroll">')
-  print(kable(idx, format = "html", escape = FALSE))
-  cat('</div>')
-  cat("\n\n_Each stage's full notebook is copied alongside this file under `stages/`._\n")
-} else {
-  cat("\n_No stage reports were found._\n")
-}
+```{r prov-text, results = 'asis'}
+pub_step(what = "What was run, with which settings, so the analysis can be reproduced.",
+         how = "The command line and the resolved parameters (defaults plus everything set for this run). Use the search box to find a parameter.")
 ```
 
-## Run provenance
-
-```{r provenance, results = "asis"}
+```{r provenance}
+out <- list()
 if (!is.null(manifest)) {
-  flat <- data.table(field = names(manifest),
-                     value = vapply(manifest, function(v) paste(as.character(v), collapse = ", "), character(1)))
-  cat('<div class="table-scroll">')
-  print(kable(flat, format = "html"))
-  cat('</div>')
-} else {
-  cat("\n_No run manifest available._\n")
+  mf <- data.table(field = names(manifest), value = vapply(manifest, function(v) paste(as.character(v), collapse = ", "), character(1)))
+  out <- c(out, list(pub_table(mf, "Run", page = 25)))
 }
-```
-
-### Resource usage
-
-```{r resources, results = "asis"}
-if (length(trace_file)) {
-  tr <- tryCatch(fread(trace_file[1]), error = function(e) NULL)
-  if (!is.null(tr) && nrow(tr) && "process" %in% names(tr)) {
-    keep <- intersect(c("process", "status", "duration", "realtime", "peak_rss", "cpus", "attempt"), names(tr))
-    summ <- tr[, .(tasks = .N), by = process][order(-tasks)]
-    cat('<div class="table-scroll">')
-    print(kable(summ, format = "html"))
-    cat('</div>')
-  }
-} else {
-  cat("\n_No trace file was captured._\n")
+if (!is.null(rparams)) {
+  flat <- data.table(parameter = names(rparams),
+                     value = vapply(rparams, function(v) if (is.list(v)) toJSON(v, auto_unbox = TRUE) else paste(as.character(v), collapse = ", "), character(1)))
+  flat <- flat[!grepl("^(genomes|container_|image_)", parameter)][order(parameter)]
+  out <- c(out, list(pub_table(flat, "Resolved parameters", page = 15)))
 }
+if (!is.null(enabled)) {
+  en <- data.table(stage = names(enabled), enabled = vapply(enabled, isTRUE, logical(1)))
+  out <- c(out, list(pub_table(en, "Stages enabled for this run", page = 20)))
+}
+if (length(out)) htmltools::tagList(out)
 ```
 
-```{=html}
-</div>
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list(sprintf("integration/data/%s_master_object.RDS", params$project_name), "Seurat object with every stage's per-cell result joined on, prefixed by stage (<code>ann_</code>, <code>cnvinfercnv_</code>, <code>metaprog_</code>, <code>traj_</code>, ...)."),
+  list(sprintf("integration/data/%s_cell_table.csv", params$project_name), "The same per-cell metadata as a table, with UMAP coordinates."),
+  list("integration/data/stage_join_status.csv", "How many cells each stage contributed (the join figure above)."),
+  list("&lt;stage&gt;/report/", "Each stage's full report, linked from the stage table."))
 ```
+
+<details><summary>Session info</summary>
+
+```{r session-info}
+sessionInfo()
+```
+
+</details>

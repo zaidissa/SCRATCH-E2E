@@ -141,6 +141,7 @@ process RUN_MANIFEST {
     output:
         path "manifest/run_manifest.json", emit: manifest
         path "manifest/*.csv",             emit: tables, optional: true
+        path "manifest/resolved_params.json", emit: params_json, optional: true
 
     script:
         """
@@ -200,6 +201,8 @@ process MASTER_REPORT {
         path stage_reports, stageAs: 'inputs/reports/*'
         path stage_figures, stageAs: 'inputs/figures/*'
         path cross_data,   stageAs: 'inputs/cross/*'
+        // Per-cell table + stage join status from INTEGRATE_OBJECTS.
+        path cells,        stageAs: 'inputs/cells/*'
 
     output:
         // quarto renders the site into report/; master_report/ holds the
