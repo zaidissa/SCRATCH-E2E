@@ -1,457 +1,479 @@
 {
-    "ui": {},
-    "form": {
-        "title": "SCRATCH E2E",
+  "ui": {},
+  "form": {
+    "title": "SCRATCH E2E",
+    "type": "object",
+    "properties": {
+      "stage_range": {
+        "title": "Stages to run",
+        "type": "object",
+        "description": "The pipeline is one process. Pick where to start and where to stop; everything between runs in order, with the malignant and non-malignant arms fanning out after stratification.",
+        "properties": {
+          "data_type": {
+            "type": "string",
+            "title": "Data type",
+            "default": "Gene expression (scRNA-seq)",
+            "description": "CITE-seq (RNA + antibody libraries) runs alignment and QC only: the stages after QC rebuild the object from RNA and drop the antibody counts. The result is one RDS with every sample, RNA and ADT assays, after QC and doublet removal.",
+            "enum": [
+              "Gene expression (scRNA-seq)",
+              "CITE-seq (RNA + antibodies)"
+            ]
+          },
+          "tcr_analysis": {
+            "type": "string",
+            "title": "TCR analysis",
+            "default": "auto",
+            "description": "auto follows the stage range. Pick 'yes' with Start at 'align', Stop after 'align' and Modality 'TCR' to run VDJ QC and repertoire analysis on TCR libraries alone, with no gene expression.",
+            "enum": [
+              "auto",
+              "yes",
+              "no"
+            ]
+          },
+          "project_name": {
+            "type": "string",
+            "title": "Project name",
+            "default": "scratch",
+            "description": "Prefixes every output object and report, e.g. <project>_qc_dbl_singlet_object.RDS."
+          }
+        },
+        "dependencies": {
+          "data_type": {
+            "oneOf": [
+              {
+                "properties": {
+                  "data_type": {
+                    "enum": [
+                      "Gene expression (scRNA-seq)"
+                    ]
+                  },
+                  "from": {
+                    "type": "string",
+                    "title": "Start at",
+                    "default": "qc",
+                    "description": "align needs FASTQs and a ~15 GB cellranger reference. Starting anywhere after qc requires the matching input object below.",
+                    "enum": [
+                      "align",
+                      "qc",
+                      "cluster",
+                      "annotation",
+                      "cnv",
+                      "stratify",
+                      "metaprog",
+                      "batchcorrect",
+                      "trajectory",
+                      "cellcomm",
+                      "tme",
+                      "tcr",
+                      "integration"
+                    ]
+                  },
+                  "to": {
+                    "type": "string",
+                    "title": "Stop after",
+                    "default": "end",
+                    "description": "'end' runs through to the integration layer and the master report. 'align' stops after cellranger, which is the only range that works for a TCR-only run \u2014 QC and everything after it need gene expression.",
+                    "enum": [
+                      "end",
+                      "align",
+                      "qc",
+                      "cluster",
+                      "annotation",
+                      "cnv",
+                      "stratify",
+                      "metaprog",
+                      "batchcorrect",
+                      "trajectory",
+                      "cellcomm",
+                      "tme",
+                      "tcr",
+                      "integration"
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "data_type": {
+                    "enum": [
+                      "CITE-seq (RNA + antibodies)"
+                    ]
+                  },
+                  "from": {
+                    "type": "string",
+                    "title": "Start at",
+                    "default": "align",
+                    "description": "CITE-seq starts from FASTQs: the gene-expression and antibody libraries are counted together by cellranger.",
+                    "enum": [
+                      "align"
+                    ]
+                  },
+                  "to": {
+                    "type": "string",
+                    "title": "Stop after",
+                    "default": "qc",
+                    "description": "qc = counts, per-sample QC with antibody (ADT) QC, merge and doublet removal. align = counts only.",
+                    "enum": [
+                      "qc",
+                      "align"
+                    ]
+                  },
+                  "feature_reference": {
+                    "type": "string",
+                    "title": "Antibody feature reference (CSV)",
+                    "default": "",
+                    "description": "s3:// path to the cellranger feature reference: id,name,read,pattern,sequence,feature_type (Antibody Capture rows). Give each antibody library the modality ADT in the dataset's sample metadata, and either the same sample name as its gene-expression library or a gex_sample column naming it. QC filters on RNA only; the antibody counts are kept as the ADT assay."
+                  }
+                },
+                "required": [
+                  "feature_reference"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "entry_point": {
+        "title": "Entry point object",
+        "type": "object",
+        "description": "Only needed when starting after QC. Which one depends on where you start: cluster/annotation/cnv/stratify take the pre-split object; metaprog takes the malignant compartment; batchcorrect/trajectory/cellcomm/tme take the non-malignant one. Leave blank when starting from align or qc.",
+        "properties": {
+          "input_seurat_object": {
+            "type": "string",
+            "title": "Seurat object (pre-split)",
+            "description": "s3:// path to an .RDS from a previous run, e.g. <outdir>/<project>/annotation/data/*_annotated_object.RDS",
+            "default": ""
+          },
+          "input_tumor_object": {
+            "type": "string",
+            "title": "Malignant compartment",
+            "description": "s3:// path, for --from metaprog. Written by stratify as *_malignant_object.RDS",
+            "default": ""
+          },
+          "input_nonmalignant_object": {
+            "type": "string",
+            "title": "Non-malignant compartment",
+            "description": "s3:// path, for --from batchcorrect / trajectory / cellcomm / tme. Written by stratify as *_nonmalignant_object.RDS",
+            "default": ""
+          },
+          "input_bpcells_store": {
+            "type": "string",
+            "title": "On-disk counts folder (large cohorts only)",
+            "description": "s3:// path to the bpcells_counts folder from the SAME run as the object above: <outdir>/<project>/qc/data/bpcells_counts. Needed only when that run's cohort was too large to hold counts in memory (its clustering report says so). Leave blank otherwise.",
+            "default": ""
+          },
+          "input_bam_path": {
+            "type": "string",
+            "title": "Aligned BAM glob (optional)",
+            "description": "Leave blank: when the selected dataset contains cellranger BAMs, the glob is derived from it automatically. Fill it in only to point at BAMs in a different dataset. Numbat phases reads at heterozygous SNPs and cannot run without one; if none is found it self-disables with a warning.",
+            "default": ""
+          },
+          "input_vdj_contigs": {
+            "type": "string",
+            "title": "VDJ contigs glob (optional)",
+            "description": "s3:// glob of filtered_contig_annotations.csv. Required for the TCR stage when not starting from align.",
+            "default": ""
+          },
+          "input_exp_table": {
+            "type": "string",
+            "title": "Sample metadata table (optional)",
+            "description": "CSV with a `sample` column plus patient_id (and optionally timepoint, condition, batch, sample_type). Its `sample` values must equal the cellranger output directory names. Either an s3:// path, or a path inside this pipeline's repository starting with assets/ (for GBM1-DFCI3: assets/metadata/gbm1_dfci3_exp_table.csv). Blank = the input dataset's pipeline_info/samplesheet.valid.csv, which for a run started after align usually has NO patient_id -- and without patient_id Numbat runs per library instead of per patient.",
+            "default": ""
+          }
+        }
+      },
+      "reference": {
+        "title": "Reference and annotation",
         "type": "object",
         "properties": {
-            "stage_range": {
-                "title": "Stages to run",
-                "type": "object",
-                "description": "The pipeline is one process. Pick where to start and where to stop; everything between runs in order, with the malignant and non-malignant arms fanning out after stratification.",
-                "properties": {
-                    "data_type": {
-                        "type": "string",
-                        "title": "Data type",
-                        "default": "Gene expression (scRNA-seq)",
-                        "description": "CITE-seq (RNA + antibody libraries) runs alignment and QC only: the stages after QC rebuild the object from RNA and drop the antibody counts. The result is one RDS with every sample, RNA and ADT assays, after QC and doublet removal.",
-                        "enum": [
-                            "Gene expression (scRNA-seq)",
-                            "CITE-seq (RNA + antibodies)"
-                        ]
-                    },
-                    "tcr_analysis": {
-                        "type": "string",
-                        "title": "TCR analysis",
-                        "default": "auto",
-                        "description": "auto follows the stage range. Pick 'yes' with Start at 'align', Stop after 'align' and Modality 'TCR' to run VDJ QC and repertoire analysis on TCR libraries alone, with no gene expression.",
-                        "enum": [
-                            "auto",
-                            "yes",
-                            "no"
-                        ]
-                    },
-                    "project_name": {
-                        "type": "string",
-                        "title": "Project name",
-                        "default": "scratch",
-                        "description": "Prefixes every output object and report, e.g. <project>_qc_dbl_singlet_object.RDS."
-                    }
-                },
-                "dependencies": {
-                    "data_type": {
-                        "oneOf": [
-                            {
-                                "properties": {
-                                    "data_type": {
-                                        "enum": [
-                                            "Gene expression (scRNA-seq)"
-                                        ]
-                                    },
-                                    "from": {
-                                        "type": "string",
-                                        "title": "Start at",
-                                        "default": "qc",
-                                        "description": "align needs FASTQs and a ~15 GB cellranger reference. Starting anywhere after qc requires the matching input object below.",
-                                        "enum": [
-                                            "align",
-                                            "qc",
-                                            "cluster",
-                                            "annotation",
-                                            "cnv",
-                                            "stratify",
-                                            "metaprog",
-                                            "batchcorrect",
-                                            "trajectory",
-                                            "cellcomm",
-                                            "tme",
-                                            "tcr",
-                                            "integration"
-                                        ]
-                                    },
-                                    "to": {
-                                        "type": "string",
-                                        "title": "Stop after",
-                                        "default": "end",
-                                        "description": "'end' runs through to the integration layer and the master report. 'align' stops after cellranger, which is the only range that works for a TCR-only run \u2014 QC and everything after it need gene expression.",
-                                        "enum": [
-                                            "end",
-                                            "align",
-                                            "qc",
-                                            "cluster",
-                                            "annotation",
-                                            "cnv",
-                                            "stratify",
-                                            "metaprog",
-                                            "batchcorrect",
-                                            "trajectory",
-                                            "cellcomm",
-                                            "tme",
-                                            "tcr",
-                                            "integration"
-                                        ]
-                                    }
-                                }
-                            },
-                            {
-                                "properties": {
-                                    "data_type": {
-                                        "enum": [
-                                            "CITE-seq (RNA + antibodies)"
-                                        ]
-                                    },
-                                    "from": {
-                                        "type": "string",
-                                        "title": "Start at",
-                                        "default": "align",
-                                        "description": "CITE-seq starts from FASTQs: the gene-expression and antibody libraries are counted together by cellranger.",
-                                        "enum": [
-                                            "align"
-                                        ]
-                                    },
-                                    "to": {
-                                        "type": "string",
-                                        "title": "Stop after",
-                                        "default": "qc",
-                                        "description": "qc = counts, per-sample QC with antibody (ADT) QC, merge and doublet removal. align = counts only.",
-                                        "enum": [
-                                            "qc",
-                                            "align"
-                                        ]
-                                    },
-                                    "feature_reference": {
-                                        "type": "string",
-                                        "title": "Antibody feature reference (CSV)",
-                                        "default": "",
-                                        "description": "s3:// path to the cellranger feature reference: id,name,read,pattern,sequence,feature_type (Antibody Capture rows). Give each antibody library the modality ADT in the dataset's sample metadata, and either the same sample name as its gene-expression library or a gex_sample column naming it. QC filters on RNA only; the antibody counts are kept as the ADT assay."
-                                    }
-                                },
-                                "required": [
-                                    "feature_reference"
-                                ]
-                            }
-                        ]
-                    }
-                }
-            },
-            "entry_point": {
-                "title": "Entry point object",
-                "type": "object",
-                "description": "Only needed when starting after QC. Which one depends on where you start: cluster/annotation/cnv/stratify take the pre-split object; metaprog takes the malignant compartment; batchcorrect/trajectory/cellcomm/tme take the non-malignant one. Leave blank when starting from align or qc.",
-                "properties": {
-                    "input_seurat_object": {
-                        "type": "string",
-                        "title": "Seurat object (pre-split)",
-                        "description": "s3:// path to an .RDS from a previous run, e.g. <outdir>/<project>/annotation/data/*_annotated_object.RDS",
-                        "default": ""
-                    },
-                    "input_tumor_object": {
-                        "type": "string",
-                        "title": "Malignant compartment",
-                        "description": "s3:// path, for --from metaprog. Written by stratify as *_malignant_object.RDS",
-                        "default": ""
-                    },
-                    "input_nonmalignant_object": {
-                        "type": "string",
-                        "title": "Non-malignant compartment",
-                        "description": "s3:// path, for --from batchcorrect / trajectory / cellcomm / tme. Written by stratify as *_nonmalignant_object.RDS",
-                        "default": ""
-                    },
-                    "input_bpcells_store": {
-                        "type": "string",
-                        "title": "On-disk counts folder (large cohorts only)",
-                        "description": "s3:// path to the bpcells_counts folder from the SAME run as the object above: <outdir>/<project>/qc/data/bpcells_counts. Needed only when that run's cohort was too large to hold counts in memory (its clustering report says so). Leave blank otherwise.",
-                        "default": ""
-                    },
-                    "input_bam_path": {
-                        "type": "string",
-                        "title": "Aligned BAM glob (optional)",
-                        "description": "Leave blank: when the selected dataset contains cellranger BAMs, the glob is derived from it automatically. Fill it in only to point at BAMs in a different dataset. Numbat phases reads at heterozygous SNPs and cannot run without one; if none is found it self-disables with a warning.",
-                        "default": ""
-                    },
-                    "input_vdj_contigs": {
-                        "type": "string",
-                        "title": "VDJ contigs glob (optional)",
-                        "description": "s3:// glob of filtered_contig_annotations.csv. Required for the TCR stage when not starting from align.",
-                        "default": ""
-                    },
-                    "input_exp_table": {
-                        "type": "string",
-                        "title": "Sample metadata table (optional)",
-                        "description": "CSV with a `sample` column plus patient_id (and optionally timepoint, condition, batch, sample_type). Its `sample` values must equal the cellranger output directory names. Either an s3:// path, or a path inside this pipeline's repository starting with assets/ (for GBM1-DFCI3: assets/metadata/gbm1_dfci3_exp_table.csv). Blank = the input dataset's pipeline_info/samplesheet.valid.csv, which for a run started after align usually has NO patient_id -- and without patient_id Numbat runs per library instead of per patient.",
-                        "default": ""
-                    }
-                }
-            },
-            "reference": {
-                "title": "Reference and annotation",
-                "type": "object",
-                "properties": {
-                    "genome": {
-                        "type": "string",
-                        "title": "Genome",
-                        "default": "GRCh38",
-                        "enum": [
-                            "GRCh38",
-                            "GRCm39"
-                        ]
-                    },
-                    "organism": {
-                        "type": "string",
-                        "title": "Organism",
-                        "default": "human",
-                        "enum": [
-                            "human",
-                            "mouse"
-                        ]
-                    },
-                    "modality": {
-                        "type": "string",
-                        "title": "Modality",
-                        "default": "GEX",
-                        "description": "GEX+TCR also runs cellranger vdj and enables the TCR stage.",
-                        "enum": [
-                            "GEX",
-                            "TCR",
-                            "GEX+TCR"
-                        ]
-                    },
-                    "input_reference_object": {
-                        "type": "string",
-                        "title": "Azimuth reference object (optional)",
-                        "description": "s3:// path to a reference .RDS. Without it Azimuth is skipped and annotation falls back to scType.",
-                        "default": ""
-                    },
-                    "alignment_mode": {
-                        "type": "string",
-                        "title": "Alignment mode",
-                        "default": "standard",
-                        "description": "Only used when starting at align. standard = one row per sample; multi = hashtag-multiplexed, demultiplexed by cellranger multi; demux = pooled FASTQs, barcodes detected from the I1 index.",
-                        "enum": [
-                            "standard",
-                            "multi",
-                            "demux"
-                        ]
-                    },
-                    "tumor_type": {
-                        "type": "string",
-                        "title": "Tumour type",
-                        "default": "ovarian",
-                        "description": "Sets the scType marker database, the lineages that skip the state-level pass, the tumour-lineage label and the normal reference lineages together, so they always describe the same tumour. Any of those filled in below overrides its preset.",
-                        "enum": [
-                            "ovarian",
-                            "glioblastoma"
-                        ]
-                    },
-                    "annot_db": {
-                        "type": "string",
-                        "title": "scType marker database (override)",
-                        "description": "s3:// path to your own marker CSV (parent_level,cell_group,cell_annotation,markers). Leave blank to use the database for the tumour type above.",
-                        "default": ""
-                    },
-                    "annot_primary": {
-                        "type": "string",
-                        "title": "Primary annotator",
-                        "default": "sctype",
-                        "description": "Whose labels the CNV, stratification and communication stages read. Both annotators still run and both are reported. Azimuth contributes nothing unless a reference object is supplied.",
-                        "enum": [
-                            "sctype",
-                            "azimuth"
-                        ]
-                    },
-                    "annot_state_exclude": {
-                        "type": "string",
-                        "title": "Skip state-level annotation for (override)",
-                        "default": "",
-                        "description": "Semicolon-separated major classes that get no second, state-level pass. Leave blank to use the list for the tumour type above; only set it with your own marker database."
-                    }
-                }
-            },
-            "quality_control_parameters": {
-                "title": "Quality control",
-                "type": "object",
-                "properties": {
-                    "qc_thr_estimate_n_cells": {
-                        "type": "integer",
-                        "default": 300,
-                        "title": "Estimated number of cells"
-                    },
-                    "qc_thr_mean_reads_per_cells": {
-                        "type": "integer",
-                        "default": 25000,
-                        "title": "Mean reads per cell"
-                    },
-                    "qc_thr_median_genes_per_cell": {
-                        "type": "integer",
-                        "default": 900,
-                        "title": "Median genes per cell"
-                    },
-                    "qc_thr_median_umi_per_cell": {
-                        "type": "integer",
-                        "default": 1000,
-                        "title": "Median UMI per cell"
-                    },
-                    "qc_thr_n_feature_rna_min": {
-                        "type": "integer",
-                        "default": 300,
-                        "title": "Min features per cell"
-                    },
-                    "qc_thr_n_feature_rna_max": {
-                        "type": "integer",
-                        "default": 7500,
-                        "title": "Max features per cell"
-                    },
-                    "qc_thr_percent_mito": {
-                        "type": "integer",
-                        "default": 25,
-                        "title": "Max percent mitochondrial"
-                    },
-                    "qc_thr_n_observed_cells": {
-                        "type": "integer",
-                        "default": 300,
-                        "title": "Min observed cells to pass"
-                    }
-                }
-            },
-            "ambient_rna": {
-                "title": "Ambient RNA (CellBender)",
-                "type": "object",
-                "description": "Ambient transcripts from lysed cells end up in every droplet. The method is chosen below; CellBender estimates the background from empty droplets in the RAW matrix, DecontX from the cell matrix itself. Expected cells and total droplets are derived PER SAMPLE from each library's own UMI curve, so they are deliberately not exposed here.",
-                "properties": {
-                    "ambient_method": {
-                        "type": "string",
-                        "title": "Method",
-                        "default": "cellbender",
-                        "description": "cellbender is the most precise background estimate published, and the slowest: about 6 h per library on CPU at 150 epochs, and 4-lane libraries have taken days. decontx is variational EM over the cell matrix, needs no GPU and no empty droplets; benchmarks place the two in the same performing band. 'Skip ambient RNA removal' below overrides this and runs neither.",
-                        "enum": [
-                            "cellbender",
-                            "decontx"
-                        ]
-                    },
-                    "skip_cellbender": {
-                        "type": "boolean",
-                        "title": "Skip ambient RNA removal",
-                        "default": false,
-                        "description": "On this cohort it cut the share of non-plasma cells carrying any immunoglobulin from 22.5% to 12.3%, and raised inferCNV/Numbat agreement from 92.2% to 95.5%."
-                    },
-                    "cellbender_cuda": {
-                        "type": "boolean",
-                        "title": "Use GPU",
-                        "default": false,
-                        "description": "Enable on a GPU queue. On CPU this step costs roughly 135 s per epoch at 33k droplets, so about 6 h per sample at the default 150 epochs."
-                    },
-                    "cellbender_epochs": {
-                        "type": "integer",
-                        "default": 150,
-                        "title": "Epochs"
-                    },
-                    "cellbender_fpr": {
-                        "type": "number",
-                        "default": 0.01,
-                        "title": "False positive rate"
-                    },
-                    "cellbender_skip_samples": {
-                        "type": "string",
-                        "title": "Skip CellBender for these samples",
-                        "default": "",
-                        "description": "Comma-separated exact sample names to analyse without ambient-RNA removal, using cellranger's filtered matrix. For a library CellBender cannot finish on CPU. Each skipped sample's QC report says it was not corrected. Blank = none skipped."
-                    }
-                }
-            },
-            "cnv_parameters": {
-                "title": "CNV and stratification",
-                "type": "object",
-                "properties": {
-                    "cnv_caller_priority": {
-                        "type": "string",
-                        "title": "Preferred caller",
-                        "default": "numbat",
-                        "description": "Which caller wins when the two disagree.",
-                        "enum": [
-                            "numbat",
-                            "infercnv"
-                        ]
-                    },
-                    "stratify_infercnv_sd": {
-                        "type": "number",
-                        "title": "inferCNV threshold (SDs above reference)",
-                        "default": 2,
-                        "description": "Calibrated against Numbat on HGSOC. At 3 the cutoff sat above the entire epithelial block and inferCNV called nothing malignant."
-                    },
-                    "cnv_infercnv_scope": {
-                        "type": "string",
-                        "title": "inferCNV: per patient or whole cohort",
-                        "default": "patient",
-                        "enum": [
-                            "patient",
-                            "cohort"
-                        ],
-                        "description": "patient (recommended): one inferCNV run per individual (patient_id), against that individual's own normal cells, merged into one table; up to 5,000 cells per cell type per patient. cohort: one run over all patients pooled, up to 7,500 cells per cell type in total, which averages different tumours into one profile."
-                    },
-                    "cnv_infercnv_max_cells_per_group": {
-                        "type": "integer",
-                        "title": "inferCNV: cells per cell type",
-                        "default": 0,
-                        "description": "0 = automatic (5,000 per patient, or 7,500 for the whole cohort). Groups above this are sampled evenly across samples; unsampled cells get no inferCNV score and rely on Numbat. -1 = no cap."
-                    },
-                    "numbat_germline_vcfs": {
-                        "type": "string",
-                        "title": "Germline WGS VCFs for Numbat (CSV, optional)",
-                        "default": "",
-                        "description": "s3:// path to a CSV with columns patient_id, vcf, sample (sample only when a VCF holds several people). Each listed patient is phased on its WGS het and hom-alt SNPs (hg38, PASS, DP>=10, GQ>=20) instead of hets inferred from the scRNA, which loses germline hets inside tumour LOH. Checked against the scRNA before use: a VCF from the wrong person stops that patient. Blank = infer from the scRNA for everyone."
-                    }
-                }
-            },
-            "downstream": {
-                "title": "Downstream stages",
-                "type": "object",
-                "properties": {
-                    "metaprog_nmf_engine": {
-                        "type": "string",
-                        "title": "NMF engine",
-                        "default": "python",
-                        "description": "The python engine is markedly faster and leaner than the R package for the same rank sweep.",
-                        "enum": [
-                            "python",
-                            "r"
-                        ]
-                    },
-                    "bc_integration_method": {
-                        "type": "string",
-                        "title": "Batch correction method",
-                        "default": "all",
-                        "description": "'all' runs CCA, RPCA, Harmony and MNN and selects on a composite score. The report states the winning margin as a share of the spread, so a weakly supported choice is visible.",
-                        "enum": [
-                            "all",
-                            "cca",
-                            "rpca",
-                            "harmony",
-                            "mnn"
-                        ]
-                    },
-                    "skip_cellcomm": {
-                        "type": "boolean",
-                        "default": false,
-                        "title": "Skip cell communication"
-                    },
-                    "skip_tme": {
-                        "type": "boolean",
-                        "default": false,
-                        "title": "Skip TME characterisation"
-                    },
-                    "skip_celltypist": {
-                        "type": "boolean",
-                        "title": "Skip CellTypist",
-                        "default": true,
-                        "description": "Off by default: its Jupyter kernel never answers under emulation locally. It may well work here on native x86 \u2014 worth trying once."
-                    },
-                    "annot_celltypist_model": {
-                        "type": "string",
-                        "title": "CellTypist model",
-                        "default": "Immune_All_Low.pkl",
-                        "description": "Immune_All_Low is IMMUNE-ONLY: on a tumour dataset it labels epithelial and stromal cells as immune subtypes. Pick a model matching the tissue, e.g. Human_Lung_Atlas.pkl."
-                    }
-                }
-            }
+          "genome": {
+            "type": "string",
+            "title": "Genome",
+            "default": "GRCh38",
+            "enum": [
+              "GRCh38",
+              "GRCm39"
+            ]
+          },
+          "organism": {
+            "type": "string",
+            "title": "Organism",
+            "default": "human",
+            "enum": [
+              "human",
+              "mouse"
+            ]
+          },
+          "modality": {
+            "type": "string",
+            "title": "Modality",
+            "default": "GEX",
+            "description": "GEX+TCR also runs cellranger vdj and enables the TCR stage.",
+            "enum": [
+              "GEX",
+              "TCR",
+              "GEX+TCR"
+            ]
+          },
+          "input_reference_object": {
+            "type": "string",
+            "title": "Azimuth reference object (optional)",
+            "description": "s3:// path to a reference .RDS. Without it Azimuth is skipped and annotation falls back to scType.",
+            "default": ""
+          },
+          "alignment_mode": {
+            "type": "string",
+            "title": "Alignment mode",
+            "default": "standard",
+            "description": "Only used when starting at align. standard = one row per sample; multi = hashtag-multiplexed, demultiplexed by cellranger multi; demux = pooled FASTQs, barcodes detected from the I1 index.",
+            "enum": [
+              "standard",
+              "multi",
+              "demux"
+            ]
+          },
+          "tumor_type": {
+            "type": "string",
+            "title": "Tumour type",
+            "default": "ovarian",
+            "description": "Sets the scType marker database, the lineages that skip the state-level pass, the tumour-lineage label and the normal reference lineages together, so they always describe the same tumour. Any of those filled in below overrides its preset.",
+            "enum": [
+              "ovarian",
+              "glioblastoma"
+            ]
+          },
+          "annot_db": {
+            "type": "string",
+            "title": "scType marker database (override)",
+            "description": "s3:// path to your own marker CSV (parent_level,cell_group,cell_annotation,markers). Leave blank to use the database for the tumour type above.",
+            "default": ""
+          },
+          "annot_primary": {
+            "type": "string",
+            "title": "Primary annotator",
+            "default": "sctype",
+            "description": "Whose labels the CNV, stratification and communication stages read. Both annotators still run and both are reported. Azimuth contributes nothing unless a reference object is supplied.",
+            "enum": [
+              "sctype",
+              "azimuth"
+            ]
+          },
+          "annot_state_exclude": {
+            "type": "string",
+            "title": "Skip state-level annotation for (override)",
+            "default": "",
+            "description": "Semicolon-separated major classes that get no second, state-level pass. Leave blank to use the list for the tumour type above; only set it with your own marker database."
+          }
         }
+      },
+      "quality_control_parameters": {
+        "title": "Quality control",
+        "type": "object",
+        "properties": {
+          "qc_thr_estimate_n_cells": {
+            "type": "integer",
+            "default": 300,
+            "title": "Estimated number of cells"
+          },
+          "qc_thr_mean_reads_per_cells": {
+            "type": "integer",
+            "default": 25000,
+            "title": "Mean reads per cell"
+          },
+          "qc_thr_median_genes_per_cell": {
+            "type": "integer",
+            "default": 900,
+            "title": "Median genes per cell"
+          },
+          "qc_thr_median_umi_per_cell": {
+            "type": "integer",
+            "default": 1000,
+            "title": "Median UMI per cell"
+          },
+          "qc_thr_n_feature_rna_min": {
+            "type": "integer",
+            "default": 300,
+            "title": "Min features per cell"
+          },
+          "qc_thr_n_feature_rna_max": {
+            "type": "integer",
+            "default": 7500,
+            "title": "Max features per cell"
+          },
+          "qc_thr_percent_mito": {
+            "type": "integer",
+            "default": 25,
+            "title": "Max percent mitochondrial"
+          },
+          "qc_thr_n_observed_cells": {
+            "type": "integer",
+            "default": 300,
+            "title": "Min observed cells to pass"
+          }
+        }
+      },
+      "ambient_rna": {
+        "title": "Ambient RNA (CellBender)",
+        "type": "object",
+        "description": "Ambient transcripts from lysed cells end up in every droplet. The method is chosen below; CellBender estimates the background from empty droplets in the RAW matrix, DecontX from the cell matrix itself. Expected cells and total droplets are derived PER SAMPLE from each library's own UMI curve, so they are deliberately not exposed here.",
+        "properties": {
+          "ambient_method": {
+            "type": "string",
+            "title": "Method",
+            "default": "cellbender",
+            "description": "cellbender is the most precise background estimate published, and the slowest: about 6 h per library on CPU at 150 epochs, and 4-lane libraries have taken days. decontx is variational EM over the cell matrix, needs no GPU and no empty droplets; benchmarks place the two in the same performing band. 'Skip ambient RNA removal' below overrides this and runs neither.",
+            "enum": [
+              "cellbender",
+              "decontx"
+            ]
+          },
+          "skip_cellbender": {
+            "type": "boolean",
+            "title": "Skip ambient RNA removal",
+            "default": false,
+            "description": "On this cohort it cut the share of non-plasma cells carrying any immunoglobulin from 22.5% to 12.3%, and raised inferCNV/Numbat agreement from 92.2% to 95.5%."
+          },
+          "cellbender_cuda": {
+            "type": "boolean",
+            "title": "Use GPU",
+            "default": false,
+            "description": "Enable on a GPU queue. On CPU this step costs roughly 135 s per epoch at 33k droplets, so about 6 h per sample at the default 150 epochs."
+          },
+          "cellbender_epochs": {
+            "type": "integer",
+            "default": 150,
+            "title": "Epochs"
+          },
+          "cellbender_fpr": {
+            "type": "number",
+            "default": 0.01,
+            "title": "False positive rate"
+          },
+          "cellbender_skip_samples": {
+            "type": "string",
+            "title": "Skip CellBender for these samples",
+            "default": "",
+            "description": "Comma-separated exact sample names to analyse without ambient-RNA removal, using cellranger's filtered matrix. For a library CellBender cannot finish on CPU. Each skipped sample's QC report says it was not corrected. Blank = none skipped."
+          }
+        }
+      },
+      "cnv_parameters": {
+        "title": "CNV and stratification",
+        "type": "object",
+        "properties": {
+          "cnv_caller_priority": {
+            "type": "string",
+            "title": "Preferred caller",
+            "default": "numbat",
+            "description": "Which caller wins when the two disagree.",
+            "enum": [
+              "numbat",
+              "infercnv"
+            ]
+          },
+          "stratify_infercnv_sd": {
+            "type": "number",
+            "title": "inferCNV threshold (SDs above reference)",
+            "default": 2,
+            "description": "Calibrated against Numbat on HGSOC. At 3 the cutoff sat above the entire epithelial block and inferCNV called nothing malignant."
+          },
+          "cnv_infercnv_scope": {
+            "type": "string",
+            "title": "inferCNV: per patient or whole cohort",
+            "default": "patient",
+            "enum": [
+              "patient",
+              "cohort"
+            ],
+            "description": "patient (recommended): one inferCNV run per individual (patient_id), against that individual's own normal cells, merged into one table; up to 5,000 cells per cell type per patient. cohort: one run over all patients pooled, up to 7,500 cells per cell type in total, which averages different tumours into one profile."
+          },
+          "cnv_infercnv_max_cells_per_group": {
+            "type": "integer",
+            "title": "inferCNV: cells per cell type",
+            "default": 0,
+            "description": "0 = automatic (5,000 per patient, or 7,500 for the whole cohort). Groups above this are sampled evenly across samples; unsampled cells get no inferCNV score and rely on Numbat. -1 = no cap."
+          },
+          "numbat_germline_vcfs": {
+            "type": "string",
+            "title": "Germline WGS VCFs for Numbat (CSV, optional)",
+            "default": "",
+            "description": "s3:// path to a CSV with columns patient_id, vcf, sample (sample only when a VCF holds several people). Each listed patient is phased on its WGS het and hom-alt SNPs (hg38, PASS, DP>=10, GQ>=20) instead of hets inferred from the scRNA, which loses germline hets inside tumour LOH. Checked against the scRNA before use: a VCF from the wrong person stops that patient. Blank = infer from the scRNA for everyone."
+          },
+          "numbat_gene_min_frac": {
+            "type": "number",
+            "title": "Numbat gene filter: minimum fraction of cells expressing a gene",
+            "default": 0.01,
+            "minimum": 0,
+            "maximum": 0.5,
+            "description": "Genes detected in fewer than this fraction of an individual's cells (and HLA genes) are removed before Numbat. 0.01 = 1% (default, very light: Numbat's own filter already drops most such genes). Raise to ~0.05 to cut the smoothing memory by roughly a third, at a small cost in resolution for events carried by genes expressed in only a few cells. 0 turns it off."
+          },
+          "numbat_min_snp_reads": {
+            "type": "integer",
+            "title": "Numbat cell filter: minimum SNP reads per cell (first attempt)",
+            "default": 0,
+            "minimum": 0,
+            "description": "Cells with fewer reads over heterozygous SNPs are left out of Numbat from the FIRST attempt (they get no Numbat call; stratification uses inferCNV / the annotation for them). 0 (default) keeps every cell on the first attempt. Try 10-20 for very large individuals."
+          },
+          "numbat_retry_min_snp_reads": {
+            "type": "integer",
+            "title": "Numbat cell filter on a retry: minimum SNP reads per cell",
+            "default": 20,
+            "minimum": 0,
+            "description": "Applied only when an individual's first Numbat attempt failed (usually memory): the retry leaves out cells below this many SNP reads. 0 disables the retry filter. If the first-attempt value above is higher, that value is used."
+          }
+        }
+      },
+      "downstream": {
+        "title": "Downstream stages",
+        "type": "object",
+        "properties": {
+          "metaprog_nmf_engine": {
+            "type": "string",
+            "title": "NMF engine",
+            "default": "python",
+            "description": "The python engine is markedly faster and leaner than the R package for the same rank sweep.",
+            "enum": [
+              "python",
+              "r"
+            ]
+          },
+          "bc_integration_method": {
+            "type": "string",
+            "title": "Batch correction method",
+            "default": "all",
+            "description": "'all' runs CCA, RPCA, Harmony and MNN and selects on a composite score. The report states the winning margin as a share of the spread, so a weakly supported choice is visible.",
+            "enum": [
+              "all",
+              "cca",
+              "rpca",
+              "harmony",
+              "mnn"
+            ]
+          },
+          "skip_cellcomm": {
+            "type": "boolean",
+            "default": false,
+            "title": "Skip cell communication"
+          },
+          "skip_tme": {
+            "type": "boolean",
+            "default": false,
+            "title": "Skip TME characterisation"
+          },
+          "skip_celltypist": {
+            "type": "boolean",
+            "title": "Skip CellTypist",
+            "default": true,
+            "description": "Off by default: its Jupyter kernel never answers under emulation locally. It may well work here on native x86 \u2014 worth trying once."
+          },
+          "annot_celltypist_model": {
+            "type": "string",
+            "title": "CellTypist model",
+            "default": "Immune_All_Low.pkl",
+            "description": "Immune_All_Low is IMMUNE-ONLY: on a tumour dataset it labels epithelial and stromal cells as immune subtypes. Pick a model matching the tissue, e.g. Human_Lung_Atlas.pkl."
+          }
+        }
+      }
     }
+  }
 }

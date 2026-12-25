@@ -421,6 +421,70 @@ message(sprintf("[%s] phylogeny seed: %s", group_id,
 # scaled linearly by cell count, after reserving a base for the parent.
 # The BLAS distance step uses threads (OPENBLAS_NUM_THREADS), not forks, so it
 # keeps every CPU. NUMBAT_NCORES (a number) overrides; 'auto' computes.
+# ---------------------------------------------------------------------------
+# Size reduction, so a whole individual can stay pooled in one run.
+#
+# Filter 1 (always on): genes detected in fewer than NUMBAT_GENE_MIN_FRAC of this
+# group's cells, and HLA genes, are dropped from the expression matrix. Numbat
+# smooths a DENSE genes x cells matrix (DFCI4: 12,388 x 176,747 = 2.2e9 values,
+# ~17 GB a copy), so genes are the cheapest lever. A gene seen in <1% of cells
+# carries almost no per-cell evidence, segments are called over many genes, and
+# the allele channel (heterozygous SNPs) is untouched; HLA is removed because
+# its polymorphism reads as allelic imbalance. Short focal events covered by few
+# genes are the ones that can lose support.
+#
+# Filter 2 (retry only): cells with fewer than NUMBAT_CELL_MIN_SNP_READS reads
+# over heterozygous SNPs are dropped. Set by the pipeline only when the first
+# attempt failed (task.attempt > 1). Their call would be close to the prior; they
+# get no Numbat call and STRATIFY uses the other callers for them.
+#
+# Starting-cluster shortcuts (init_dist = pca) are deliberately NOT used here:
+# they change which subclones the first round can separate.
+# Every count is written to <group>/numbat_input_filters.tsv and the report.
+gene_min_frac <- suppressWarnings(as.numeric(Sys.getenv("NUMBAT_GENE_MIN_FRAC", "0.01")))
+if (is.na(gene_min_frac) || gene_min_frac < 0) gene_min_frac <- 0
+cell_min_reads <- suppressWarnings(as.integer(Sys.getenv("NUMBAT_CELL_MIN_SNP_READS", "0")))
+if (is.na(cell_min_reads) || cell_min_reads < 0) cell_min_reads <- 0L
+f_genes0 <- nrow(count_mat); f_cells0 <- ncol(count_mat)
+dir.create(out_sub, recursive = TRUE, showWarnings = FALSE)
+n_hla <- 0L; n_lowgene <- 0L; n_lowcell <- 0L
+{
+  det <- Matrix::rowSums(count_mat > 0) / ncol(count_mat)
+  hla <- grepl("^HLA-", rownames(count_mat))
+  keep_g <- det >= gene_min_frac & !hla
+  n_hla <- sum(hla); n_lowgene <- sum(det < gene_min_frac & !hla)
+  count_mat <- count_mat[keep_g, , drop = FALSE]
+  if (!is.null(ref) && !is.null(rownames(ref)))
+    ref <- ref[intersect(rownames(ref), rownames(count_mat)), , drop = FALSE]
+}
+if (cell_min_reads > 0L) {
+  dp <- df_allele[, .(dp = sum(as.numeric(DP), na.rm = TRUE)), by = cell]
+  dp_all <- setNames(rep(0, ncol(count_mat)), colnames(count_mat))
+  hit <- intersect(dp$cell, names(dp_all)); dp_all[hit] <- dp$dp[match(hit, dp$cell)]
+  keep_c <- names(dp_all)[dp_all >= cell_min_reads]
+  n_lowcell <- ncol(count_mat) - length(keep_c)
+  count_mat <- count_mat[, keep_c, drop = FALSE]
+  df_allele <- df_allele[cell %in% keep_c]
+  data.table::fwrite(data.table(cell = names(dp_all)[dp_all < cell_min_reads], snp_reads = dp_all[dp_all < cell_min_reads]),
+                     file.path(out_sub, "numbat_cells_removed_low_snp_coverage.tsv"), sep = "\t")
+}
+data.table::fwrite(data.table(
+  group = group_id, genes_before = f_genes0, genes_after = nrow(count_mat),
+  genes_removed_low_detection = n_lowgene, genes_removed_hla = n_hla, gene_min_detect_frac = gene_min_frac,
+  cells_before = f_cells0, cells_after = ncol(count_mat), cells_removed_low_snp_reads = n_lowcell,
+  cell_min_snp_reads = cell_min_reads,
+  dense_values_before = as.numeric(f_genes0) * f_cells0, dense_values_after = as.numeric(nrow(count_mat)) * ncol(count_mat)),
+  file.path(out_sub, "numbat_input_filters.tsv"), sep = "\t")
+message(sprintf(paste("[%s] input filters: genes %s -> %s (%s below %.1f%% detection, %s HLA);",
+                      "cells %s -> %s (%s below %d SNP reads%s)"),
+                group_id, format(f_genes0, big.mark = ","), format(nrow(count_mat), big.mark = ","),
+                format(n_lowgene, big.mark = ","), 100 * gene_min_frac, n_hla,
+                format(f_cells0, big.mark = ","), format(ncol(count_mat), big.mark = ","),
+                format(n_lowcell, big.mark = ","), cell_min_reads, if (cell_min_reads > 0L) "" else "; cell filter off"))
+if (ncol(count_mat) < min_cells)
+  emit_empty(outdir, group_id, sprintf("%d cells remain after the input filters, below --numbat_min_cells=%d.",
+                                       ncol(count_mat), min_cells))
+
 mem_gb <- suppressWarnings(as.numeric(Sys.getenv("NUMBAT_MEM_GB", "")))
 nc_env <- Sys.getenv("NUMBAT_NCORES", "auto")
 if (nc_env != "auto" && nzchar(nc_env)) {
