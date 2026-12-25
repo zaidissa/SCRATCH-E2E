@@ -1,19 +1,22 @@
 ---
-title: "SCRATCH-E2E — Tumour microenvironment characterisation"
+title: "Tumour microenvironment"
+subtitle: "SCRATCH · TME stage"
 execute:
   freeze: false
   cache: false
+  echo: false
   warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
-    toc-depth: 3
+    toc-location: left
+    toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    fig-format: png
-    fig-dpi: 300
-    fig-align: center
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   seurat_object: null
   project_name: "project"
@@ -36,12 +39,12 @@ params:
 
 ```{r scratch-viz-setup, include=FALSE}
 # Publication figure system: house theme, validated colour-vision-safe palette,
-# and vector (PDF) output alongside every raster figure. Applied globally, so
-# the plotting code below needs no changes. Guarded: if the library is not
-# staged, the notebook renders exactly as it did before.
+# vector (PDF) output alongside every raster figure, and the report design
+# system (scratch_pub.R). Guarded: if the library is not staged, the analysis
+# still runs.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -109,20 +112,26 @@ fold_other <- function(x, k) {
   keep <- names(sort(table(x), decreasing = TRUE))[seq_len(min(k, length(unique(x))))]
   factor(ifelse(x %in% keep, x, "Other"), levels = c(keep, "Other"))
 }
-note <- function(...) cat("\n_", ..., "_\n\n", sep = "")
+# Messages that the old notebook printed inline are collected here and shown in
+# the section they belong to.
+.msg <- list()
+note <- function(...) invisible(paste0(...))
 save_fig <- function(p, n, w = 9, h = 5.5) {
   ggsave(file.path("figures", paste0(n, ".png")), p, width = w, height = h, dpi = 400); p
 }
+# Findings raised by the analysis chunks, rendered later in their own section
+# (scratch_finding() needs an asis chunk to become markup).
+.fnd <- list()
+# Presence test for objects created by the analysis chunks. Scoped to the knit
+# environment: a bare exists("div") is TRUE everywhere because htmltools::div
+# is on the search path.
+.ENV <- environment()
+.has <- function(x) exists(x, envir = .ENV, inherits = FALSE)
+.defer_finding <- function(key, text, type = "note", title = NULL)
+  .fnd[[key]] <<- list(text = text, type = type, title = title)
 ```
 
-## Scope
-
-This runs on the **batch-corrected non-malignant compartment** produced by the
-stratification step. Malignant cells are analysed separately by the metaprogram
-stage; excluding them here is what makes composition comparable between
-patients, since tumour content otherwise dominates every proportion.
-
-```{r load}
+```{r load, results = "hide"}
 stopifnot(!is.null(params$seurat_object))
 obj <- readRDS(params$seurat_object)
 cat("Non-malignant compartment:", ncol(obj), "cells x", nrow(obj), "features\n")
@@ -145,10 +154,7 @@ if (is.na(col_ct)) stop("No cell-type annotation column found; TME characterisat
 meta[, ct := fold_other(get(col_ct), as.integer(params$top_n_celltypes))]
 ```
 
-## Composition
-
-```{r composition-sample, fig.width = 10, fig.height = 5.5}
-#| warning: false
+```{r composition-sample, results = "hide"}
 if (!is.na(col_smp)) {
   comp <- meta[, .N, by = .(smp = get(col_smp), ct)][, frac := N / sum(N), by = smp]
   fwrite(comp, "data/tme_composition_by_sample.csv")
@@ -163,46 +169,11 @@ if (!is.na(col_smp)) {
          subtitle = "Non-malignant cells only", x = NULL, y = "share of cells") +
     theme_scratch() + theme(axis.text.x = element_text(angle = 40, hjust = 1))
   invisible(save_fig(p, "tme_composition_by_sample", 10, 5.5))
-
-  # ...but 39 samples lined up along an axis is unreadable however well it is
-  # scaled. In the REPORT, drive one plot from a sample dropdown instead: one
-  # control at any cohort size, multi-select, and one copy of the data in the
-  # page. Falls back to the static figure when crosstalk/plotly are absent.
-  shown <- if (exists("scratch_shared") && exists("scratch_filter")) {
-    comp_df <- as.data.frame(comp)
-    comp_df$sample <- as.character(comp_df$smp)
-    comp_df$hover  <- sprintf("%s<br>%s: %.1f%% (%d cells)",
-                              comp_df$sample, as.character(comp_df$ct),
-                              100 * comp_df$frac, comp_df$N)
-    sd <- scratch_shared(comp_df, key = "sample", group = "tme_comp")
-    if (inherits(sd, "SharedData") && requireNamespace("plotly", quietly = TRUE)) {
-      # plot_ly rather than ggplot + ggplotly: current ggplot2's fortify()
-      # rejects a crosstalk SharedData outright ("dim(data) must return an
-      # integer of length 2"), so the ggplot route cannot carry the linkage.
-      # plot_ly consumes SharedData natively.
-      lv <- levels(factor(comp_df$ct))
-      pp <- plotly::layout(
-        plotly::plot_ly(sd, x = ~sample, y = ~frac, color = ~ct,
-                        colors = pal_scratch(length(lv)),
-                        type = "bar", text = ~hover, hoverinfo = "text"),
-        barmode = "stack",
-        yaxis  = list(tickformat = ".0%", title = "share of cells"),
-        xaxis  = list(title = ""),
-        legend = list(title = list(text = "cell type")))
-      htmltools::tagList(
-        scratch_filter(sd, "sample", label = "Sample", type = "select"), pp)
-    } else NULL
-  } else NULL
-
-  if (is.null(shown)) {
-    cat("\n_Interactive view unavailable (crosstalk/plotly not installed); ",
-        "showing the static figure._\n\n", sep = "")
-    print(p)
-  } else shown
-} else note("No sample column; per-sample composition skipped.")
+  comp_smp <- copy(comp)
+} else .msg$composition_sample <- note("No sample column; per-sample composition skipped.")
 ```
 
-```{r composition-condition, fig.width = 9, fig.height = 5.5}
+```{r composition-condition, results = "hide"}
 if (!is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
   comp <- meta[, .N, by = .(cond = get(col_cond), ct)][, frac := N / sum(N), by = cond]
   fwrite(comp, "data/tme_composition_by_condition.csv")
@@ -213,13 +184,12 @@ if (!is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
     scale_y_continuous(labels = percent_format(accuracy = 1), expand = expansion(mult = c(0, .02))) +
     labs(title = "Microenvironment composition by condition", x = NULL, y = "share of cells") +
     theme_scratch()
-  print(save_fig(p, "tme_composition_by_condition"))
-} else note("Fewer than two conditions; comparison skipped.")
+  invisible(save_fig(p, "tme_composition_by_condition"))
+  comp_cond <- copy(comp)
+} else .msg$composition_condition <- note("Fewer than two conditions; comparison skipped.")
 ```
 
-## Differential abundance
-
-```{r abundance, fig.width = 9, fig.height = 5}
+```{r abundance, results = "hide"}
 # Per-sample proportions are the unit of analysis: testing per cell would treat
 # thousands of cells from one patient as independent observations.
 if (!is.na(col_smp) && !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
@@ -264,7 +234,6 @@ if (!is.na(col_smp) && !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
   res <- merge(omni, means, by = "ct")
   setorder(res, padj, na.last = TRUE)
   fwrite(res, "data/tme_differential_abundance.csv")
-  knitr::kable(res, digits = 4)
 
   # Every pairwise contrast, so an omnibus hit can be attributed to a pair.
   if (length(conds) > 2) {
@@ -286,6 +255,7 @@ if (!is.na(col_smp) && !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
 
   # Plot: two groups -> signed fold change; more -> proportion heatmap with the
   # omnibus result marked, since a single log2FC has no meaning across >2 levels.
+  fc <- NULL; hm <- NULL
   if (length(conds) == 2 && nrow(res[is.finite(p)])) {
     fc <- merge(full[, .(m = mean(frac)), by = .(ct, cond)][, dcast(.SD, ct ~ cond, value.var = "m")],
                 res[, .(ct, padj)], by = "ct")
@@ -300,7 +270,7 @@ if (!is.na(col_smp) && !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
            subtitle = "Per-sample proportions, Wilcoxon, BH-adjusted; * = padj < 0.05",
            x = NULL, y = sprintf("log2 fold change (%s / %s)", conds[2], conds[1])) +
       theme_scratch()
-    print(save_fig(p, "tme_differential_abundance"))
+    invisible(save_fig(p, "tme_differential_abundance"))
   } else if (length(conds) > 2) {
     hm <- full[, .(m = mean(frac)), by = .(ct, cond)]
     hm <- merge(hm, res[, .(ct, padj)], by = "ct")
@@ -315,47 +285,27 @@ if (!is.na(col_smp) && !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
            subtitle = "Mean per-sample proportion; * = Kruskal-Wallis padj < 0.05 across all groups",
            x = NULL, y = NULL) +
       theme_scratch() + theme(panel.grid = element_blank())
-    print(save_fig(p, "tme_differential_abundance", 9, 5.5))
+    invisible(save_fig(p, "tme_differential_abundance", 9, 5.5))
   }
 
-  scratch_finding(paste0(
+  .defer_finding("screen", paste0(
     "Proportions are **compositional** (they sum to 1), so one population expanding ",
     "mechanically shrinks the others. These rank-based tests do not model that — ",
-    "treat this table as a **screen**. The scCODA section below is the confirmatory ",
-    "test that does model the constraint."),
+    "treat this table as a **screen**. The compositional test below (propeller, and ",
+    "scCODA when enabled) is the confirmatory test that does model the constraint."),
     type = "caution", title = "Interpreting these p-values")
 
-} else note("Needs a sample column and two conditions; differential abundance skipped.")
+} else .msg$abundance <- note("Needs a sample column and two conditions; differential abundance skipped.")
 ```
 
-### Compositional test
-
-::: {.callout-note collapse="true"}
-## Why the table above needs a second test
-
-The screen above asks "did this cell type's proportion move?". Because proportions
-are locked to a simplex, a proportion can move purely because something *else*
-moved -- a tumour-rich sample deflates every immune fraction at once without a
-single immune cell being lost.
-
-Two methods are available here. **propeller** (`speckle`) is the default: it
-variance-stabilises the proportions with a logit transform and fits them with
-limma's empirical Bayes, giving one p-value per cell type and an ANOVA F-test
-across more than two groups. **scCODA** is opt-in (`run_scoda: true`) and models
-the per-sample counts as Dirichlet-multinomial with spike-and-slab selection.
-scCODA is the more principled treatment of the constraint, but it reports effects
-only *relative to a reference cell type* and costs a much larger container image,
-so it is a confirmatory tool rather than the default.
-:::
-
-```{r propeller, fig.width = 9, fig.height = 5}
+```{r propeller, results = "hide"}
 # Rare cell types are the failure mode here. A logit transform on a population
 # that is a fraction of a percent of the sample turns sampling noise into a very
 # small p-value: on the HGSOC cohort an HSC population of 112 cells (0.05% of
 # cells, absent from 15 of 39 samples) came out at FDR 1e-06. Types that thin are
 # tested separately and reported as unreliable rather than silently ranked
 # alongside real results.
-prop_res <- NULL; prop_msg <- NULL; prop_rare <- NULL
+prop_res <- NULL; prop_msg <- NULL; prop_rare <- NULL; guard <- NULL; min_smp <- NA_integer_
 
 if (is.na(col_smp) || is.na(col_cond) || uniqueN(meta[[col_cond]]) < 2) {
   prop_msg <- "Needs a sample column and at least two conditions."
@@ -396,8 +346,9 @@ if (is.na(col_smp) || is.na(col_cond) || uniqueN(meta[[col_cond]]) < 2) {
   }
 }
 
+prop_hits <- character(); prop_pcol <- NA_character_; prop_only_screen <- character()
 if (is.null(prop_res)) {
-  scratch_finding(paste0(
+  .defer_finding("propeller", paste0(
     "**The compositional test did not run.** ", prop_msg,
     " The differential-abundance table above is therefore a non-compositional ",
     "screen with nothing confirming it -- do not report its p-values as evidence ",
@@ -406,11 +357,7 @@ if (is.null(prop_res)) {
 } else {
   pcol <- intersect(c("FDR", "P.Value"), names(prop_res))[1]
   hits <- prop_res[get(pcol) < 0.05, cell_type]
-
-  scratch_table(prop_res, caption = sprintf(
-    "propeller (%s transform, %s). Rare types excluded by the prevalence guard.",
-    params$propeller_transform,
-    if ("Fstatistic" %in% names(prop_res)) "ANOVA across groups" else "two-group test"))
+  prop_pcol <- pcol; prop_hits <- hits
 
   stat_col <- intersect(c("Fstatistic", "Tstatistic"), names(prop_res))[1]
   if (!is.na(stat_col) && nrow(prop_res)) {
@@ -426,11 +373,11 @@ if (is.null(prop_res)) {
                               params$propeller_transform),
            x = NULL, y = expression(-log[10]~FDR)) +
       theme_scratch()
-    print(save_fig(p, "tme_propeller"))
+    invisible(save_fig(p, "tme_propeller"))
   }
 
   if (nrow(prop_rare)) {
-    scratch_finding(paste0(
+    .defer_finding("rare", paste0(
       sprintf("**%d cell type(s) were excluded as too rare to test**: %s. ",
               nrow(prop_rare), paste(prop_rare$ct, collapse = ", ")),
       "A logit transform on a population that is a fraction of a percent turns ",
@@ -442,7 +389,8 @@ if (is.null(prop_res)) {
 
   screen_hits <- if (exists("res")) res[!is.na(padj) & padj < .05, as.character(ct)] else character()
   only_screen <- setdiff(intersect(screen_hits, prop_res$cell_type), hits)
-  scratch_finding(paste0(
+  prop_only_screen <- only_screen
+  .defer_finding("propeller", paste0(
     sprintf("propeller finds **%d cell type%s** with a credible compositional change ",
             length(hits), if (length(hits) == 1) "" else "s"),
     sprintf("at FDR 0.05%s. ",
@@ -457,13 +405,12 @@ if (is.null(prop_res)) {
 }
 ```
 
-### Confirmatory: scCODA {#scoda}
-
-```{r scoda, fig.width = 9, fig.height = 5}
+```{r scoda, results = "hide"}
 # Opt-in. Needs the scCODA image (containers/tme/Dockerfile.scoda); everything is
 # guarded so a missing environment degrades visibly instead of failing.
 scoda_res <- NULL
 scoda_msg <- NULL
+scoda_cred <- NULL; scoda_ref <- NA_character_; scoda_fdr <- NA_real_
 
 if (!isTRUE(as.logical(params$run_scoda))) {
   scoda_msg <- "Not enabled (`run_scoda: false`). propeller above is the default test."
@@ -515,9 +462,7 @@ if (!isTRUE(as.logical(params$run_scoda))) {
   }
 }
 
-if (is.null(scoda_res)) {
-  note(scoda_msg)
-} else {
+if (!is.null(scoda_res)) {
   ref <- unique(scoda_res$reference_cell_type)[1]
   fdr <- unique(scoda_res$est_fdr)[1]
 
@@ -527,10 +472,7 @@ if (is.null(scoda_res)) {
   scoda_res[, status := fifelse(cell_type == ref, "reference (not estimable)",
                         fifelse(credible, "credible", "not credible"))]
   cred <- scoda_res[credible == TRUE & cell_type != ref]
-
-  scratch_table(scoda_res[, .(covariate, cell_type, effect, log2fc,
-                              inclusion_prob, status)],
-                caption = sprintf("scCODA effects (reference: %s; FDR %.2f)", ref, fdr))
+  scoda_cred <- cred; scoda_ref <- ref; scoda_fdr <- fdr
 
   if (nrow(cred)) {
     p <- ggplot(cred, aes(reorder(cell_type, log2fc), log2fc, fill = log2fc)) +
@@ -544,10 +486,10 @@ if (is.null(scoda_res)) {
                               fdr, ref),
            x = NULL, y = "log2 fold change") +
       theme_scratch()
-    print(save_fig(p, "tme_scoda_effects"))
+    invisible(save_fig(p, "tme_scoda_effects"))
   }
 
-  scratch_finding(paste0(
+  .defer_finding("scoda", paste0(
     sprintf("scCODA finds **%d credible change%s** at FDR %.2f, ",
             nrow(cred), if (nrow(cred) == 1) "" else "s", fdr),
     sprintf("all measured **relative to %s**, which is the model's baseline and ", ref),
@@ -558,9 +500,7 @@ if (is.null(scoda_res)) {
 }
 ```
 
-## Functional programmes
-
-```{r signatures, fig.width = 10, fig.height = 6}
+```{r signatures, results = "hide"}
 # Curated marker sets scored per cell. Genes absent from the object are dropped
 # and the set is skipped if too little of it survives.
 SIGNATURES <- list(
@@ -609,16 +549,15 @@ if (length(kept)) {
          x = NULL, y = NULL) +
     theme_scratch() +
     theme(panel.grid = element_blank(), axis.text.x = element_text(angle = 40, hjust = 1))
-  print(save_fig(p, "tme_signature_heatmap", 10, 6))
+  invisible(save_fig(p, "tme_signature_heatmap", 10, 6))
 
-  cat("\nSignatures scored:\n")
-  knitr::kable(data.table(signature = names(kept),
-                          genes_found = vapply(kept, length, integer(1)),
-                          genes_in_set = vapply(SIGNATURES[names(kept)], length, integer(1))))
-} else note("No signature retained enough genes to score.")
+  sig_cov <- data.table(signature = names(kept),
+                        genes_found = vapply(kept, length, integer(1)),
+                        genes_in_set = vapply(SIGNATURES[names(kept)], length, integer(1)))
+} else .msg$signatures <- note("No signature retained enough genes to score.")
 ```
 
-```{r signature-condition, fig.width = 9, fig.height = 5}
+```{r signature-condition, results = "hide"}
 if (exists("sc") && !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
   sc2 <- merge(sc, meta[, .(cell_id, cond = get(col_cond))], by = "cell_id")
   long2 <- melt(sc2, id.vars = c("cell_id", "ct", "cond"),
@@ -634,13 +573,11 @@ if (exists("sc") && !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1) {
     labs(title = "Programme activity by condition",
          x = NULL, y = "mean module score") +
     theme_scratch() + theme(axis.text.x = element_text(angle = 30, hjust = 1))
-  print(save_fig(p, "tme_signature_by_condition"))
+  invisible(save_fig(p, "tme_signature_by_condition"))
 }
 ```
 
-## Diversity
-
-```{r diversity, fig.width = 9, fig.height = 4.5}
+```{r diversity, results = "hide"}
 # Shannon entropy over cell-type proportions: how evenly mixed each sample's
 # microenvironment is. A low value means one population dominates.
 if (!is.na(col_smp)) {
@@ -661,20 +598,850 @@ if (!is.na(col_smp)) {
          subtitle = "Shannon entropy over non-malignant cell-type proportions",
          x = NULL, y = "Shannon entropy") +
     theme_scratch()
-  print(save_fig(p, "tme_diversity", 9, 4.5))
-  knitr::kable(div, digits = 3)
+  invisible(save_fig(p, "tme_diversity", 9, 4.5))
 }
 ```
 
-## Summary
+```{r report-prep, include = FALSE}
+# ============================================================================
+# Everything below is presentation: it reads the tables computed above and
+# never changes them. Nothing here is written to data/.
+# ============================================================================
+.na_unknown <- function(x) {
+  x <- trimws(as.character(x))
+  x[is.na(x) | !nzchar(x) | tolower(x) %in% c("na", "nan", "null", "none")] <- "unknown"
+  x
+}
+.cap_list <- function(x, n = 8) {
+  x <- unique(as.character(x))
+  if (length(x) <= n) return(paste(x, collapse = ", "))
+  sprintf("%s and %d more", paste(head(x, n), collapse = ", "), length(x) - n)
+}
+.pct <- function(x, d = 1) sprintf(paste0("%.", d, "f%%"), 100 * x)
 
-```{r summary}
-produced <- list.files("data", pattern = "\\.csv$")
-knitr::kable(data.table(output = produced))
+# One per-cell table every figure reads, so they cannot disagree.
+.cells <- meta[, .(cell_id, ct,
+                   sample    = if (!is.na(col_smp))  .na_unknown(get(col_smp))  else "all cells",
+                   patient   = if (!is.na(col_pat))  .na_unknown(get(col_pat))  else "unknown",
+                   condition = if (!is.na(col_cond)) .na_unknown(get(col_cond)) else "all")]
+.cells[, ct := droplevels(ct)]
+CT_LV <- levels(.cells$ct)
+CT_COL <- setNames(pub_cols(length(CT_LV)), CT_LV)
+if ("Other" %in% CT_LV) CT_COL[["Other"]] <- "#9a9a9a"
+
+.n_cells <- nrow(.cells)
+.n_smp   <- uniqueN(.cells$sample)
+.n_pat   <- if (!is.na(col_pat)) uniqueN(.cells$patient) else NA_integer_
+.n_lab   <- uniqueN(meta[[col_ct]])
+.has_other <- "Other" %in% CT_LV
+
+# Per-sample descriptors: the individual and condition each sample belongs to.
+.smp_info <- .cells[, .(patient   = names(sort(table(patient), decreasing = TRUE))[1],
+                        condition = names(sort(table(condition), decreasing = TRUE))[1],
+                        cells = .N), by = sample]
+setorder(.smp_info, condition, patient, sample)
+.smp_label <- function(s) {
+  i <- .smp_info[match(s, sample)]
+  ifelse(!is.na(col_pat) & i$patient != "unknown" & i$patient != i$sample,
+         sprintf("%s · %s", i$sample, i$patient), i$sample)
+}
+.one_smp_per_pat <- !is.na(col_pat) && all(.smp_info[, .N, by = patient]$N == 1)
+
+# ---- composition -----------------------------------------------------------
+.comp <- .cells[, .N, by = .(sample, ct)][, frac := N / sum(N), by = sample]
+.cmat <- dcast(.comp, sample ~ ct, value.var = "frac", fill = 0)
+.cm <- as.matrix(.cmat[, -1, with = FALSE]); rownames(.cm) <- .cmat$sample
+.cm <- .cm[, intersect(CT_LV, colnames(.cm)), drop = FALSE]
+.range_ct <- data.table(ct = colnames(.cm), lo = apply(.cm, 2, min), hi = apply(.cm, 2, max))[, spread := hi - lo][order(-spread)]
+.overall <- .cells[, .N, by = ct][, frac := N / sum(N)][order(-N)]
+
+# ---- immune / stromal / epithelial classification of the labels -------------
+# A label is placed by its name. Stromal patterns are tested first so that
+# "lymphatic endothelial" is not read as lymphoid. The table is printed in the
+# report so every assignment can be checked.
+.classify <- function(lbl) {
+  l <- tolower(gsub("[_.]+", " ", as.character(lbl)))
+  out <- rep("unassigned", length(l))
+  is <- function(rx) grepl(rx, l, perl = TRUE) & out == "unassigned"
+  out[l == "other"] <- "other (folded labels)"
+  out[is("fibro|\\bcaf|endotheli|pericyte|smooth muscle|\\bsmc|mesenchym|stroma|mesotheli|myofib|adipo")] <- "stromal"
+  out[is("epitheli|ductal|acinar|keratinocyte|alveolar|hepatocyte|secretory|ciliated|luminal|club cell|malignant|tumou?r")] <- "epithelial"
+  out[is("\\bt cells?\\b|^t\\b|\\bcd4|\\bcd8|treg|\\bnk\\b|natural killer|\\bb cells?\\b|plasma|\\bilc|lymph|\\bmait|gamma ?delta|\\bnkt")] <- "lymphoid"
+  out[is("macrophage|mono|dendritic|\\bdc\\b|\\bpdc|\\bcdc|mast|neutro|granulo|myeloid|kupffer|microglia|eosino|basophil")] <- "myeloid"
+  out[is("\\bhsc\\b|hematopoietic|haematopoietic|immune|leuko|leuco")] <- "immune (other)"
+  out
+}
+.lineage_of <- .classify(CT_LV); names(.lineage_of) <- CT_LV
+.comp_of <- function(lin) ifelse(lin %in% c("lymphoid", "myeloid", "immune (other)"), "immune", lin)
+.cells[, lineage := .lineage_of[as.character(ct)]]
+.cells[, compartment := .comp_of(lineage)]
+COMP_LV  <- c("immune", "stromal", "epithelial", "other (folded labels)", "unassigned")
+COMP_COL <- c(immune = "#2a78d6", stromal = "#eb6834", epithelial = "#1baf7a",
+              `other (folded labels)` = "#9a9a9a", unassigned = "#cfcfcf")
+.cfrac <- function(k) mean(.cells$compartment == k)
+.imm <- .cfrac("immune"); .str <- .cfrac("stromal"); .epi <- .cfrac("epithelial")
+
+.bal <- .cells[, .(cells = .N,
+                   immune = sum(compartment == "immune"), stromal = sum(compartment == "stromal"),
+                   epithelial = sum(compartment == "epithelial"),
+                   other = sum(!compartment %in% c("immune", "stromal", "epithelial")),
+                   lymphoid = sum(lineage == "lymphoid"), myeloid = sum(lineage == "myeloid")),
+               by = sample]
+.bal <- merge(.smp_info[, .(sample, patient, condition)], .bal, by = "sample")
+.bal[, `:=`(pct_immune = round(100 * immune / cells, 1), pct_stromal = round(100 * stromal / cells, 1),
+            pct_epithelial = round(100 * epithelial / cells, 1),
+            immune_to_stromal = ifelse(stromal > 0, round(immune / stromal, 2), NA_real_),
+            lymphoid_to_myeloid = ifelse(myeloid > 0, round(lymphoid / myeloid, 2), NA_real_))]
+setorder(.bal, -pct_immune)
+
+# ---- design: how many samples stand behind each condition -------------------
+.cond_ok <- !is.na(col_cond) && uniqueN(meta[[col_cond]]) > 1
+.design <- if (.cond_ok) .cells[, .(samples = uniqueN(sample),
+                                    individuals = if (!is.na(col_pat)) uniqueN(patient) else NA_integer_,
+                                    cells = .N), by = condition][order(condition)] else NULL
+if (!is.null(.design) && .has("full"))
+  .design <- merge(.design, full[, .(samples_tested = uniqueN(smp)), by = .(condition = as.character(cond))],
+                   by = "condition", all.x = TRUE)
+.min_per_cond <- if (!is.null(.design)) min(.design$samples) else NA_integer_
+# Condition identical to the individual (or to the sample): every condition
+# contrast is then also an individual contrast.
+.confounded_pat <- .cond_ok && !is.na(col_pat) &&
+  all(.cells[, uniqueN(patient), by = condition]$V1 == 1) &&
+  all(.cells[, uniqueN(condition), by = patient]$V1 == 1)
+.screen_tested <- .has("res") && any(is.finite(res$p))
+
+# Other grouping columns the object carries (display only; tests use col_cond).
+.grp_cands <- setdiff(intersect(c("condition", "timepoint", "group", "response", "sample_type",
+                                  "tissue", "site", "treatment", "batch", "stage", "subtype"),
+                                names(meta)), c(col_smp, col_pat))
+.grp_info <- rbindlist(lapply(.grp_cands, function(g) {
+  v <- .na_unknown(meta[[g]])
+  data.table(column = g, levels = uniqueN(v),
+             values = .cap_list(sort(unique(v)), 6),
+             used_for_tests = identical(g, col_cond),
+             same_as_sample = !is.na(col_smp) && uniqueN(paste(v, meta[[col_smp]])) == uniqueN(meta[[col_smp]]) &&
+                              uniqueN(v) == uniqueN(meta[[col_smp]]))
+}))
+
+# ---- signatures --------------------------------------------------------------
+.have_sig <- .has("sc") && .has("score_cols")
+if (.have_sig) {
+  SIG <- names(score_cols)
+  .scs <- merge(sc, .cells[, .(cell_id, sample)], by = "cell_id")
+  .scs[, ct := factor(as.character(ct), levels = CT_LV)]
+  .sig_top <- summ[, .SD[which.max(score)], by = signature]
+  .sig_ps <- melt(.scs, id.vars = c("cell_id", "ct", "sample"), measure.vars = SIG,
+                  variable.name = "signature", value.name = "score")[
+    , .(mean = mean(score, na.rm = TRUE), cells = .N), by = .(signature, ct, sample)]
+}
+
+# ---- local figure helpers ------------------------------------------------------
+# Stacked horizontal shares with counts in the hover (pub_sbar shows % only).
+.stack <- function(df, colours, order, xlab = "share of cells", height = NULL, legend_title = NULL) {
+  df <- as.data.frame(df)
+  df$cat <- factor(df$cat, levels = rev(order))
+  p <- plotly::plot_ly()
+  for (g in names(colours)) {
+    d <- df[df$grp == g, ]
+    if (!nrow(d)) next
+    p <- plotly::add_trace(p, data = d, y = ~cat, x = ~val, type = "bar", orientation = "h", name = g,
+                           marker = list(color = colours[[g]], line = list(color = "white", width = 0.6)),
+                           hovertext = sprintf("<b>%s</b><br>%s: %.1f%% (%s cells)", d$cat, g, 100 * d$val, pub_fmt(d$n)),
+                           hoverinfo = "text")
+  }
+  p <- plotly::layout(p, barmode = "stack")
+  pub_layout(p, xlab = xlab, height = if (is.null(height)) max(260, 28 * length(order) + 170) else height,
+             xaxis = list(tickformat = ".0%", range = c(0, 1.001), title = list(text = xlab)),
+             yaxis = list(tickfont = list(size = 11)),
+             legend = list(orientation = "h", x = 0, y = 1.02, yanchor = "bottom", font = list(size = 11),
+                           title = list(text = legend_title), traceorder = "normal"),
+             margin = list(l = 210, r = 20, t = 70, b = 55))
+}
+# Heatmap cell labels; on a diverging scale both ends are dark, so the text
+# colour follows |z|, not z.
+.heat_labels <- function(w, M, labels, diverging = FALSE, size = 11) {
+  ann <- list()
+  hi <- max(abs(M), na.rm = TRUE); lo <- min(M, na.rm = TRUE); mx <- max(M, na.rm = TRUE)
+  for (i in seq_len(nrow(M))) for (j in seq_len(ncol(M))) {
+    lab <- labels[i, j]; if (is.na(lab) || !nzchar(lab)) next
+    dark <- if (diverging) abs(M[i, j]) > 0.6 * hi else M[i, j] > lo + 0.55 * (mx - lo)
+    ann[[length(ann) + 1L]] <- list(x = colnames(M)[j], y = rownames(M)[i], text = lab, showarrow = FALSE,
+                                    font = list(size = size, color = if (isTRUE(dark)) "white" else PUB_INK))
+  }
+  ann
+}
+.div_scale <- list(c(0, PUB_DIV[1]), c(0.25, PUB_DIV[2]), c(0.5, PUB_DIV[3]), c(0.75, PUB_DIV[4]), c(1, PUB_DIV[5]))
+.seq_scale <- lapply(seq_along(PUB_SEQ), function(i) list((i - 1) / (length(PUB_SEQ) - 1), PUB_SEQ[i]))
+# Order rows/columns by clustering when there are enough of them to cluster.
+.hc_order <- function(M) {
+  if (nrow(M) < 3) return(seq_len(nrow(M)))
+  stats::hclust(stats::dist(sqrt(M)), method = "average")$order
+}
+.SMP_COL <- function(s) setNames(rev(pub_cols(max(8, length(s))))[seq_along(s)], s)
 ```
 
-## Session info
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
 
-```{r session, echo = FALSE}
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · %s non-malignant cells · %d sample%s%s</p>\n\n",
+            htmltools::htmlEscape(params$project_name), pub_fmt(.n_cells), .n_smp, if (.n_smp == 1) "" else "s",
+            if (!is.na(.n_pat) && .n_pat > 1) sprintf(" · %d individuals", .n_pat) else ""))
+
+.top <- .overall[1]
+.sp  <- .range_ct[1]
+.desc <- sprintf(paste0("The non-malignant compartment is <b>%s immune</b>, <b>%s stromal</b>%s. ",
+                        "The largest population is <b>%s</b> (%s of cells)%s."),
+                 .pct(.imm), .pct(.str),
+                 if (.epi > 0) sprintf(" and %s epithelial-labelled", .pct(.epi)) else "",
+                 .top$ct, .pct(.top$frac),
+                 if (.n_smp > 1 && nrow(.sp)) sprintf("; samples differ most in <b>%s</b> (%s to %s of a sample)",
+                                                     .sp$ct, .pct(.sp$lo), .pct(.sp$hi)) else "")
+if (!is.null(prop_res)) {
+  pub_verdict("good", sprintf("%d CHANGED", length(prop_hits)),
+              paste0(.desc, sprintf(" Between conditions, the compositional test (propeller) finds <b>%d of %d</b> tested cell types changed at FDR 0.05%s.",
+                                    length(prop_hits), nrow(prop_res),
+                                    if (length(prop_hits)) paste0(": ", htmltools::htmlEscape(paste(prop_hits, collapse = ", "))) else "")))
+} else if (.cond_ok) {
+  pub_verdict("warning", "DESCRIPTIVE ONLY",
+              paste0(.desc, sprintf(paste0(" Between-condition differences were <b>not tested</b>: %d sample%s across %d conditions ",
+                                           "(the smallest condition has %d), and every test here treats the sample as the unit.%s ",
+                                           "Read what follows as a description of these samples, not as population estimates."),
+                                    .n_smp, if (.n_smp == 1) "" else "s", nrow(.design), .min_per_cond,
+                                    if (.confounded_pat) " Condition is also identical to the individual, so any condition difference is equally an individual difference." else "")))
+} else {
+  pub_verdict(if (.n_smp < 3) "warning" else "good", if (.n_smp < 3) sprintf("%d SAMPLE%s", .n_smp, if (.n_smp == 1) "" else "S") else "COMPOSITION",
+              paste0(.desc, " There is no second condition to compare, so this report describes composition, diversity and functional programmes only."))
+}
+
+pub_tiles(list(
+  list(value = pub_fmt(.n_cells), label = "non-malignant cells", state = "info"),
+  list(value = .n_smp, label = "samples", sub = if (!is.na(.n_pat)) sprintf("%d individual%s", .n_pat, if (.n_pat == 1) "" else "s") else NULL,
+       state = if (.n_smp < 3) "warning" else "info"),
+  list(value = .n_lab, label = "cell-type labels", sub = if (.has_other) sprintf("top %d shown, rest as Other", as.integer(params$top_n_celltypes)) else NULL, state = "info"),
+  list(value = .pct(.imm), label = "immune share", sub = sprintf("lymphoid %s · myeloid %s", .pct(mean(.cells$lineage == "lymphoid")), .pct(mean(.cells$lineage == "myeloid"))), state = "info"),
+  list(value = .pct(.str), label = "stromal share", state = "info"),
+  list(value = if (.has("div")) sprintf("%.2f–%.2f", min(div$shannon), max(div$shannon)) else "–",
+       label = "Shannon diversity", sub = "range across samples", state = "info"),
+  list(value = if (.have_sig) length(SIG) else 0, label = "functional signatures scored", state = "info")))
+```
+
+# What this stage measures {#sec-scope}
+
+This stage runs on the **batch-corrected non-malignant compartment** produced by
+the stratification step. Malignant cells are analysed separately by the
+metaprogram stage; excluding them here is what makes composition comparable
+between patients, since tumour content otherwise dominates every proportion.
+
+It answers four questions: what the microenvironment is made of in each sample
+and individual; how the immune and stromal parts balance; whether composition
+differs between conditions (when there are enough samples to say); and which
+functional programmes (cytotoxicity, exhaustion, interferon response and so on)
+each cell population is running.
+
+```{r scope-columns, results = 'asis'}
+pub_step(how = sprintf(paste0(
+  "Columns used: cell type <code>%s</code>, sample <code>%s</code>, condition <code>%s</code>, individual <code>%s</code>. ",
+  "Cell types are the %d most abundant labels%s. All shares are fractions of a sample's (or condition's) ",
+  "non-malignant cells, never of all cells, so a sample with more tumour does not look depleted of immune cells."),
+  col_ct, if (is.na(col_smp)) "none" else col_smp, if (is.na(col_cond)) "none" else col_cond,
+  if (is.na(col_pat)) "none" else col_pat, as.integer(params$top_n_celltypes),
+  if (.has_other) ", with the remainder pooled as <b>Other</b>" else sprintf(" (all %d labels fit, so nothing was pooled)", .n_lab)))
+if ("Epithelial" %in% CT_LV || .epi > 0) {
+  pub_note(sprintf(paste(
+    "**%s cells (%s) carry an epithelial label** although they are in the non-malignant compartment.",
+    "These are either normal epithelium or tumour cells the CNV callers did not flag; they are kept,",
+    "counted as <i>epithelial</i> rather than immune or stromal, and should be read with that in mind."),
+    pub_fmt(sum(.cells$compartment == "epithelial")), .pct(.epi)), "note")
+}
+```
+
+# Composition {#sec-composition}
+
+```{r comp-text, results = 'asis'}
+pub_step(
+  what = "Counted every non-malignant cell by its cell-type label within each sample and converted the counts to shares of that sample.",
+  how = paste0("Each bar is one sample and sums to 100%. Colours are fixed per cell type throughout the report. ",
+               "Hover for the exact share and cell count. The heatmap below holds the same numbers as a grid, so ",
+               "samples with similar make-up can be found by eye."))
+if (!is.null(.msg$composition_sample)) pub_note(.msg$composition_sample, "warning")
+```
+
+```{r comp-sample-fig}
+if (.has("comp_smp")) {
+  d <- .comp[, .(cat = .smp_label(sample), grp = as.character(ct), val = frac, n = N, sample)]
+  ord <- .smp_label(.smp_info$sample)
+  pub_fig(.stack(d, CT_COL, ord, legend_title = "cell type"),
+          "Cell-type composition of each sample",
+          sprintf("%d sample%s%s, %s cells. Shares are of the sample's non-malignant cells. %s",
+                  .n_smp, if (.n_smp == 1) "" else "s",
+                  if (!is.na(col_pat)) " labelled sample · individual" else "",
+                  pub_fmt(.n_cells),
+                  if (.n_smp < 3) "With this few samples, differences between bars describe these specimens; they are not estimates of how the populations vary." else
+                    "Samples are grouped by condition, then individual."))
+}
+```
+
+```{r comp-heatmap-fig}
+if (.has("comp_smp") && ncol(.cm) >= 2) {
+  M <- 100 * .cm
+  ro <- .hc_order(M); co <- if (nrow(M) >= 3) .hc_order(t(M)) else seq_len(ncol(M))
+  M <- M[ro, co, drop = FALSE]
+  rownames(M) <- .smp_label(rownames(M))
+  w <- pub_heatmap(M, title = NULL, colourbar = "% of sample",
+                   text_fmt = function(v) sprintf("%.1f%% of the sample", v),
+                   height = max(300, 30 * nrow(M) + 190))
+  w <- plotly::style(w, zmin = 0, zmax = max(M))
+  if (length(M) <= 400) w <- plotly::layout(w, annotations = .heat_labels(w, M, matrix(sprintf("%.1f", M), nrow(M))))
+  pub_fig(w, "Samples × cell types",
+          sprintf("Cell value: %% of the sample's non-malignant cells. %s",
+                  if (nrow(M) >= 3) "Rows and columns are ordered by average-linkage clustering on Hellinger distance (Euclidean distance between square-root shares), so neighbouring samples have similar composition."
+                  else sprintf("With %d sample%s there is nothing to cluster; columns are in order of overall abundance.", nrow(M), if (nrow(M) == 1) "" else "s")))
+}
+```
+
+```{r comp-individual-text, results = 'asis'}
+if (!is.na(col_pat) && .n_pat >= 2) {
+  if (.one_smp_per_pat) {
+    pub_note(sprintf(paste("**Each of the %d individuals contributed exactly one sample**, so composition per individual",
+                           "is identical to composition per sample (the labels above show which individual each sample is).",
+                           "Between-individual and between-sample variation cannot be separated in this cohort."), .n_pat), "note")
+  } else {
+    pub_step(how = "Cells pooled per individual across all of that individual's samples. An individual with one large sample is dominated by it; compare with the per-sample bars above.")
+  }
+}
+```
+
+```{r comp-individual-fig}
+if (!is.na(col_pat) && .n_pat >= 2 && !.one_smp_per_pat) {
+  cp <- .cells[, .N, by = .(patient, ct)][, frac := N / sum(N), by = patient]
+  d <- cp[, .(cat = patient, grp = as.character(ct), val = frac, n = N)]
+  pub_fig(.stack(d, CT_COL, sort(unique(cp$patient)), legend_title = "cell type"),
+          "Cell-type composition of each individual",
+          sprintf("%d individuals; cells pooled across each individual's samples.", .n_pat))
+}
+```
+
+```{r comp-condition-fig}
+if (.has("comp_cond")) {
+  d <- comp_cond[, .(cat = as.character(cond), grp = as.character(ct), val = frac, n = N)]
+  pub_fig(.stack(d, CT_COL, sort(unique(d$cat)), legend_title = "cell type",
+                 height = max(240, 40 * uniqueN(d$cat) + 170)),
+          sprintf("Composition by %s, cells pooled", col_cond),
+          sprintf(paste("All cells of a condition pooled (written to <code>tme_composition_by_condition.csv</code>). Pooling weights each sample by its cell count, so a large sample dominates its condition%s.",
+                        "The per-sample bars above are the fairer comparison."),
+                  if (!is.null(.design)) sprintf(" (samples per condition: %s)",
+                                                 paste(sprintf("%s %d", .design$condition, .design$samples), collapse = ", ")) else ""))
+}
+```
+
+```{r comp-table}
+if (.has("comp_smp")) {
+  wide <- dcast(.comp, sample ~ ct, value.var = "frac", fill = 0)
+  for (k in setdiff(names(wide), "sample")) set(wide, j = k, value = round(100 * wide[[k]], 2))
+  wide <- merge(.smp_info[, .(sample, individual = patient, condition, cells)], wide, by = "sample")
+  if (is.na(col_pat)) wide[, individual := NULL]
+  if (is.na(col_cond)) wide[, condition := NULL]
+  scratch_table(wide, caption = "Composition per sample (% of the sample's non-malignant cells)")
+}
+```
+
+# Immune and stromal balance {#sec-balance}
+
+```{r balance-text, results = 'asis'}
+pub_step(
+  what = "Grouped the cell-type labels into broad compartments (immune, split into lymphoid and myeloid; stromal; epithelial) by their names, then summed the shares per sample.",
+  how = paste0("The mapping is by label name and is shown in full in the table at the end of this section, so any assignment can be checked. ",
+               "The immune-to-stromal ratio is immune cells divided by stromal cells in the sample; above 1 the infiltrate outnumbers the stroma. ",
+               "The ratios are of cells captured, which depends on how the tissue was dissociated as much as on the tumour: stromal cells are often under-recovered."))
+```
+
+```{r balance-fig}
+d <- .cells[, .N, by = .(sample, compartment)][, frac := N / sum(N), by = sample]
+d <- d[, .(cat = .smp_label(sample), grp = compartment, val = frac, n = N)]
+cols <- COMP_COL[intersect(COMP_LV, unique(d$grp))]
+pub_fig(.stack(d, cols, .smp_label(.bal$sample), legend_title = "compartment"),
+        "Immune, stromal and epithelial share of each sample",
+        sprintf("Overall: immune %s, stromal %s%s. Samples ordered by immune share.",
+                .pct(.imm), .pct(.str), if (.epi > 0) sprintf(", epithelial-labelled %s", .pct(.epi)) else ""))
+```
+
+```{r balance-lineage-fig}
+dl <- .cells[compartment == "immune", .N, by = .(sample, ct)][, frac := N / sum(N), by = sample]
+if (nrow(dl)) {
+  d <- dl[, .(cat = .smp_label(sample), grp = as.character(ct), val = frac, n = N)]
+  cols <- CT_COL[intersect(CT_LV, unique(d$grp))]
+  pub_fig(.stack(d, cols, .smp_label(.bal$sample), xlab = "share of the sample's immune cells", legend_title = "immune cell type"),
+          "Make-up of the immune infiltrate",
+          sprintf(paste("Each bar is the sample's immune cells only (%s immune cells in all), so a sample with a small infiltrate is shown at full width;",
+                        "check the cell counts in the hover. Lymphoid-to-myeloid ratio per sample is in the table below."),
+                  pub_fmt(sum(.cells$compartment == "immune"))))
+}
+```
+
+```{r balance-table}
+bt <- .bal[, .(sample, individual = patient, condition, cells, immune, stromal, epithelial, other,
+               `% immune` = pct_immune, `% stromal` = pct_stromal,
+               `immune : stromal` = immune_to_stromal, `lymphoid : myeloid` = lymphoid_to_myeloid)]
+if (is.na(col_pat)) bt[, individual := NULL]
+if (is.na(col_cond)) bt[, condition := NULL]
+scratch_table(bt, caption = "Immune and stromal balance per sample")
+```
+
+```{r balance-map-table}
+mp <- .cells[, .(cells = .N), by = .(label = as.character(ct), lineage, compartment)][order(compartment, -cells)]
+scratch_table(mp, caption = "How each cell-type label was assigned to a compartment")
+```
+
+# Differences between conditions {#sec-conditions}
+
+```{r cond-text, results = 'asis'}
+pub_step(
+  what = paste0("Compared each cell type's share between the levels of <code>", if (is.na(col_cond)) "condition" else col_cond,
+                "</code>. The unit is the <b>sample</b>: each sample's share is one observation (samples with fewer than ",
+                as.integer(params$min_cells_per_group), " cells are left out). A rank-based screen (Wilcoxon for two groups, Kruskal–Wallis for more, ",
+                "Benjamini–Hochberg adjusted) runs first; the compositional test (propeller) then accounts for shares summing to one."),
+  how = "A test needs at least two samples in each group, and realistically many more. The design table says how many samples stand behind each condition; read every comparison against it.")
+if (!is.null(.msg$abundance)) pub_note(.msg$abundance, "note")
+```
+
+```{r cond-design-table}
+if (!is.null(.design)) {
+  dd <- copy(.design)
+  if (is.na(col_pat)) dd[, individuals := NULL]
+  scratch_table(dd, caption = sprintf("Samples behind each level of %s", col_cond))
+}
+if (nrow(.grp_info)) scratch_table(.grp_info, caption = "Grouping columns found on the object")
+```
+
+```{r cond-design-finding, results = 'asis'}
+if (.cond_ok) {
+  few <- .min_per_cond < 2
+  msg <- sprintf("The smallest condition has **%d sample%s**%s.", .min_per_cond, if (.min_per_cond == 1) "" else "s",
+                 if (few) ", so no between-condition test can run: with one sample per group there is no within-group variation to compare against" else
+                   if (.min_per_cond < 5) ". Tests can run, but with this few samples a rank test cannot reach small p-values and a null result says little" else "")
+  if (.confounded_pat) msg <- paste(msg, sprintf("**`%s` is identical to the individual here** (each condition is one individual), so a condition difference cannot be told apart from an individual difference.", col_cond))
+  oth <- if (nrow(.grp_info)) .grp_info[levels <= 1] else .grp_info
+  if (nrow(oth)) msg <- paste(msg, sprintf("Column%s %s %s a single value, so %s nothing to compare.",
+                                           if (nrow(oth) > 1) "s" else "", paste(sprintf("`%s`", oth$column), collapse = ", "),
+                                           if (nrow(oth) > 1) "each have" else "has", if (nrow(oth) > 1) "they offer" else "it offers"))
+  scratch_finding(msg, type = if (few || .confounded_pat) "warning" else if (.min_per_cond < 5) "caution" else "note",
+                  title = "How much the design can support")
+}
+```
+
+```{r cond-dumbbell-fig}
+if (.has("full") && .has("conds")) {
+  mm <- full[, .(m = mean(frac), n = .N), by = .(ct, cond)]
+  mm[, ct := as.character(ct)]
+  ord <- mm[, .(o = mean(m)), by = ct][order(o)]$ct
+  cc <- setNames(pub_cols(length(conds)), conds)
+  p <- plotly::plot_ly()
+  seg <- mm[, .(lo = min(m), hi = max(m)), by = ct]
+  xs <- as.vector(rbind(100 * seg$lo, 100 * seg$hi, NA)); ys <- as.vector(rbind(seg$ct, seg$ct, NA))
+  p <- plotly::add_trace(p, x = xs, y = ys, type = "scatter", mode = "lines", line = list(color = "#c8c8c8", width = 3),
+                         hoverinfo = "skip", showlegend = FALSE)
+  for (k in conds) {
+    dd <- mm[cond == k]
+    p <- plotly::add_trace(p, x = 100 * dd$m, y = dd$ct, type = "scatter", mode = "markers", name = k,
+                           marker = list(size = 11, color = cc[[k]], line = list(color = "white", width = 1)),
+                           text = sprintf("<b>%s</b><br>%s: %.2f%% (mean of %d sample%s)", dd$ct, k, 100 * dd$m, dd$n, ifelse(dd$n == 1, "", "s")),
+                           hoverinfo = "text")
+  }
+  pub_fig(pub_layout(p, xlab = "mean share of the sample (%)", height = max(300, 30 * length(ord) + 140),
+                     yaxis = list(categoryorder = "array", categoryarray = ord, title = list(text = "")),
+                     legend = list(orientation = "h", x = 0, y = 1.06, yanchor = "bottom"),
+                     margin = list(l = 150, r = 30, t = 40, b = 55)),
+          sprintf("Mean cell-type share per %s", col_cond),
+          sprintf("Each dot is the mean per-sample share in one condition; the grey bar spans the gap between conditions. %s",
+                  if (.min_per_cond < 2) "With one sample per condition each dot is a single sample, so the gaps describe those samples and carry no test." else
+                    "The screen and compositional test below say which gaps exceed sample-to-sample variation."))
+}
+```
+
+```{r cond-fc-fig}
+if (.has("fc") && !is.null(fc) && nrow(fc)) {
+  d <- copy(fc)[order(log2fc)]
+  d[, star := !is.na(padj) & padj < .05]
+  p <- plotly::plot_ly(d, x = ~log2fc, y = ~as.character(ct), type = "bar", orientation = "h",
+                       marker = list(color = ifelse(d$log2fc >= 0, PUB_DIV[5], PUB_DIV[1])),
+                       text = ifelse(d$star, "*", ""), textposition = "outside", cliponaxis = FALSE,
+                       hovertext = sprintf("<b>%s</b><br>%s %.2f%% · %s %.2f%%<br>log2FC %.2f · padj %s",
+                                           d$ct, conds[1], 100 * d$g1, conds[2], 100 * d$g2, d$log2fc, pub_fmt(d$padj, 3)),
+                       hoverinfo = "text")
+  pub_fig(pub_layout(p, xlab = sprintf("log2 fold change (%s / %s)", conds[2], conds[1]), legend = FALSE,
+                     height = max(300, 28 * nrow(d) + 120),
+                     yaxis = list(categoryorder = "array", categoryarray = as.character(d$ct), title = list(text = "")),
+                     margin = list(l = 150, r = 40, t = 20, b = 55)),
+          sprintf("Differential abundance, %s vs %s", conds[2], conds[1]),
+          "Fold change of mean per-sample share (a pseudocount of 1e-4 keeps absent types finite). * marks Wilcoxon BH-adjusted p < 0.05. A rank screen, not a compositional test.")
+}
+if (.has("hm") && !is.null(hm) && nrow(hm)) {
+  M <- 100 * as.matrix(dcast(hm, lab ~ cond, value.var = "m")[, -1, with = FALSE])
+  rownames(M) <- dcast(hm, lab ~ cond, value.var = "m")$lab
+  M <- M[order(-rowMeans(M)), , drop = FALSE]
+  w <- pub_heatmap(M, colourbar = "mean %", text_fmt = function(v) sprintf("%.1f%% (mean share)", v))
+  w <- plotly::layout(plotly::style(w, zmin = 0, zmax = max(M)), annotations = .heat_labels(w, M, matrix(sprintf("%.1f", M), nrow(M))))
+  pub_fig(w, sprintf("Composition across %d conditions", length(conds)),
+          "Mean per-sample share (%). * after a label marks Kruskal–Wallis BH-adjusted p < 0.05 across all groups; pairwise contrasts are in the table below.")
+}
+```
+
+```{r cond-screen-finding, results = 'asis'}
+if (!is.null(.fnd$screen)) {
+  if (!.screen_tested) {
+    scratch_finding(sprintf(paste("**No cell type could be tested in the screen**: every condition needs at least two samples",
+                                  "with %d or more cells, and the smallest has %d. The table below lists the mean share per",
+                                  "condition with empty test columns."),
+                            as.integer(params$min_cells_per_group), if (.has("full")) min(full[, uniqueN(smp), by = cond]$V1) else 0L),
+                    type = "caution", title = "Screen not testable")
+  } else with(.fnd$screen, scratch_finding(text, type = type, title = title))
+}
+```
+
+```{r cond-screen-table}
+if (.has("res")) {
+  scratch_table(res, caption = "Rank-based screen per cell type (tme_differential_abundance.csv)")
+}
+if (.has("pw")) scratch_table(pw, caption = "Pairwise contrasts, BH-adjusted across all contrasts")
+```
+
+## Compositional test {#sec-propeller}
+
+::: {.callout-note collapse="true"}
+## Why the screen needs a second test
+
+The screen asks "did this cell type's proportion move?". Because proportions
+are locked to a simplex, a proportion can move purely because something *else*
+moved -- a tumour-rich sample deflates every immune fraction at once without a
+single immune cell being lost.
+
+Two methods are available here. **propeller** (`speckle`) is the default: it
+variance-stabilises the proportions with a logit transform and fits them with
+limma's empirical Bayes, giving one p-value per cell type and an ANOVA F-test
+across more than two groups. **scCODA** is opt-in (`run_scoda: true`) and models
+the per-sample counts as Dirichlet-multinomial with spike-and-slab selection.
+scCODA is the more principled treatment of the constraint, but it reports effects
+only *relative to a reference cell type* and costs a much larger container image,
+so it is a confirmatory tool rather than the default.
+:::
+
+```{r prop-text, results = 'asis'}
+pub_step(how = sprintf(paste0(
+  "Only cell types that make up at least %.1f%% of cells <b>and</b> appear in at least %s samples are tested ",
+  "(the prevalence guard; the sample minimum is never below 3). Rarer types are listed rather than tested, because a logit ",
+  "transform turns sampling noise in a tiny population into a very small p-value."),
+  100 * as.numeric(params$min_celltype_frac),
+  if (is.na(min_smp)) sprintf("%.0f%% of", 100 * as.numeric(params$min_celltype_prevalence)) else as.character(min_smp)))
+if (!is.null(.fnd$propeller)) with(.fnd$propeller, scratch_finding(text, type = type, title = title))
+if (!is.null(.fnd$rare)) with(.fnd$rare, scratch_finding(text, type = type, title = title))
+```
+
+```{r prop-fig}
+if (!is.null(prop_res) && !is.na(prop_pcol) && nrow(prop_res)) {
+  d <- copy(prop_res)[, nlp := -log10(pmax(get(prop_pcol), .Machine$double.xmin))][order(nlp)]
+  d[, sig := get(prop_pcol) < 0.05]
+  p <- plotly::plot_ly(d, x = ~nlp, y = ~cell_type, type = "bar", orientation = "h",
+                       marker = list(color = ifelse(d$sig, PUB_PAL[1], "#b5b5b5")),
+                       hovertext = sprintf("<b>%s</b><br>%s %s<br>%s", d$cell_type, prop_pcol, pub_fmt(d[[prop_pcol]], 3),
+                                           ifelse(d$sig, "changed at FDR 0.05", "not significant")), hoverinfo = "text")
+  p <- plotly::layout(p, shapes = list(list(type = "line", x0 = -log10(0.05), x1 = -log10(0.05), yref = "paper", y0 = 0, y1 = 1,
+                                            line = list(color = PUB_INK, dash = "dash", width = 1.2))))
+  pub_fig(pub_layout(p, xlab = sprintf("−log10 %s", prop_pcol), legend = FALSE, height = max(280, 28 * nrow(d) + 120),
+                     yaxis = list(categoryorder = "array", categoryarray = d$cell_type, title = list(text = "")),
+                     margin = list(l = 150, r = 30, t = 20, b = 55)),
+          "Compositional differential abundance (propeller)",
+          sprintf("%s transform. Blue bars cross the dashed FDR 0.05 line. Cell types below the prevalence guard are not shown.", params$propeller_transform))
+}
+```
+
+```{r prop-table}
+if (!is.null(prop_res)) scratch_table(prop_res, caption = sprintf(
+  "propeller (%s transform, %s). Rare types excluded by the prevalence guard.",
+  params$propeller_transform,
+  if ("Fstatistic" %in% names(prop_res)) "ANOVA across groups" else "two-group test"))
+if (!is.null(guard)) {
+  g <- copy(guard)[order(-N)][, `:=`(`% of cells` = round(100 * frac, 2), frac = NULL)]
+  setnames(g, c("ct", "N", "n_smp"), c("cell type", "cells", "samples present"))
+  scratch_table(g, caption = sprintf("Prevalence guard: tested only if ≥ %.1f%% of cells and present in ≥ %d samples",
+                                     100 * as.numeric(params$min_celltype_frac), min_smp))
+}
+```
+
+## Confirmatory: scCODA {#sec-scoda}
+
+```{r scoda-text, results = 'asis'}
+if (is.null(scoda_res)) {
+  pub_note(scoda_msg, "note")
+} else if (!is.null(.fnd$scoda)) with(.fnd$scoda, scratch_finding(text, type = type, title = title))
+```
+
+```{r scoda-fig}
+if (!is.null(scoda_cred) && nrow(scoda_cred)) {
+  d <- copy(scoda_cred)[order(log2fc)]
+  p <- plotly::plot_ly(d, x = ~log2fc, y = ~cell_type, type = "bar", orientation = "h",
+                       marker = list(color = ifelse(d$log2fc >= 0, PUB_DIV[5], PUB_DIV[1])),
+                       hovertext = sprintf("<b>%s</b><br>log2FC %.2f<br>inclusion probability %.2f", d$cell_type, d$log2fc, d$inclusion_prob),
+                       hoverinfo = "text")
+  pub_fig(pub_layout(p, xlab = "log2 fold change", legend = FALSE, height = max(260, 28 * nrow(d) + 120),
+                     yaxis = list(categoryorder = "array", categoryarray = d$cell_type, title = list(text = "")),
+                     margin = list(l = 150, r = 30, t = 20, b = 55)),
+          "Credible compositional changes (scCODA)",
+          sprintf("Dirichlet-multinomial, FDR %.2f. Effects are relative to the reference cell type, %s, which cannot itself be tested.", scoda_fdr, scoda_ref))
+}
+```
+
+```{r scoda-table}
+if (!is.null(scoda_res))
+  scratch_table(scoda_res[, .(covariate, cell_type, effect, log2fc, inclusion_prob, status)],
+                caption = sprintf("scCODA effects (reference: %s; FDR %.2f)", scoda_ref, scoda_fdr))
+```
+
+# Functional programmes {#sec-programmes}
+
+```{r sig-text, results = 'asis'}
+if (.have_sig) {
+  pub_step(
+    what = paste0("Scored every cell for ", length(SIG), " curated gene signatures (",
+                  paste(sprintf("%s: <i>%s</i>", SIG, vapply(kept[SIG], paste, character(1), collapse = ", ")), collapse = "; "),
+                  "). A score is the mean log-normalised expression of the signature's genes minus the mean of control genes drawn from the same expression bins ",
+                  "(the method of Seurat's <code>AddModuleScore</code>)."),
+    how = paste0("Scores are in units of log-normalised expression above matched background: 0 means the cell expresses the programme no more than ",
+                 "random genes of similar abundance; positive means enriched. Ranges differ between signatures, so compare cell types within a ",
+                 "signature, not one signature's value against another's. Signatures are marker sets: a high Exhaustion score marks ",
+                 "PD-1/CTLA-4/LAG-3/TIM-3/TIGIT expression, not functional exhaustion proven by assay."))
+  top <- .sig_top[order(match(signature, SIG))]
+  scratch_finding(paste0("Highest mean score per signature: ",
+                         paste(sprintf("**%s** in %s (%.2f)", top$signature, top$ct, top$score), collapse = "; "), "."),
+                  type = "note", title = "Where each programme peaks")
+} else pub_note(.msg$signatures, "warning")
+```
+
+```{r sig-heatmap-fig}
+if (.have_sig) {
+  Z <- as.matrix(dcast(summ, signature ~ ct, value.var = "z")[, -1, with = FALSE])
+  R <- as.matrix(dcast(summ, signature ~ ct, value.var = "score")[, -1, with = FALSE])
+  rn <- dcast(summ, signature ~ ct, value.var = "z")$signature
+  rownames(Z) <- rownames(R) <- rn
+  cols <- intersect(CT_LV, colnames(Z)); Z <- Z[SIG, cols, drop = FALSE]; R <- R[SIG, cols, drop = FALSE]
+  L <- max(abs(Z), na.rm = TRUE); if (!is.finite(L) || L == 0) L <- 1
+  w <- pub_heatmap(Z, raw = R, colourbar = "z within<br>signature", diverging = TRUE, zmid = 0,
+                   text_fmt = function(v) sprintf("mean score %.3f", v), height = max(340, 34 * nrow(Z) + 200))
+  w <- plotly::style(w, zmin = -L, zmax = L)
+  w <- plotly::layout(w, annotations = .heat_labels(w, Z, matrix(sprintf("%.2f", R), nrow(R)), diverging = TRUE, size = 10))
+  pub_fig(w, "Functional programme activity across cell types",
+          paste("Colour: the cell type's mean score standardised within each signature (row), so red marks the cell types where that programme is highest.",
+                "Printed numbers are the raw mean scores. Expected biology is a sanity check: cytotoxicity in NK and T cells, ECM/CAF in fibroblasts, angiogenesis in endothelial cells, complement in macrophages."))
+}
+```
+
+```{r sig-violin-fig}
+if (.have_sig) {
+  set.seed(params$seed)
+  cap <- if (.n_smp <= 8) 800L else 3000L
+  grp_by_smp <- .n_smp <= 8
+  v <- copy(.scs)
+  if (!grp_by_smp) v[, sample := "all samples"]
+  v[, n_stratum := .N, by = .(ct, sample)]
+  v <- v[n_stratum >= 10]
+  v <- v[, .SD[sample.int(.N, min(.N, cap))], by = .(ct, sample)]
+  groups <- sort(unique(v$sample))
+  scol <- if (grp_by_smp) .SMP_COL(groups) else setNames(PUB_PAL[1], groups)
+  ctl <- intersect(CT_LV, unique(as.character(v$ct)))
+  p <- plotly::plot_ly()
+  for (s in SIG) for (g in groups) {
+    d <- v[sample == g]
+    p <- plotly::add_trace(p, x = as.character(d$ct), y = d[[s]], type = "violin", name = if (grp_by_smp) .smp_label(g) else g,
+                           legendgroup = g, showlegend = (s == SIG[1]), visible = (s == SIG[1]),
+                           box = list(visible = TRUE, width = 0.15, fillcolor = "white", line = list(color = PUB_INK, width = 1)),
+                           meanline = list(visible = FALSE), points = FALSE, spanmode = "hard", scalemode = "width",
+                           fillcolor = scol[[g]], opacity = 0.6, line = list(color = scol[[g]], width = 1),
+                           hoverinfo = "y")
+  }
+  nt <- length(groups)
+  btn <- lapply(seq_along(SIG), function(i)
+    list(method = "update", label = SIG[i],
+         args = list(list(visible = as.list(rep(seq_along(SIG), each = nt) == i)))))
+  p <- plotly::layout(p, violinmode = if (grp_by_smp) "group" else "overlay", violingap = 0.25, violingroupgap = 0.08,
+                      shapes = list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = 0, y1 = 0,
+                                         line = list(color = "#9a9a9a", width = 1, dash = "dot"))),
+                      updatemenus = list(list(type = "dropdown", x = 0, xanchor = "left", y = 1.16, yanchor = "bottom",
+                                              buttons = btn, showactive = TRUE)),
+                      annotations = list(list(text = "signature", x = 0, xref = "paper", xanchor = "right", xshift = -6,
+                                              y = 1.17, yref = "paper", yanchor = "bottom", showarrow = FALSE,
+                                              font = list(size = 11, color = PUB_MUTED))))
+  pub_fig(pub_layout(p, ylab = "module score", height = 500,
+                     xaxis = list(categoryorder = "array", categoryarray = ctl, tickangle = -30, title = list(text = "")),
+                     legend = list(orientation = "h", x = 0.35, y = 1.17, yanchor = "bottom", title = list(text = if (grp_by_smp) "sample" else NULL)),
+                     margin = list(l = 70, r = 20, t = 70, b = 100)),
+          "Per-cell signature scores by cell type",
+          sprintf(paste("Choose the signature from the menu. Each violin is the distribution of single-cell scores%s, with the box marking the median and quartiles;",
+                        "the dotted line is 0 (background). Drawn from a random sample of up to %s cells per %s (%s cells drawn of %s); cell-type/sample",
+                        "combinations with fewer than 10 cells are omitted. Single-cell scores are noisy: the per-sample means below are the steadier read."),
+                  if (grp_by_smp) " split by sample" else " pooled over samples", pub_fmt(cap),
+                  if (grp_by_smp) "cell type and sample" else "cell type", pub_fmt(nrow(v)), pub_fmt(nrow(.scs))))
+}
+```
+
+```{r sig-sample-fig}
+if (.have_sig && .n_smp >= 2) {
+  smps <- .smp_info$sample
+  ctl <- intersect(CT_LV, unique(as.character(.sig_ps$ct)))
+  p <- plotly::plot_ly(); anns <- list()
+  for (i in seq_along(SIG)) {
+    d <- .sig_ps[signature == SIG[i]]
+    M <- matrix(NA_real_, length(ctl), length(smps), dimnames = list(ctl, .smp_label(smps)))
+    Nn <- matrix(0L, length(ctl), length(smps), dimnames = dimnames(M))
+    for (r in seq_len(nrow(d))) {
+      a <- as.character(d$ct[r]); b <- .smp_label(d$sample[r])
+      M[a, b] <- d$mean[r]; Nn[a, b] <- d$cells[r]
+    }
+    L <- max(abs(M), na.rm = TRUE); if (!is.finite(L) || L == 0) L <- 1
+    hov <- matrix(sprintf("<b>%s</b> · %s<br>%s: mean %s<br>%s cells%s", rep(rownames(M), ncol(M)), rep(colnames(M), each = nrow(M)),
+                          SIG[i], ifelse(is.na(M), "–", sprintf("%.3f", M)), pub_fmt(as.numeric(Nn)),
+                          ifelse(Nn < as.integer(params$min_cells_per_group) & Nn > 0, " (few cells: unstable)", "")), nrow(M))
+    p <- plotly::add_trace(p, x = colnames(M), y = rownames(M), z = M, type = "heatmap", colorscale = .div_scale,
+                           zmin = -L, zmax = L, zmid = 0, text = hov, hoverinfo = "text", xgap = 1, ygap = 1,
+                           visible = (i == 1), showscale = TRUE,
+                           colorbar = list(title = list(text = "mean<br>score", font = list(size = 11)), thickness = 12, len = 0.8))
+    anns[[i]] <- if (length(M) <= 300) .heat_labels(NULL, M, matrix(ifelse(is.na(M), "", sprintf("%.2f", M)), nrow(M)), diverging = TRUE, size = 10) else list()
+  }
+  btn <- lapply(seq_along(SIG), function(i)
+    list(method = "update", label = SIG[i],
+         args = list(list(visible = as.list(seq_along(SIG) == i)), list(annotations = anns[[i]]))))
+  p <- plotly::layout(p, annotations = anns[[1]],
+                      updatemenus = list(list(type = "dropdown", x = 0, xanchor = "left", y = 1.02, yanchor = "bottom",
+                                              buttons = btn, showactive = TRUE)))
+  pub_fig(pub_layout(p, legend = FALSE, height = max(360, 30 * length(ctl) + 190),
+                     xaxis = list(tickangle = -30, showgrid = FALSE, title = list(text = "")),
+                     yaxis = list(showgrid = FALSE, autorange = "reversed", title = list(text = "")),
+                     margin = list(l = 150, r = 20, t = 60, b = 120)),
+          "Mean signature score per cell type in each sample",
+          sprintf(paste("Choose the signature from the menu. Each cell is the mean score of that cell type in that sample, on a scale centred at 0 and symmetric",
+                        "for the chosen signature (blue below background, red above). Hover gives the number of cells behind each mean; fewer than %d is",
+                        "flagged as unstable. A cell type that is high in every sample is a stable feature of the population; one that is high in only one",
+                        "sample is a feature of that sample%s."),
+                  as.integer(params$min_cells_per_group),
+                  if (.one_smp_per_pat) " (and, here, of that individual)" else ""))
+}
+```
+
+```{r sig-tables}
+if (.have_sig) {
+  cov <- copy(sig_cov)[, genes := vapply(kept[signature], paste, character(1), collapse = ", ")]
+  cov[, missing := vapply(signature, function(s) paste(setdiff(SIGNATURES[[s]], kept[[s]]), collapse = ", "), character(1))]
+  ws <- dcast(summ, ct ~ signature, value.var = "score")
+  ws <- ws[order(match(as.character(ct), CT_LV))]
+  setnames(ws, "ct", "cell type")
+  # Inside an `if` only the last value prints: return both tables together.
+  htmltools::tagList(
+    scratch_table(cov, caption = "Signature genes found in the object"),
+    scratch_table(ws, caption = "Mean signature score per cell type (tme_signature_scores.csv)", digits = 3))
+}
+dropped <- if (.have_sig) setdiff(names(SIGNATURES), names(kept)) else character()
+```
+
+```{r sig-dropped, results = 'asis'}
+if (length(dropped))
+  pub_note(sprintf("**Not scored** (fewer than 3 of their genes are in the object): %s.", paste(dropped, collapse = ", ")), "caution")
+```
+
+```{r sig-cond-fig}
+if (.has("summ2")) {
+  cc <- setNames(pub_cols(uniqueN(summ2$cond)), sort(unique(as.character(summ2$cond))))
+  p <- plotly::plot_ly()
+  for (k in names(cc)) {
+    d <- summ2[as.character(cond) == k]
+    p <- plotly::add_trace(p, x = as.character(d$signature), y = d$score, type = "bar", name = k,
+                           marker = list(color = cc[[k]]),
+                           hovertext = sprintf("<b>%s</b><br>%s: mean %.3f", d$signature, k, d$score), hoverinfo = "text")
+  }
+  p <- plotly::layout(p, barmode = "group", bargap = 0.3)
+  pub_fig(pub_layout(p, ylab = "mean module score", height = 400,
+                     xaxis = list(categoryorder = "array", categoryarray = SIG, title = list(text = "")),
+                     legend = list(orientation = "h", x = 0, y = 1.04, yanchor = "bottom")),
+          sprintf("Programme activity by %s, all cells pooled", col_cond),
+          paste("Mean score over every non-malignant cell in the condition (tme_signature_by_condition.csv). Because cell types are pooled,",
+                "a condition richer in NK or T cells scores higher on cytotoxicity without any cell changing its programme. Use the per-cell-type",
+                "figures above to separate composition from programme."))
+}
+```
+
+# Diversity {#sec-diversity}
+
+```{r div-text, results = 'asis'}
+if (.has("div")) {
+  pub_step(
+    what = "Computed the Shannon entropy of each sample's cell-type shares, H = −Σ p·ln p, over the cell types shown in this report.",
+    how = sprintf(paste("Higher means a more even mix; 0 means a single population. The maximum possible with %d cell types is ln %d = %.2f.",
+                        "Evenness (H divided by the log of the number of types present) puts samples with different numbers of types on one 0–1 scale.",
+                        "Entropy depends on how finely cells were labelled and on how many cells were captured, so compare samples annotated the same way."),
+                  length(CT_LV), length(CT_LV), log(length(CT_LV))))
+} else pub_note("No sample column, so diversity per sample was not computed.", "note")
+```
+
+```{r div-fig}
+if (.has("div")) {
+  d <- copy(div)[order(-shannon)]
+  d[, label := .smp_label(as.character(smp))]
+  d[, hover := sprintf("<b>%s</b><br>Shannon %.3f<br>evenness %.2f<br>%d cell types · %s cells", label, shannon,
+                       ifelse(n_types > 1, shannon / log(n_types), NA), n_types, pub_fmt(cells))]
+  pub_fig(pub_hbar(d[, .(label, value = shannon, hover)], xlab = "Shannon entropy (nats)",
+                   colour = PUB_PAL[1], height = max(220, 34 * nrow(d) + 110)) |>
+            plotly::layout(xaxis = list(range = c(0, max(log(length(CT_LV)), max(d$shannon)) * 1.08))),
+          "Microenvironment diversity per sample",
+          sprintf("Shannon entropy over cell-type shares, highest first. The axis runs to the maximum possible (ln %d = %.2f). %s",
+                  length(CT_LV), log(length(CT_LV)),
+                  if (nrow(d) >= 2) sprintf("Range %.2f–%.2f.", min(d$shannon), max(d$shannon)) else ""))
+}
+```
+
+```{r div-table}
+if (.has("div")) {
+  dt <- copy(div)[, evenness := ifelse(n_types > 1, round(shannon / log(n_types), 3), NA_real_)]
+  dt[, shannon := round(shannon, 3)]
+  setnames(dt, c("smp", "n_types"), c("sample", "cell types present"))
+  if ("cond" %in% names(dt)) setnames(dt, "cond", "condition")
+  scratch_table(dt[order(-shannon)], caption = "Diversity per sample (tme_diversity.csv)")
+}
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+produced <- list.files("data", pattern = "\\.csv$")
+desc <- c(
+  tme_composition_by_sample.csv = "Cells and share per sample and cell type (<code>smp, ct, N, frac</code>).",
+  tme_composition_by_condition.csv = "Cells and share per condition and cell type, cells pooled.",
+  tme_differential_abundance.csv = "Rank-based screen per cell type: test, statistic, p, BH-adjusted p, mean share per condition.",
+  tme_differential_abundance_pairwise.csv = "Every pairwise condition contrast (more than two conditions only).",
+  tme_differential_abundance_propeller.csv = "propeller compositional test per cell type.",
+  tme_rare_celltypes_excluded.csv = "Cell types excluded from propeller by the prevalence guard.",
+  tme_differential_abundance_scoda.csv = "scCODA effects (when enabled).",
+  tme_signature_scores.csv = "Mean signature score per cell type and signature.",
+  tme_signature_by_condition.csv = "Mean signature score per condition, all cells pooled.",
+  tme_diversity.csv = "Shannon entropy, cell types present and cell count per sample.")
+rows <- lapply(produced, function(f) list(file.path("tme/data", f), if (f %in% names(desc)) desc[[f]] else "Table written by this stage."))
+figs <- list.files("figures", pattern = "\\.png$")
+if (length(figs)) rows <- c(rows, list(list("tme/figures/",
+  sprintf("Static versions of the main figures for manuscripts (PNG and PDF): %s.", paste(sub("\\.png$", "", figs), collapse = ", ")))))
+do.call(pub_outputs, rows)
+pub_note("Per-cell signature scores are not written out: only the per-cell-type and per-condition means above are saved. The object is not modified or re-saved by this stage.", "note")
+```
+
+<details><summary>Parameters</summary>
+
+```{r params-log}
+str(params)
+```
+
+</details>
+
+<details><summary>Session info</summary>
+
+```{r session}
 sessionInfo()
 ```
+
+</details>
