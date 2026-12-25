@@ -1,28 +1,23 @@
 ---
-title: "Trajectory pipeline: CytoTRACE(+CT2) → Slingshot → Monocle3"
+title: "Trajectory and pseudotime"
+subtitle: "SCRATCH · trajectory stage"
 author: "Syed Shujaat Ali Zaidi"
+execute:
+  freeze: auto
+  cache: false
+  echo: false
+  warning: false
+  message: false
 format:
   html:
     toc: true
-    toc-location: right
+    toc-location: left
     toc-depth: 2
+    number-sections: true
     embed-resources: true
-    code-fold: show
-    code-tools: true
-    df-print: paged
-    fig-format: png
-    fig-dpi: 300
-    fig-responsive: true
-    fig-align: center
-lightbox:
-  match: auto
-  effect: zoom
-  loop: true
-execute:
-  echo: true
-  error: false
-  message: true
-  warning: false
+    code-fold: true
+    code-summary: "Show code"
+    html-table-processing: none
 params:
   outdir: "trajectory_nonmalignant"
   work_directory: "."
@@ -31,7 +26,7 @@ params:
 
   # input(s)
   seurat_object: null
-  input_seurat_object: null     
+  input_seurat_object: null
   project_object: "./data/project_main_postRPCA_withBEFORE.RDS"
 
   # optional overrides; safe to leave null
@@ -42,6 +37,8 @@ params:
   seed: 1234
 ---
 
+<!-- COMPUTE-START -->
+
 ```{r scratch-viz-setup, include=FALSE}
 # Publication figure system: house theme, validated colour-vision-safe palette,
 # and vector (PDF) output alongside every raster figure. Applied globally, so
@@ -49,7 +46,7 @@ params:
 # staged, the notebook renders exactly as it did before.
 local({
   roots <- c(".", "assets/viz", Sys.getenv("SCRATCH_VIZ_DIR", "."))
-  for (lib in c("scratch_viz.R", "scratch_report.R")) {
+  for (lib in c("scratch_viz.R", "scratch_report.R", "scratch_pub.R")) {
     for (r in roots) {
       p <- file.path(r, lib)
       if (file.exists(p)) { source(p, local = FALSE); break }
@@ -60,8 +57,6 @@ local({
 
 ```{r}
 #| label: 00-setup
-#| message: true
-#| warning: true
 #| include: false
 
 ############################################################
@@ -193,9 +188,8 @@ rank01 <- function(x) (rank(x, na.last = "keep") / max(rank(x, na.last = "keep")
 
 ```{r}
 #| label: CYTOTRACE2
-#| echo: false
-#| message: true
-#| warning: true
+#| include: false
+# Compute only: hidden from the page; the report sections below draw the results.
 # =========================================================
 # 1) CYTOTRACE (CT2 if available)
 #    - Compute potency scores from raw counts (genes x cells)
@@ -386,9 +380,8 @@ saveRDS(list(root_cells = root_cells_ct, score = obj_nonmal$CytoTRACE),
 
 ```{r}
 #| label: slingshot
-#| echo: false
-#| message: true
-#| warning: true
+#| include: false
+# Compute only: hidden from the page; the report sections below draw the results.
 
 message("[2/6] Slingshot ...")
 
@@ -495,7 +488,10 @@ plotdf <- dplyr::bind_cols(emb[, 1:2], meta_df[rownames(emb), , drop = FALSE]) |
 
 crvs <- slingCurves(sce)
 curves_df <- purrr::map2_dfr(crvs, seq_along(crvs), function(crv, i) {
-  cd <- as.data.frame(crv$s[, c(1, 2), drop = FALSE]); colnames(cd) <- c("DR1", "DR2"); cd$lineage <- paste0("bran. ", i); cd
+  # crv$s is in CELL order once approx_points = FALSE; crv$ord puts it in path
+  # order. Without it geom_path drew a zig-zag across every cell of the lineage.
+  s <- if (!is.null(crv$ord)) crv$s[crv$ord, c(1, 2), drop = FALSE] else crv$s[, c(1, 2), drop = FALSE]
+  cd <- as.data.frame(s); colnames(cd) <- c("DR1", "DR2"); cd$lineage <- paste0("bran. ", i); cd
 })
 
 label_ori <- plotdf |>
@@ -510,7 +506,7 @@ label_bran <- curves_df |>
 p_pseudo <- ggplot(plotdf, aes(DR1, DR2, color = pseudotime)) +
   geom_point(size = 0.15) +
   scale_color_viridis_c(option = "magma", direction = -1, name = "Pseudotime") +
-  geom_path(data = curves_df, aes(DR1, DR2), inherit.aes = FALSE, color = "red", linewidth = 0.6) +
+  geom_path(data = curves_df, aes(DR1, DR2, group = lineage), inherit.aes = FALSE, color = "red", linewidth = 0.6) +
   geom_text(data = label_ori, aes(DR1, DR2, label = lab), inherit.aes = FALSE, size = 3, color = "black") +
   geom_text(data = label_bran, aes(DR1, DR2, label = lab), inherit.aes = FALSE, size = 3, color = "black", vjust = -0.5) +
   coord_equal() + theme_bw(base_size = 10) + ggtitle("Slingshot pseudotime (Figure-H style)")
@@ -555,11 +551,16 @@ p_sl
 
 ```
 
+```{r traj-book-sling, include = FALSE}
+# Bookkeeping for the report only: these values are overwritten further down.
+.traj <- list(sling_start = start.clus, sling_small = small, min_clus = .min_clus,
+              sling_cells = ncol(obj_slingshot), sling_mode = slingshot_mode)
+```
+
 ```{r}
 #| label: monocle3
-#| echo: false
-#| message: true
-#| warning: true
+#| include: false
+# Compute only: hidden from the page; the report sections below draw the results.
 
 message("[2b/6] Monocle3 ...")
 
@@ -710,13 +711,19 @@ panel_m3
 
 ```
 
+```{r traj-book-m3, include = FALSE}
+.traj$m3_start  <- start.clus
+.traj$m3_root_n <- length(root_cells)
+.traj$use_part  <- use_part
+.traj$k         <- k_valid
+```
+
 
 
 ```{r}
 #| label: monocle3-genes-programs
-#| echo: false
-#| message: true
-#| warning: true
+#| include: false
+# Compute only: hidden from the page; the report sections below draw the results.
 
 # graph_test is the most expensive step in this stage: 53 of the 140 minutes on
 # the 20,523-cell HGSOC compartment. It forks one worker per core.
@@ -753,8 +760,15 @@ if (!"gene_id" %in% colnames(m3_gt_df)) m3_gt_df$gene_id <- rownames(m3_gt_df)
 # data.table::fwrite(m3_gt_df, file.path(resdir, "02h_m3_graph_test_all.csv"))
 data.table::fwrite(m3_gt_df, file.path(MonocleTbl, "monocle3_graph_test_all.csv"))
 
+# Rank before taking the top 2,000. Without the arrange() this took the FIRST
+# 2,000 rows of graph_test's output, which is genome order (DDX11L2,
+# MIR1302-2HG, ...): on the HGSOC run only 973 of those "top" genes had
+# q < 0.05 and 420 had failed the test outright, so the modules and the
+# small-multiples below were built on chromosome-1 genes, not trajectory genes.
+# FAIL rows carry q = 1 and so sort last.
 top_moran <- m3_gt_df |>
   dplyr::filter(is.finite(q_value)) |>
+  dplyr::arrange(q_value, dplyr::desc(morans_I)) |>
   dplyr::slice_head(n = 2000) |>
   dplyr::select(gene_id, status, p_value, morans_test_statistic, morans_I, q_value)
 # readr::write_tsv(top_moran, file.path(resdir, "02i_m3_graph_test_top2000.tsv"))
@@ -938,9 +952,8 @@ p_m3_umap_only
 
 ```{r}
 #| label: Concordance
-#| echo: false
-#| message: true
-#| warning: true
+#| include: false
+# Compute only: hidden from the page; the report sections below draw the results.
 
 comp_df <- data.frame(
   CytoTRACE = rank01(obj_nonmal$CytoTRACE),
@@ -1088,9 +1101,8 @@ if (length(plots)) {
 
 ```{r}
 #| label: 04-saving-output-files
-#| echo: false
-#| message: true
-#| warning: true
+#| include: false
+# Compute only: hidden from the page; the report sections below draw the results.
 
 # saveRDS(obj_nonmal, file.path(MonocleDir, "04a_obj_nonmal.rds"))
 saveRDS(sce,        file.path(SlingshotDir, "sce_slingshot.rds"))
@@ -1101,182 +1113,784 @@ message("Pipeline completed. | Results in ", normalizePath(data))
 
 ```
 
+<!-- COMPUTE-END -->
 
-# Do the three methods agree?
+<!-- ===================================================================== -->
+<!-- REPORT. Everything above computes and writes files; everything below  -->
+<!-- only reads the objects already in memory and draws the page.          -->
+<!-- ===================================================================== -->
 
-Three pseudotime estimates were computed — CytoTRACE (differentiation potency),
-Slingshot (lineage curves through cluster centroids) and Monocle3 (principal
-graph). They rest on different assumptions, so **their agreement is the evidence
-that any of them is measuring biology rather than an artefact of its own model.**
-That correlation matrix was written to disk and never reported.
+```{r traj-prep, include = FALSE}
+suppressPackageStartupMessages({ library(data.table); library(htmltools) })
+set.seed(params$seed)
 
-```{r traj-report-prepare}
-#| code-fold: true
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
+# A figure that fails to build becomes a visible note, never a failed task: the
+# trajectory objects were already written by the save chunk above.
+.safe <- function(expr) tryCatch(expr, error = function(e)
+  htmltools::HTML(sprintf("<p class='pub-figfail'>Figure not drawn: %s</p>", htmltools::htmlEscape(conditionMessage(e)))))
+.grid <- function(...) htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:8px;", ...)
+.pct <- function(x, d = 1) sprintf(paste0("%.", d, "f%%"), 100 * x)
 
-# The correlation matrix written by the concordance block.
-cor_f <- list.files("data", pattern = "pseudotime_spearman_correlations\\.csv$",
-                    recursive = TRUE, full.names = TRUE)
-cmat <- NULL
-if (length(cor_f)) {
-  cm <- tryCatch(as.matrix(read.csv(cor_f[1], check.names = FALSE)), error = function(e) NULL)
-  if (!is.null(cm) && nrow(cm) == ncol(cm)) {
-    rownames(cm) <- colnames(cm)
-    cmat <- cm
+if (!exists(".traj")) .traj <- list()
+.md    <- obj_nonmal@meta.data
+.cells <- colnames(obj_nonmal)
+
+# Cell-type column: the first annotation the object carries. Clusters stand in
+# when there is none, so every figure below still has a grouping.
+.ct_col  <- intersect(c("celltype", "cell_type", "azimuth_labels", "sctype", "scType", "singler_labels",
+                        "predicted.celltype.l1", "predicted.celltype.l2", "annotation"), colnames(.md))[1]
+.smp_col <- intersect(c("sample_id", "orig.ident", "sample"), colnames(.md))[1]
+
+# Slingshot ran on the object's `umap` reduction, so every Seurat-side map here
+# uses that one, whatever other embeddings the object carries.
+.E <- Embeddings(obj_nonmal, "umap")
+D <- data.table(cell = .cells, cluster = as.character(Idents(obj_nonmal)[.cells]),
+                celltype = if (!is.na(.ct_col)) as.character(.md[.cells, .ct_col]) else NA_character_,
+                sample = if (!is.na(.smp_col)) as.character(.md[.cells, .smp_col]) else "all",
+                u1 = .E[.cells, 1], u2 = .E[.cells, 2],
+                ct = as.numeric(obj_nonmal$CytoTRACE[.cells]),
+                sl = as.numeric(obj_nonmal$slingshot_pseudotime[.cells]),
+                m3 = as.numeric(obj_nonmal$monocle3_pseudotime[.cells]))
+if (is.na(.ct_col)) D[, celltype := paste("cluster", cluster)]
+D[is.na(celltype) | !nzchar(celltype), celltype := "unlabelled"]
+D[, m3_fin := is.finite(m3)]
+D[, sl_fin := is.finite(sl)]
+
+# Monocle3 recomputed its own PCA and UMAP (preprocess_cds + reduce_dimension),
+# so its principal graph lives on a different map from the Seurat UMAP.
+.M3U <- SingleCellExperiment::reducedDims(cds)$UMAP
+D[, `:=`(m1 = .M3U[cell, 1], m2 = .M3U[cell, 2])]
+.part <- tryCatch(as.character(monocle3::partitions(cds)[D$cell]), error = function(e) rep(NA_character_, nrow(D)))
+D[, partition := .part]
+
+# Cell types: the seven largest keep their own colour, the rest share grey, so
+# the palette stays within the colour-vision-checked slots.
+.ct_n   <- D[, .N, by = celltype][order(-N)]
+.ct_top <- head(.ct_n$celltype, 7)
+D[, ctype := ifelse(celltype %in% .ct_top, celltype, "Other")]
+.ct_lev <- c(.ct_top, if (any(D$ctype == "Other")) "Other")
+CT_COL  <- setNames(c(PUB_PAL[seq_along(.ct_top)], "#9a9a9a")[seq_along(.ct_lev)], .ct_lev)
+.n_types_other <- nrow(.ct_n) - length(.ct_top)
+
+n_cells <- nrow(D); K <- uniqueN(D$cluster)
+n_smp <- uniqueN(D$sample)
+
+# ---- per-cluster summary -----------------------------------------------------
+CL <- D[, {
+  tt <- sort(table(celltype), decreasing = TRUE)
+  .(cells = .N, top_type = names(tt)[1], top_share = as.numeric(tt[1]) / .N,
+    ct_med = median(ct, na.rm = TRUE), sl_med = if (any(sl_fin)) median(sl[sl_fin]) else NA_real_,
+    m3_reached = mean(m3_fin), m3_med = if (any(m3_fin)) median(m3[m3_fin]) else NA_real_,
+    x = median(u1), y = median(u2))
+}, by = cluster]
+setorder(CL, -ct_med)
+CL[, ct_rank := seq_len(.N)]
+CL[, on_sling := !(cluster %in% .traj$sling_small)]
+CL[, label := sprintf("%s · %s", cluster, top_type)]
+
+root_cl <- if (length(.traj$sling_start)) as.character(.traj$sling_start) else NA_character_
+m3_root <- if (length(.traj$m3_start)) as.character(.traj$m3_start) else root_cl
+.cs <- CL[on_sling == TRUE]
+root_row <- CL[cluster == root_cl]
+runner   <- .cs[cluster != root_cl][1]
+margin_rel <- if (nrow(root_row) && nrow(runner) && is.finite(root_row$ct_med) && root_row$ct_med > 0)
+  (root_row$ct_med - runner$ct_med) / root_row$ct_med else NA_real_
+root_type <- if (nrow(root_row)) root_row$top_type else "–"
+
+# ---- Slingshot lineages --------------------------------------------------------
+lin  <- slingshot::slingLineages(sce)
+PT   <- slingshot::slingPseudotime(sce)
+crvs <- slingshot::slingCurves(sce)
+n_lin <- length(lin)
+LIN_COL <- setNames(pub_cols(n_lin), names(lin))
+.type_of <- function(cl) { v <- CL$top_type[match(cl, CL$cluster)]; ifelse(is.na(v), "?", v) }
+LIN <- data.table(lineage = names(lin),
+                  path = vapply(lin, function(p) paste(p, collapse = " → "), ""),
+                  path_types = vapply(lin, function(p) paste(unique(.type_of(p)), collapse = " → "), ""),
+                  clusters = lengths(lin),
+                  terminal = vapply(lin, function(p) tail(p, 1), ""),
+                  cells = as.integer(colSums(!is.na(PT))[names(lin)]))
+LIN[, terminal_type := .type_of(terminal)]
+# The curve, in path order. crv$s is stored in CELL order once approx_points is
+# off, so it must be indexed by crv$ord to draw a line rather than a scribble.
+curves <- rbindlist(lapply(seq_along(crvs), function(i) {
+  s <- crvs[[i]]$s; o <- crvs[[i]]$ord
+  s <- if (!is.null(o)) s[o, 1:2, drop = FALSE] else s[, 1:2, drop = FALSE]
+  k <- unique(round(seq(1, nrow(s), length.out = min(nrow(s), 300))))
+  data.table(lineage = names(lin)[i], x = s[k, 1], y = s[k, 2], step = seq_along(k))
+}))
+
+# ---- Monocle3 graph and partitions --------------------------------------------
+pg <- tryCatch(monocle3::principal_graph(cds)$UMAP, error = function(e) NULL)
+Y  <- tryCatch(t(cds@principal_graph_aux$UMAP$dp_mst), error = function(e) NULL)
+root_nodes <- tryCatch(cds@principal_graph_aux$UMAP$root_pr_nodes, error = function(e) character(0))
+n_part <- uniqueN(na.omit(D$partition))
+PART <- D[!is.na(partition), {
+  tt <- sort(table(celltype), decreasing = TRUE)
+  .(cells = .N, reached = sum(m3_fin), top_type = names(tt)[1], top_share = as.numeric(tt[1]) / .N)
+}, by = partition][order(-cells)]
+n_fin <- sum(D$m3_fin); cov_m3 <- n_fin / n_cells
+n_part_reached <- PART[reached > 0, .N]
+
+# ---- stratified downsample for the per-cell maps -------------------------------
+cap <- max(200L, ceiling(15000 / max(1L, K)))
+ds  <- D[, .I[if (.N > cap) sample(.N, cap) else seq_len(.N)], by = cluster]$V1
+ds_note <- if (length(ds) < n_cells) sprintf(" To keep the page light, at most %s cells per cluster are drawn (%s of %s), so every cluster stays visible.",
+                                             pub_fmt(cap), pub_fmt(length(ds)), pub_fmt(n_cells)) else ""
+
+# ---- composition along pseudotime ---------------------------------------------
+NB_COMP <- 20L
+bin_comp <- function(v) {
+  ok <- is.finite(v); if (sum(ok) < NB_COMP * 5) return(NULL)
+  d <- D[ok, .(ctype)]; d[, pt := v[ok]]
+  d[, bin := as.integer(cut(rank(pt, ties.method = "first"), breaks = NB_COMP, labels = FALSE))]
+  rng <- d[, .(lo = min(pt), hi = max(pt), n = .N), by = bin]
+  cmp <- d[, .N, by = .(bin, ctype)]
+  cmp <- merge(CJ(bin = seq_len(NB_COMP), ctype = .ct_lev), cmp, all.x = TRUE)
+  cmp[is.na(N), N := 0L]
+  cmp[, share := N / sum(N), by = bin]
+  merge(cmp, rng, by = "bin")
+}
+COMP_M3 <- bin_comp(D$m3)
+COMP_SL <- bin_comp(D$sl)
+
+# ---- genes along pseudotime ----------------------------------------------------
+GT <- as.data.table(m3_gt_df)
+sig <- GT[status == "OK" & is.finite(q_value) & q_value < 0.05 & is.finite(morans_I)][order(-morans_I)]
+n_tested <- nrow(GT); n_ok <- GT[status == "OK", .N]
+n_sig <- nrow(sig); n_strong <- sig[morans_I >= 0.25, .N]
+MODS <- if (exists("mods") && !is.null(mods) && nrow(mods)) {
+  m <- as.data.table(as.data.frame(mods)); if (!"gene" %in% names(m)) m[, gene := as.character(id)]
+  m[, .(gene = as.character(gene), module = as.character(module))]
+} else NULL
+NB_GENE <- 30L
+hm_genes <- head(intersect(sig$gene_id, rownames(cds)), 40)
+GH <- NULL
+if (length(hm_genes) >= 2 && n_fin >= NB_GENE * 5) {
+  fin_cells <- D[m3_fin == TRUE, cell]; ptf <- D[m3_fin == TRUE, m3]
+  X <- SummarizedExperiment::assay(cds, "logcounts")[hm_genes, fin_cells, drop = FALSE]
+  b <- cut(rank(ptf, ties.method = "first"), NB_GENE, labels = FALSE)
+  B <- vapply(seq_len(NB_GENE), function(k) as.numeric(Matrix::rowMeans(X[, b == k, drop = FALSE])), numeric(length(hm_genes)))
+  B <- matrix(B, nrow = length(hm_genes), dimnames = list(hm_genes, NULL))
+  # Smoothed with a loess over the bins: the shape of the trend, not bin noise.
+  S <- t(apply(B, 1, function(y) tryCatch(stats::loess(y ~ seq_along(y), span = 0.4, degree = 2)$fitted,
+                                          error = function(e) y)))
+  if (is.null(dim(S))) S <- matrix(S, nrow = 1)
+  rownames(S) <- hm_genes
+  Z <- t(scale(t(S))); Z[!is.finite(Z)] <- 0
+  peak <- apply(S, 1, which.max)
+  o <- order(peak, -apply(S, 1, max))
+  bl <- sprintf("%d%%", round(100 * seq_len(NB_GENE) / NB_GENE))
+  Zo <- Z[o, , drop = FALSE]; Bo <- B[o, , drop = FALSE]; colnames(Zo) <- colnames(Bo) <- bl
+  brng <- data.table(b = b, pt = ptf)[, .(lo = min(pt), hi = max(pt)), by = b][order(b)]
+  GH <- list(Z = Zo, B = Bo, peak = peak[o], bl = bl, brng = brng)
+}
+GENE_TAB <- if (n_sig) {
+  g <- head(sig, 200)[, .(gene = gene_id, morans_I, morans_test_statistic, p_value, q_value)]
+  if (!is.null(GH)) g[, peak := ifelse(gene %in% rownames(GH$Z), GH$bl[GH$peak[gene]], NA_character_)]
+  if (!is.null(MODS)) g[, module := MODS$module[match(gene, MODS$gene)]]
+  g
+} else NULL
+
+# ---- method agreement ------------------------------------------------------------
+CM <- if (exists("cors") && !is.null(cors)) as.matrix(cors) else NULL
+pairs_tab <- NULL; best_abs <- NA_real_
+if (!is.null(CM) && nrow(CM) >= 2) {
+  ij <- which(upper.tri(CM), arr.ind = TRUE)
+  pairs_tab <- data.table(a = rownames(CM)[ij[, 1]], b = colnames(CM)[ij[, 2]], rho = CM[upper.tri(CM)])
+  # The pipeline's matrix ranks Monocle3's infinite pseudotime as the LATEST
+  # cells (Inf survives na.omit). Recompute on cells finite in every method to
+  # show how much that tie moves the answer.
+  fin_tab <- D[is.finite(ct) & sl_fin & m3_fin, .(CytoTRACE = ct, slingshot = sl, monocle3 = m3)]
+  CF <- if (nrow(fin_tab) > 10) suppressWarnings(cor(fin_tab, method = "spearman")) else NULL
+  pairs_tab[, rho_finite := if (!is.null(CF)) mapply(function(x, y) if (x %in% rownames(CF) && y %in% colnames(CF)) CF[x, y] else NA_real_, a, b) else NA_real_]
+  pairs_tab[, expected := ifelse(a == "CytoTRACE" | b == "CytoTRACE", "negative (high potency = early)", "positive")]
+  best_abs <- max(abs(pairs_tab$rho), na.rm = TRUE)
+  n_fin_all <- nrow(fin_tab)
+}
+# Per-lineage agreement: does Monocle3 order each Slingshot lineage's cells the
+# same way that lineage does?
+LIN_AGREE <- rbindlist(lapply(names(lin), function(l) {
+  v <- PT[, l]; cells_l <- rownames(PT)[!is.na(v)]
+  m <- obj_nonmal$monocle3_pseudotime[cells_l]; ok <- is.finite(m)
+  data.table(lineage = l, cells = length(cells_l), both = sum(ok),
+             rho = if (sum(ok) > 10) suppressWarnings(cor(v[!is.na(v)][ok], m[ok], method = "spearman")) else NA_real_)
+}))
+LIN[, rho_m3 := LIN_AGREE$rho[match(lineage, LIN_AGREE$lineage)]]
+
+# A compartment made of several unrelated lineages (T, B, myeloid, stroma) has
+# no single differentiation path through it; the methods will still draw one.
+.ct_major <- .ct_n[N / n_cells >= 0.05]
+mixed <- nrow(.ct_major) >= 3 && !is.na(.ct_col)
+```
+
+```{r page-assets, results = 'asis'}
+pub_page_assets()
+```
+
+```{r headline, results = 'asis'}
+cat(sprintf("\n\n<p style='font-size:1.15rem;margin:.2rem 0 .4rem'>Project <b>%s</b> · non-malignant compartment · %s cells · %d %s · %d clusters</p>\n\n",
+            htmltools::htmlEscape(params$project_name), pub_fmt(n_cells), n_smp, if (n_smp == 1) "sample" else "samples", K))
+st <- if (is.na(best_abs) || best_abs < 0.4) "critical" else if (best_abs < 0.7 || mixed || cov_m3 < 0.8) "warning" else "good"
+word <- if (is.na(best_abs)) "NOT CROSS-CHECKED" else if (best_abs < 0.4) "METHODS DISAGREE" else if (best_abs < 0.7) "PARTLY CONSISTENT" else "CONSISTENT ORDERING"
+pub_verdict(st, word, sprintf(paste0(
+  "Slingshot drew <b>%d lineages</b> from root cluster <b>%s</b> (%s), and Monocle3 placed <b>%s of %s cells (%s)</b> on its principal graph. ",
+  "%s%s%s"),
+  n_lin, root_cl, htmltools::htmlEscape(root_type), pub_fmt(n_fin), pub_fmt(n_cells), .pct(cov_m3),
+  if (!is.na(best_abs)) sprintf("The three orderings agree %s: the strongest pairwise Spearman |&rho;| is <b>%.2f</b>%s. ",
+                                if (best_abs >= 0.7) "well" else if (best_abs >= 0.4) "only moderately" else "<b>poorly</b>", best_abs,
+                                if (best_abs < 0.4) ", so no ordering here is supported by more than one method; treat every pseudotime result below as exploratory" else "") else "",
+  if (mixed) sprintf("The compartment mixes %d cell types that each hold at least 5%% of cells (%s); most of these are separate lineages in adult tissue, so a path through them describes transcriptional similarity, not differentiation. ",
+                     nrow(.ct_major), htmltools::htmlEscape(paste(sprintf("%s %.0f%%", .ct_major$celltype, 100 * .ct_major$N / n_cells), collapse = ", "))) else "",
+  if (is.finite(margin_rel) && margin_rel < 0.05) sprintf("The root won on CytoTRACE by only %.1f%% over cluster %s (%s).", 100 * margin_rel, runner$cluster, htmltools::htmlEscape(runner$top_type)) else ""))
+pub_tiles(list(
+  list(value = pub_fmt(n_cells), label = "cells in the compartment", sub = sprintf("%d clusters", K), state = "info"),
+  list(value = n_lin, label = "Slingshot lineages", sub = sprintf("%s cells on a lineage", pub_fmt(sum(D$sl_fin))), state = "info"),
+  list(value = .pct(cov_m3), label = "reached by Monocle3", sub = sprintf("%s cells; %d partitions", pub_fmt(n_fin), n_part),
+       state = if (cov_m3 >= 0.8) "good" else if (cov_m3 >= 0.5) "warning" else "critical"),
+  list(value = root_cl, label = "root cluster", sub = sprintf("%s · CytoTRACE-highest", root_type), state = "info"),
+  list(value = if (is.finite(margin_rel)) .pct(margin_rel) else "–", label = "root margin over runner-up",
+       sub = "relative difference in median potency", state = if (is.finite(margin_rel) && margin_rel < 0.05) "warning" else "info"),
+  list(value = if (is.finite(best_abs)) sprintf("%.2f", best_abs) else "–", label = "best method agreement |ρ|",
+       sub = "≥ 0.7 consistent, < 0.4 disagree", state = if (is.na(best_abs) || best_abs < 0.4) "critical" else if (best_abs < 0.7) "warning" else "good"),
+  list(value = pub_fmt(n_strong), label = "genes structured along the graph", sub = sprintf("q < 0.05 and Moran's I ≥ 0.25 (of %s with q < 0.05)", pub_fmt(n_sig)), state = "info")))
+```
+
+# How the trajectory was inferred {#sec-how}
+
+```{r how-text, results = 'asis'}
+pub_step(
+  what = sprintf(paste(
+    "Three independent estimates were made on the <b>non-malignant compartment</b> (%s cells, %d clusters).",
+    "<b>CytoTRACE2</b>%s scores each cell's developmental potency from its expression; it does not draw a path, it supplies the <b>root</b>.",
+    "<b>Slingshot</b> joins cluster centroids on the 2-D <code>umap</code> with a minimum spanning tree, starting from the root cluster, and fits a smooth curve along each branch.",
+    "<b>Monocle3</b> recomputes its own PCA (50 dimensions) and UMAP, learns a principal graph through the cells, and orders them by distance along the graph from the root cells."),
+    pub_fmt(n_cells), K,
+    if (isTRUE(get0("cytotrace_ok", ifnotfound = TRUE))) "" else " (<b>failed or timed out here; the gene-detection rate stood in for it</b>)"),
+  how = "Pseudotime is a <b>ranking</b>, not a clock: it says which cells sit earlier on the inferred path, not how long anything took. Its direction comes entirely from the root. Agreement between methods that rest on different assumptions is the evidence that an ordering reflects the data rather than one method's model; the last section measures it.")
+```
+
+```{r how-table}
+.settings <- data.table(
+  step = c("Potency (root signal)", "Root rule", "Slingshot", "Slingshot", "Slingshot", "Monocle3", "Monocle3", "Monocle3", "Monocle3", "Genes along the graph"),
+  setting = c("method", "cluster with the highest median score", "embedding", "clusters left out (< min cells)", "fit mode",
+              "embedding", "clustering k / use partitions", "root cells", "partitions found", "test"),
+  value = c(if (isTRUE(get0("cytotrace_ok", ifnotfound = TRUE))) "CytoTRACE2" else "gene-detection rate (CytoTRACE2 unavailable)",
+            sprintf("cluster %s (Slingshot), cluster %s (Monocle3)", root_cl, m3_root),
+            "object's umap reduction (2-D)",
+            if (length(.traj$sling_small)) sprintf("%s (%s cells, threshold %s)", paste(.traj$sling_small, collapse = ", "),
+                                                   pub_fmt(n_cells - (if (length(.traj$sling_cells)) .traj$sling_cells else n_cells)), .traj$min_clus %||% 10)
+            else sprintf("none (threshold %s cells)", .traj$min_clus %||% 10),
+            if (length(.traj$sling_mode)) .traj$sling_mode else get0("slingshot_mode", ifnotfound = "default"),
+            "own PCA (50 dims) + UMAP, recomputed from counts",
+            sprintf("%s / %s", .traj$k %||% "–", if (isTRUE(.traj$use_part)) "yes" else "no"),
+            sprintf("%s cells of cluster %s", pub_fmt(.traj$m3_root_n %||% NA), m3_root),
+            as.character(n_part),
+            "Moran's I on the principal graph (graph_test)"))
+pub_table(.settings, "How each method was run", "Values read from this run, not from defaults.")
+```
+
+```{r how-notes, results = 'asis'}
+.mode <- if (length(.traj$sling_mode)) .traj$sling_mode else get0("slingshot_mode", ifnotfound = "default")
+if (!identical(.mode, "default"))
+  pub_note(sprintf(paste("Slingshot did not converge under its default settings and was re-run with <b>%s</b>.",
+                         "<code>approx_points=FALSE</code> only disables curve approximation and leaves the trajectory unchanged;",
+                         "<code>shrink=FALSE</code> additionally stops lineages sharing a common early path, so branch points sit where each curve puts them."),
+                   .mode), type = "caution", title = "Slingshot fallback")
+if (!isTRUE(get0("cytotrace_ok", ifnotfound = TRUE)))
+  pub_note("CytoTRACE2 failed or timed out, so the root was chosen from the gene-detection rate (less differentiated cells express more genes). The CytoTRACE column in every figure below is that proxy.", type = "caution", title = "Root signal is a proxy")
+```
+
+# Which cells, and where the path starts {#sec-root}
+
+```{r root-text, results = 'asis'}
+pub_step(
+  what = sprintf("Scored every cell for potency and took the cluster with the highest median score as the root: cluster <b>%s</b> (%s, %s cells). Slingshot starts its tree there, and Monocle3 orders cells by distance from %s of its cells.",
+                 root_cl, htmltools::htmlEscape(root_type), pub_fmt(if (nrow(root_row)) root_row$cells else NA), pub_fmt(.traj$m3_root_n %||% NA)),
+  how = "The left map shows which cell types make up the compartment; the right map shows the potency score on the same cells. The box plot below ranks clusters by median potency: the root is the top box. If the next few boxes sit at nearly the same height, the root is a close call and a different but equally defensible root would reverse parts of the ordering.")
+```
+
+```{r root-maps}
+.safe({
+  d <- D[ds]
+  hov <- sprintf("%s<br>cluster %s<br>CytoTRACE %.3f", d$celltype, d$cluster, d$ct)
+  .ax0 <- list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = "")
+  p1 <- plotly::plot_ly()
+  for (k in .ct_lev) { i <- which(d$ctype == k); if (!length(i)) next
+    p1 <- plotly::add_trace(p1, x = d$u1[i], y = d$u2[i], type = "scattergl", mode = "markers", name = k,
+                            marker = list(size = 3, color = CT_COL[[k]], opacity = 0.7), text = hov[i], hoverinfo = "text") }
+  p1 <- plotly::add_annotations(p1, x = CL$x, y = CL$y, text = ifelse(CL$cluster == root_cl, sprintf("<b>%s (root)</b>", CL$cluster), CL$cluster),
+                                showarrow = FALSE, font = list(size = 11, color = PUB_INK), bgcolor = "rgba(255,255,255,0.75)")
+  p1 <- pub_layout(p1, title = "Cell types", xlab = "UMAP 1", ylab = "UMAP 2", height = 540,
+                   legend = list(orientation = "h", x = 0, y = -0.02, font = list(size = 10)),
+                   xaxis = c(.ax0, list(title = list(text = ""))), yaxis = c(.ax0, list(title = list(text = "UMAP 2"), scaleanchor = "x")),
+                   margin = list(l = 30, r = 10, t = 40, b = 90))
+  o <- order(d$ct); lim <- stats::quantile(d$ct, c(0.02, 0.98), na.rm = TRUE); if (lim[2] <= lim[1]) lim[2] <- lim[1] + 1e-6
+  p2 <- plotly::plot_ly(x = d$u1[o], y = d$u2[o], type = "scattergl", mode = "markers", text = hov[o], hoverinfo = "text",
+                        marker = list(size = 3, color = d$ct[o], colorscale = "Viridis", cmin = lim[[1]], cmax = lim[[2]], opacity = 0.8,
+                                      colorbar = list(title = list(text = "potency", font = list(size = 11)), thickness = 12, len = 0.7)))
+  p2 <- pub_layout(p2, title = "CytoTRACE potency", xlab = "UMAP 1", ylab = "UMAP 2", height = 540, legend = FALSE,
+                   xaxis = c(.ax0, list(title = list(text = "UMAP 1"))), yaxis = c(.ax0, list(title = list(text = "UMAP 2"), scaleanchor = "x")),
+                   margin = list(l = 30, r = 10, t = 40, b = 30))
+  pub_fig(.grid(p1, p2), "The compartment and its potency landscape",
+          sprintf("Same cells, same map (the object's <code>umap</code>, which Slingshot used). Left: annotation (%s)%s; cluster numbers sit at each cluster's median. Right: potency, colour clipped to the 2nd–98th percentile (%.3f–%.3f); brighter = less differentiated.%s",
+                  if (is.na(.ct_col)) "clusters" else sprintf("<code>%s</code>", .ct_col),
+                  if (.n_types_other > 0) sprintf(", the %d smallest types folded into Other", .n_types_other) else "",
+                  lim[[1]], lim[[2]], ds_note))
+})
+```
+
+```{r root-box}
+.safe({
+  d <- D[ds]; lev <- CL$cluster
+  p <- plotly::plot_ly()
+  for (k in lev) {
+    dd <- d[cluster == k]; r <- CL[cluster == k]
+    col <- if (k == root_cl) PUB_STATE[["critical"]] else if (!r$on_sling) "#cfcfcf" else CT_COL[[if (r$top_type %in% names(CT_COL)) r$top_type else "Other"]]
+    p <- plotly::add_trace(p, y = dd$ct, x = rep(r$label, nrow(dd)), type = "box", name = r$label, boxpoints = FALSE,
+                           fillcolor = col, line = list(color = PUB_INK, width = 1), marker = list(color = col), showlegend = FALSE,
+                           hoverinfo = "y", opacity = 0.85)
   }
-}
-
-# Per-cell Monocle3 pseudotime, to measure how much of the object it reached.
-pt_f <- list.files("data", pattern = "monocle3_celllevel_pseudotime\\.tsv$",
-                   recursive = TRUE, full.names = TRUE)
-pt <- if (length(pt_f)) tryCatch(fread(pt_f[1]), error = function(e) NULL) else NULL
-
-# Genes varying along the graph.
-gt_f <- list.files("data", pattern = "monocle3_graph_test_all\\.csv$",
-                   recursive = TRUE, full.names = TRUE)
-gt <- if (length(gt_f)) tryCatch(fread(gt_f[1]), error = function(e) NULL) else NULL
-cat("correlation matrix:", !is.null(cmat), "| pseudotime rows:",
-    if (is.null(pt)) 0 else nrow(pt), "| graph-test genes:", if (is.null(gt)) 0 else nrow(gt), "\n")
+  pub_layout(p, xlab = "cluster · dominant cell type (ordered by median potency)",
+             ylab = if (isTRUE(get0("cytotrace_ok", ifnotfound = TRUE))) "CytoTRACE2 potency (higher = less differentiated)" else "gene-detection rate (fraction of max)",
+             height = 440, legend = FALSE,
+             xaxis = list(categoryorder = "array", categoryarray = CL$label, tickangle = -40, tickfont = list(size = 10),
+                          title = list(text = "cluster · dominant cell type (ordered by median potency)")),
+             margin = list(l = 70, r = 20, t = 20, b = 150)) |>
+    pub_fig("Why this root: potency by cluster",
+            sprintf("The red box is the root (cluster %s, median %.3f)%s. %s Boxes show the median and interquartile range of the cells drawn on the maps.",
+                    root_cl, if (nrow(root_row)) root_row$ct_med else NA,
+                    if (nrow(runner)) sprintf("; the runner-up, cluster %s (%s), has median %.3f, a %.1f%% relative margin", runner$cluster, htmltools::htmlEscape(runner$top_type), runner$ct_med, 100 * margin_rel) else "",
+                    if (length(.traj$sling_small)) sprintf("Grey boxes are clusters too small for Slingshot (%s).", paste(.traj$sling_small, collapse = ", ")) else ""))
+})
 ```
 
-```{r traj-concordance-finding, results = 'asis'}
-if (!is.null(cmat) && nrow(cmat) >= 2) {
-  # Pseudotime DIRECTION is arbitrary -- it depends which cell was chosen as the
-  # root -- so a negative correlation can simply mean opposite roots. What matters
-  # is the MAGNITUDE: |r| near zero means the methods disagree about the ordering
-  # itself, which no choice of root can fix.
-  pairs <- which(upper.tri(cmat), arr.ind = TRUE)
-  pr <- data.table(a = rownames(cmat)[pairs[, 1]],
-                   b = colnames(cmat)[pairs[, 2]],
-                   r = cmat[upper.tri(cmat)])
-  pr[, absr := abs(r)]
-  setorder(pr, -absr)
-  worst <- pr[.N]; best <- pr[1]
-
-  verdict <- if (best$absr >= 0.7) "the methods broadly agree on the ordering"
-             else if (best$absr >= 0.4) "the methods agree only moderately"
-             else "**the methods do not agree on the ordering of cells at all**"
-
-  scratch_finding(sprintf(paste(
-    "Pairwise Spearman correlation between the pseudotime estimates: %s.",
-    "Strongest agreement is %s vs %s at |r| = %.3f; weakest is %s vs %s at",
-    "|r| = %.3f. %s.%s"),
-    paste(sprintf("%s/%s %.3f", pr$a, pr$b, pr$r), collapse = "; "),
-    best$a, best$b, best$absr, worst$a, worst$b, worst$absr, verdict,
-    if (best$absr < 0.4)
-      paste(" Direction is arbitrary (it follows the root cell), so the sign can be",
-            "ignored — but a magnitude this low means the three models are ordering",
-            "cells differently, not merely in opposite directions. A trajectory that",
-            "only one method supports is a property of that method. Treat any",
-            "pseudotime-dependent result below as unvalidated.")
-    else ""),
-    type = if (best$absr < 0.4) "caution" else "note",
-    title = "Pseudotime method concordance")
-}
+```{r root-table}
+pub_table(CL[, .(cluster, cells, `dominant type` = top_type, `type share` = round(100 * top_share, 1),
+                 `median potency` = round(ct_med, 4), `potency rank` = ct_rank,
+                 `on Slingshot` = ifelse(on_sling, "yes", "no"),
+                 `median Slingshot pt` = round(sl_med, 3),
+                 `Monocle3 reached %` = round(100 * m3_reached, 1), `median Monocle3 pt` = round(m3_med, 2))],
+          "Clusters, their cell types and where they sit",
+          "Ordered by median potency (rank 1 = root candidate). Type share is the percentage of the cluster's cells carrying the dominant label. Slingshot pseudotime is the stored per-cell value (mean rank across lineages, 0–1); Monocle3 pseudotime is graph distance from the root, over reached cells only.")
 ```
 
-```{r}
-#| label: fig-traj-concordance
-#| fig-cap: "Agreement between pseudotime methods"
-#| fig-width: 6.5
-#| fig-height: 5
-if (!is.null(cmat) && nrow(cmat) >= 2) {
-  d <- as.data.table(as.table(cmat)); setnames(d, c("method_a", "method_b", "r"))
-  ggplot(d, aes(x = method_a, y = method_b, fill = r,
-                text = sprintf("%s vs %s\nSpearman r = %.3f", method_a, method_b, r))) +
-    geom_tile(colour = "white", linewidth = 1) +
-    geom_text(aes(label = sprintf("%.2f", r)), colour = "grey15", size = 4) +
-    scale_fill_gradient2(low = "#8c1d18", mid = "#f2f2f2", high = "#1f4e79",
-                         midpoint = 0, limits = c(-1, 1), name = "Spearman r") +
-    labs(title = "Do the pseudotime methods agree?",
-         subtitle = "Near zero means the methods order cells differently; sign follows the arbitrary root choice",
-         x = NULL, y = NULL) +
-    theme_scratch() + theme(panel.grid = element_blank())
-}
+# Slingshot lineages {#sec-slingshot}
+
+```{r sling-text, results = 'asis'}
+pub_step(
+  what = sprintf("Built a minimum spanning tree over the %d cluster centroids on the 2-D <code>umap</code>, rooted at cluster %s, and fitted one principal curve per branch: <b>%d lineages</b>, each ending in a terminal cluster. A cell receives a pseudotime on every lineage it lies near; the value carried forward on the object (<code>slingshot_pseudotime</code>) is the mean of its per-lineage ranks, scaled 0–1.",
+                 sum(CL$on_sling), root_cl, n_lin),
+  how = "Coloured lines are the fitted curves, starting at the black diamond (root cluster centroid) and ending at the labelled terminal cluster. Cell colour is the carried-forward pseudotime. A lineage that jumps across empty space between distant islands is the tree connecting groups that are not continuous in the data, not a transition the cells were seen making.")
 ```
 
-```{r traj-coverage-finding, results = 'asis'}
-if (!is.null(pt) && "pseudotime" %in% names(pt)) {
-  v <- suppressWarnings(as.numeric(pt$pseudotime))
-  n_inf <- sum(!is.finite(v)); n_fin <- sum(is.finite(v)); n <- length(v)
-
-  if (n_inf > 0) {
-    scratch_finding(sprintf(paste(
-      "Monocle3 assigned a finite pseudotime to **%s of %s cells (%.1f%%)**;",
-      "the remaining **%s (%.1f%%) are infinite**. In Monocle3 an infinite",
-      "pseudotime means the cell sits in a partition with no path to the root, so",
-      "the trajectory never reached it.%s"),
-      format(n_fin, big.mark = ","), format(n, big.mark = ","), 100 * n_fin / n,
-      format(n_inf, big.mark = ","), 100 * n_inf / n,
-      if (n_inf > 0.5 * n)
-        paste(" **Most of the object is not on this trajectory.** The lineage",
-              "describes a minority of cells; any statement about 'the trajectory of",
-              "this compartment' applies to that minority only. A disconnected graph",
-              "usually means the populations are genuinely distinct rather than",
-              "continuous — worth asking whether a trajectory is the right model here.")
-      else ""),
-      type = if (n_inf > 0.5 * n) "caution" else "note",
-      title = "Trajectory coverage")
+```{r sling-map}
+.safe({
+  d <- D[ds]; .ax0 <- list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = "")
+  hov <- sprintf("%s<br>cluster %s<br>Slingshot pt %s", d$celltype, d$cluster, ifelse(d$sl_fin, sprintf("%.3f", d$sl), "none"))
+  p <- plotly::plot_ly()
+  na <- which(!d$sl_fin)
+  if (length(na)) p <- plotly::add_trace(p, x = d$u1[na], y = d$u2[na], type = "scattergl", mode = "markers", name = "not on a lineage",
+                                         marker = list(size = 3, color = "#d0d0d0"), text = hov[na], hoverinfo = "text")
+  o <- which(d$sl_fin); o <- o[order(d$sl[o])]
+  p <- plotly::add_trace(p, x = d$u1[o], y = d$u2[o], type = "scattergl", mode = "markers", name = "cells", showlegend = FALSE,
+                         marker = list(size = 3, color = d$sl[o], colorscale = "Viridis", cmin = 0, cmax = 1, opacity = 0.65,
+                                       colorbar = list(title = list(text = "pseudotime<br>(rank 0–1)", font = list(size = 11)), thickness = 12, len = 0.6, x = 1.02)),
+                         text = hov[o], hoverinfo = "text")
+  for (l in names(lin)) {
+    cc <- curves[lineage == l]
+    p <- plotly::add_trace(p, x = cc$x, y = cc$y, type = "scattergl", mode = "lines", name = sprintf("%s → %s", l, LIN[lineage == l]$terminal_type),
+                           line = list(color = LIN_COL[[l]], width = 3), hoverinfo = "name")
   }
-}
+  rt <- CL[cluster == root_cl]
+  if (nrow(rt)) p <- plotly::add_trace(p, x = rt$x, y = rt$y, type = "scattergl", mode = "markers", name = sprintf("root (cluster %s)", root_cl),
+                                       marker = list(size = 14, symbol = "diamond", color = PUB_INK, line = list(color = "white", width = 1.5)), hoverinfo = "name")
+  ends <- curves[, .SD[.N], by = lineage]
+  p <- plotly::add_annotations(p, x = ends$x, y = ends$y, text = sprintf("<b>%s</b>", sub("Lineage", "L", ends$lineage)), showarrow = FALSE,
+                               font = list(size = 11, color = PUB_INK), bgcolor = "rgba(255,255,255,0.8)", yshift = 10)
+  pub_layout(p, xlab = "UMAP 1", ylab = "UMAP 2", height = 680,
+             legend = list(orientation = "h", x = 0, y = -0.02, font = list(size = 10)),
+             xaxis = c(.ax0, list(title = list(text = ""))), yaxis = c(.ax0, list(title = list(text = "UMAP 2"), scaleanchor = "x")),
+             margin = list(l = 30, r = 20, t = 20, b = 90)) |>
+    pub_fig("Slingshot lineages on the UMAP, coloured by pseudotime",
+            sprintf("%d curves from the root (diamond); L-labels mark where each lineage ends. Click a legend entry to hide a curve.%s", n_lin, ds_note))
+})
 ```
 
-```{r}
-#| label: fig-traj-coverage
-#| fig-cap: "Pseudotime distribution among cells the trajectory reached"
-#| fig-width: 9
-#| fig-height: 4.5
-if (!is.null(pt) && "pseudotime" %in% names(pt)) {
-  d <- copy(pt)
-  d[, pseudotime := suppressWarnings(as.numeric(pseudotime))]
-  fin <- d[is.finite(pseudotime)]
-  if (nrow(fin)) {
-    grp <- intersect(c("cluster", "patient"), names(fin))[1]
-    if (is.na(grp)) { fin[, .grp := "all cells"]; grp <- ".grp" }
-    fin[, g := as.character(get(grp))]
-    ggplot(fin, aes(x = pseudotime, fill = g,
-                    text = sprintf("%s\npseudotime %.2f", g, pseudotime))) +
-      geom_histogram(bins = 50, colour = NA) +
-      scale_fill_scratch(name = grp) +
-      labs(title = "Where the reachable cells sit along the trajectory",
-           subtitle = sprintf("%s of %s cells; the rest have infinite pseudotime and are not shown",
-                              format(nrow(fin), big.mark = ","), format(nrow(d), big.mark = ",")),
-           x = "pseudotime", y = "cells") +
-      theme_scratch()
+```{r sling-bar}
+.safe({
+  d <- LIN[order(-cells)]
+  pub_hbar(data.frame(label = sprintf("%s → %s (cl. %s)", d$lineage, d$terminal_type, d$terminal), value = d$cells,
+                      colour = unname(LIN_COL[d$lineage]),
+                      hover = sprintf("%s<br>path %s<br>%s cells", d$lineage, d$path, pub_fmt(d$cells))),
+           xlab = "cells with a pseudotime on this lineage") |>
+    plotly::layout(margin = list(l = 260)) |>
+    pub_fig("Cells per lineage",
+            "A cell near the shared early path belongs to several lineages, so these counts overlap and sum to more than the compartment.")
+})
+```
+
+```{r sling-table}
+pub_table(LIN[, .(lineage, `cluster path` = path, `cell types along it` = path_types, `terminal type` = terminal_type, cells,
+                  `ρ with Monocle3` = round(rho_m3, 3))],
+          "Slingshot lineages",
+          "The cluster path runs from the root to the terminal cluster. The last column is the Spearman correlation between this lineage's pseudotime and Monocle3's on cells both methods ordered: near 1 means the two methods order this branch the same way.")
+```
+
+# Monocle3 principal graph {#sec-monocle}
+
+```{r m3-text, results = 'asis'}
+pub_step(
+  what = sprintf("Recomputed PCA and UMAP inside Monocle3, clustered cells (k = %s), learned a principal graph%s, and ordered cells by their distance along the graph from %s root cells in cluster %s. Cells in a partition the root does not reach get an <b>infinite</b> pseudotime: there is no path to them. Here %s of %s cells (%s) were reached, across %d partitions.",
+                 .traj$k %||% "–", if (isTRUE(.traj$use_part)) " separately within each partition" else " across all cells",
+                 pub_fmt(.traj$m3_root_n %||% NA), m3_root, pub_fmt(n_fin), pub_fmt(n_cells), .pct(cov_m3), n_part),
+  how = "This map is <b>Monocle3's own UMAP</b>, not the one above, so shapes differ. Red lines are the principal graph; black diamonds are the graph nodes nearest the root cells. Grey cells were not reached. Pseudotime is in graph-distance units, so only its order is meaningful.")
+if (n_part_reached > 1)
+  pub_note(sprintf("The root cells (all of cluster %s, defined on the Seurat clustering) fell into <b>%d of Monocle3's %d partitions</b>. Each of those partitions is ordered from its own root nodes, so Monocle3 pseudotime restarts near 0 in every reached partition: values from different partitions are distances on separate graphs, not positions on one shared trajectory.",
+                   m3_root, n_part_reached, n_part), type = "caution", title = "Several roots, several trajectories")
+```
+
+```{r m3-map}
+.safe({
+  d <- D[ds]; .ax0 <- list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = "")
+  hov <- sprintf("%s<br>cluster %s · partition %s<br>Monocle3 pt %s", d$celltype, d$cluster, d$partition, ifelse(d$m3_fin, sprintf("%.2f", d$m3), "not reached"))
+  p <- plotly::plot_ly()
+  na <- which(!d$m3_fin)
+  if (length(na)) p <- plotly::add_trace(p, x = d$m1[na], y = d$m2[na], type = "scattergl", mode = "markers", name = "not reached (infinite)",
+                                         marker = list(size = 3, color = "#cfcfcf"), text = hov[na], hoverinfo = "text")
+  o <- which(d$m3_fin); o <- o[order(d$m3[o])]
+  lim <- stats::quantile(d$m3[o], c(0, 0.98)); if (lim[2] <= lim[1]) lim[2] <- lim[1] + 1e-6
+  p <- plotly::add_trace(p, x = d$m1[o], y = d$m2[o], type = "scattergl", mode = "markers", name = "cells", showlegend = FALSE,
+                         marker = list(size = 3, color = d$m3[o], colorscale = "Viridis", cmin = lim[[1]], cmax = lim[[2]], opacity = 0.7,
+                                       colorbar = list(title = list(text = "pseudotime", font = list(size = 11)), thickness = 12, len = 0.6, x = 1.02)),
+                         text = hov[o], hoverinfo = "text")
+  if (!is.null(pg) && !is.null(Y)) {
+    el <- igraph::as_edgelist(pg)
+    p <- plotly::add_trace(p, x = as.vector(rbind(Y[el[, 1], 1], Y[el[, 2], 1], NA)), y = as.vector(rbind(Y[el[, 1], 2], Y[el[, 2], 2], NA)),
+                           type = "scattergl", mode = "lines", name = "principal graph", line = list(color = "#c4412c", width = 2), hoverinfo = "skip")
+    rn <- intersect(root_nodes, rownames(Y))
+    if (length(rn)) p <- plotly::add_trace(p, x = Y[rn, 1], y = Y[rn, 2], type = "scattergl", mode = "markers", name = sprintf("root nodes (%d)", length(rn)),
+                                           marker = list(size = 9, symbol = "diamond", color = PUB_INK, line = list(color = "white", width = 1)), hoverinfo = "name")
   }
+  pub_layout(p, xlab = "Monocle3 UMAP 1", ylab = "Monocle3 UMAP 2", height = 640,
+             legend = list(orientation = "h", x = 0, y = -0.02, font = list(size = 10)),
+             xaxis = c(.ax0, list(title = list(text = ""))), yaxis = c(.ax0, list(title = list(text = "Monocle3 UMAP 2"), scaleanchor = "x")),
+             margin = list(l = 30, r = 20, t = 20, b = 90)) |>
+    pub_fig("Monocle3 principal graph, coloured by pseudotime",
+            sprintf("%s of %s cells reached (%s); colour clipped at the 98th percentile of reached cells (%.2f).%s",
+                    pub_fmt(n_fin), pub_fmt(n_cells), .pct(cov_m3), lim[[2]], ds_note))
+})
+```
+
+```{r m3-partitions}
+.safe({
+  if (nrow(PART) > 1) {
+    d <- PART[order(-cells)]
+    lab <- sprintf("partition %s · %s", d$partition, d$top_type)
+    p <- plotly::plot_ly(y = lab, x = d$reached, type = "bar", orientation = "h", name = "reached",
+                         marker = list(color = PUB_STATE[["info"]]), hovertext = sprintf("%s<br>%s reached", lab, pub_fmt(d$reached)), hoverinfo = "text")
+    p <- plotly::add_trace(p, y = lab, x = d$cells - d$reached, type = "bar", orientation = "h", name = "not reached (infinite)",
+                           marker = list(color = "#cfcfcf"), hovertext = sprintf("%s<br>%s not reached", lab, pub_fmt(d$cells - d$reached)), hoverinfo = "text")
+    p <- plotly::layout(p, barmode = "stack")
+    pub_layout(p, xlab = "cells", height = max(260, 26 * nrow(d) + 120),
+               yaxis = list(categoryorder = "array", categoryarray = rev(lab), title = list(text = "")),
+               legend = list(orientation = "h", x = 0, y = 1.02, yanchor = "bottom"), margin = list(l = 230, r = 20, t = 40, b = 50)) |>
+      pub_fig("Which partitions the root reached",
+              sprintf("Monocle3 split the cells into %d disconnected partitions. A partition is either reached in full (it contains root cells) or not at all; %s cells (%s) sit in unreached partitions and have no Monocle3 pseudotime.",
+                      n_part, pub_fmt(n_cells - n_fin), .pct(1 - cov_m3)))
+  }
+})
+```
+
+```{r m3-partition-table}
+if (nrow(PART) > 1)
+  pub_table(PART[, .(partition, cells, reached, `reached %` = round(100 * reached / cells, 1), `dominant type` = top_type,
+                     `type share` = round(100 * top_share, 1))], "Monocle3 partitions")
+```
+
+# Cell types along pseudotime {#sec-composition}
+
+```{r comp-text, results = 'asis'}
+pub_step(
+  what = sprintf("Ordered the cells by pseudotime and cut them into %d bins of equal cell count, then took each bin's cell-type composition, separately for Monocle3 (reached cells only) and Slingshot.", NB_COMP),
+  how = "Read left to right as early to late. A cell type that rises as another falls is what a transition looks like, but the same picture arises when the method simply strings separate populations end to end, which is why the ridge plot below matters: a population confined to one narrow stretch is a discrete group, a population smeared along the whole axis is continuous. Bins hold equal numbers of cells, so the x axis is a percentile of ordered cells; hover for each bin's pseudotime range.")
+```
+
+```{r comp-area}
+.area <- function(C, ttl, unit) {
+  if (is.null(C)) return(NULL)
+  p <- plotly::plot_ly()
+  for (k in .ct_lev) {
+    dd <- C[ctype == k][order(bin)]
+    p <- plotly::add_trace(p, x = 100 * (dd$bin - 0.5) / NB_COMP, y = 100 * dd$share, type = "scatter", mode = "lines",
+                           stackgroup = "one", name = k, line = list(width = 0.5, color = CT_COL[[k]]), fillcolor = CT_COL[[k]],
+                           text = sprintf("<b>%s</b>: %.1f%% (%s cells)<br>bin %d · pseudotime %s–%s", k, 100 * dd$share, pub_fmt(dd$N), dd$bin,
+                                          formatC(dd$lo, format = "g", digits = 3), formatC(dd$hi, format = "g", digits = 3)),
+                           hoverinfo = "text", legendgroup = k)
+  }
+  pub_layout(p, title = ttl, xlab = sprintf("cells ordered by %s (percentile)", unit), ylab = "share of the bin's cells (%)", height = 420,
+             yaxis = list(range = c(0, 100), ticksuffix = "%", title = list(text = "share of the bin's cells (%)")),
+             xaxis = list(range = c(0, 100), ticksuffix = "%", title = list(text = sprintf("cells ordered by %s (percentile)", unit))),
+             legend = list(orientation = "h", x = 0, y = -0.2, font = list(size = 10)))
+}
+.safe({
+  a1 <- .area(COMP_M3, "Monocle3", "Monocle3 pseudotime"); a2 <- .area(COMP_SL, "Slingshot", "Slingshot pseudotime")
+  figs <- Filter(Negate(is.null), list(a1, a2))
+  if (length(figs))
+    pub_fig(.grid(figs), "Cell-type composition along pseudotime",
+            sprintf("%d equal-count bins per method (Monocle3: %s reached cells, about %s per bin; Slingshot: %s cells). Colours as in Figure 1.",
+                    NB_COMP, pub_fmt(n_fin), pub_fmt(round(n_fin / NB_COMP)), pub_fmt(sum(D$sl_fin))))
+})
+```
+
+```{r comp-ridges}
+.safe({
+  d <- D[m3_fin == TRUE]
+  if (nrow(d) > 50) {
+    lab <- CL[, .(cluster, lab = sprintf("%s · %s", cluster, top_type), top_type)]
+    d <- merge(d, lab, by = "cluster")
+    med <- d[, .(m = median(m3)), by = lab][order(m)]
+    d[, group := factor(lab, levels = med$lab)]
+    cols <- setNames(vapply(med$lab, function(l) { t <- lab[lab == l]$top_type[1]; if (t %in% names(CT_COL)) CT_COL[[t]] else CT_COL[[length(CT_COL)]] }, ""), med$lab)
+    pub_ridges(data.frame(group = d$group, value = d$m3), xlab = "Monocle3 pseudotime (reached cells)", colour_by = cols) |>
+      pub_fig("Where each cluster sits along Monocle3 pseudotime",
+              "One distribution per cluster (labelled with its dominant cell type, coloured as in Figure 1), ordered by median; the line inside marks the mean. Unreached cells are not shown. Up to 3,000 cells per cluster are drawn.")
+  }
+})
+```
+
+```{r comp-table}
+if (!is.null(COMP_M3)) {
+  w <- dcast(COMP_M3, bin + lo + hi + n ~ ctype, value.var = "share")
+  for (k in intersect(.ct_lev, names(w))) w[[k]] <- round(100 * w[[k]], 1)
+  setnames(w, c("bin", "lo", "hi", "n"), c("bin", "pseudotime from", "pseudotime to", "cells"))
+  w[, `pseudotime from` := signif(`pseudotime from`, 3)]; w[, `pseudotime to` := signif(`pseudotime to`, 3)]
+  pub_table(w, "Cell-type composition per Monocle3 pseudotime bin", "Percent of each bin's cells; bins hold equal numbers of reached cells.", page = 20)
 }
 ```
 
-```{r traj-genes-finding, results = 'asis'}
-if (!is.null(gt) && all(c("q_value", "morans_I") %in% names(gt))) {
-  sig <- gt[!is.na(q_value) & q_value < 0.05]
-  top <- sig[order(-morans_I)][1:min(8, nrow(sig))]
+# Genes that change along pseudotime {#sec-genes}
 
-  # Moran's I near 0 means no spatial autocorrelation along the graph: the gene is
-  # not actually structured by pseudotime even if its q-value is small, which is
-  # easy with tens of thousands of cells.
-  strong <- sig[morans_I >= 0.25]
-
-  scratch_finding(sprintf(paste(
-    "**%s of %s genes** vary significantly along the graph (q < 0.05), but only",
-    "**%s** have Moran's I >= 0.25 — with this many cells a small q-value is easy",
-    "to reach, and Moran's I is the measure of whether the gene is actually",
-    "structured along the trajectory. Strongest: %s."),
-    format(nrow(sig), big.mark = ","), format(nrow(gt), big.mark = ","),
-    format(nrow(strong), big.mark = ","),
-    paste(sprintf("**%s** (I=%.2f)", top$gene_id, top$morans_I), collapse = ", ")),
-    type = "note", title = "Genes varying along the trajectory")
-}
+```{r genes-text, results = 'asis'}
+pub_step(
+  what = sprintf("Tested all %s genes for autocorrelation along Monocle3's principal graph (Moran's I). %s genes could be tested; <b>%s</b> vary significantly (q < 0.05), but only <b>%s</b> reach Moran's I ≥ 0.25. With this many cells a small q-value is easy to reach; Moran's I measures how strongly the gene is actually structured along the graph (0 = not at all, 1 = perfectly).",
+                 pub_fmt(n_tested), pub_fmt(n_ok), pub_fmt(n_sig), pub_fmt(n_strong)),
+  how = sprintf("The heatmap takes the %d genes with the highest Moran's I, averages each over %d equal-count bins of Monocle3 pseudotime, smooths the trend (loess), scales each gene to its own mean and spread (z), and sorts genes by the bin where they peak, so the diagonal reads early → late. Moran's I is measured on the graph, not along pseudotime: a gene can score highly by marking one branch or one partition without changing monotonically.", length(hm_genes), NB_GENE))
 ```
 
-```{r traj-genes-table}
-if (!is.null(gt) && all(c("q_value", "morans_I") %in% names(gt))) {
-  sig <- gt[!is.na(q_value) & q_value < 0.05][order(-morans_I)]
-  keep <- intersect(c("gene_id", "morans_I", "morans_test_statistic", "p_value", "q_value"),
-                    names(sig))
-  out <- sig[1:min(200, nrow(sig)), ..keep]
-  num <- setdiff(keep, "gene_id")
-  out[, (num) := lapply(.SD, function(x) signif(as.numeric(x), 4)), .SDcols = num]
-  scratch_table(out, caption = "Genes varying along the Monocle3 graph (top 200 by Moran's I)")
-}
+```{r genes-heatmap}
+.safe({
+  if (!is.null(GH)) {
+    Z <- GH$Z; Z[] <- pmax(-2.5, pmin(2.5, Z))
+    raw <- matrix(sprintf("mean log-expression %.3f · z %.2f", as.numeric(GH$B), as.numeric(GH$Z)), nrow(Z))
+    w <- pub_heatmap(Z, raw, colourbar = "z (per gene)", diverging = TRUE, zmid = 0, height = max(420, 16 * nrow(Z) + 170), text_fmt = identity)
+    w <- plotly::style(w, zmin = -2.5, zmax = 2.5)
+    plotly::layout(w, xaxis = list(title = list(text = "cells ordered by Monocle3 pseudotime (bin upper percentile)"), tickangle = -60, tickfont = list(size = 9)),
+                   margin = list(l = 120, b = 110)) |>
+      pub_fig("Top trajectory genes, ordered by when they peak",
+              sprintf("%d genes with the highest Moran's I (all q < 0.05), %d bins of about %s reached cells each. Colour is a per-gene z-score of the smoothed bin means, capped at ±2.5; hover for the raw bin mean.",
+                      nrow(Z), NB_GENE, pub_fmt(round(n_fin / NB_GENE))))
+  }
+})
 ```
+
+```{r genes-trends}
+.safe(if (!is.null(GH)) {
+  top6 <- head(rownames(GH$Z)[order(-sig$morans_I[match(rownames(GH$Z), sig$gene_id)])], 6)
+  if (length(top6)) {
+    fin <- D[m3_fin == TRUE]
+    idx <- if (nrow(fin) > 1500) sample(nrow(fin), 1500) else seq_len(nrow(fin))
+    Xg <- as.matrix(SummarizedExperiment::assay(cds, "logcounts")[top6, fin$cell, drop = FALSE])
+    plots <- lapply(top6, function(g) {
+      y <- Xg[g, ]; b <- cut(rank(fin$m3, ties.method = "first"), NB_GENE, labels = FALSE)
+      tr <- data.table(b = b, x = fin$m3, y = y)[, .(x = median(x), y = mean(y)), by = b][order(b)]
+      plotly::plot_ly() |>
+        # SVG, not WebGL: browsers cap live WebGL contexts (~16) and drop the
+        # oldest, which blanked the UMAPs at the top of the page.
+        plotly::add_trace(x = fin$m3[idx], y = y[idx], type = "scatter", mode = "markers", showlegend = FALSE,
+                          marker = list(size = 3, color = CT_COL[fin$ctype[idx]], opacity = 0.45),
+                          text = sprintf("%s<br>pt %.2f · %.2f", fin$celltype[idx], fin$m3[idx], y[idx]), hoverinfo = "text") |>
+        plotly::add_trace(x = tr$x, y = tr$y, type = "scatter", mode = "lines", showlegend = FALSE,
+                          line = list(color = PUB_INK, width = 2.5), hoverinfo = "skip") |>
+        pub_layout(title = sprintf("%s (I = %.2f)", g, sig[gene_id == g]$morans_I), xlab = "Monocle3 pseudotime", ylab = "log-expression",
+                   height = 300, legend = FALSE, margin = list(l = 55, r = 10, t = 40, b = 45))
+    })
+    pub_fig(htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:6px;", plots),
+            "The six most graph-structured genes, cell by cell",
+            sprintf("Points are %s randomly drawn reached cells coloured by cell type (Figure 1); the black line is the mean in each of %d equal-count bins. A step rather than a slope usually means the gene marks a population, not a gradual change.",
+                    pub_fmt(length(idx)), NB_GENE))
+  }
+})
+```
+
+```{r genes-modules}
+.safe({
+  if (exists("mod_bin") && !is.null(MODS) && nrow(mod_bin)) {
+    mb <- as.data.table(mod_bin)
+    M <- as.matrix(dcast(mb, module ~ bin, value.var = "expr"), rownames = "module")
+    M <- M[order(as.integer(rownames(M))), , drop = FALSE]
+    Zm <- t(scale(t(M))); Zm[!is.finite(Zm)] <- 0; Zm[] <- pmax(-2.5, pmin(2.5, Zm))
+    tg <- vapply(rownames(M), function(m) {
+      gs <- MODS[module == m]$gene; gs <- gs[order(-GT$morans_I[match(gs, GT$gene_id)])]
+      sprintf("M%s · %s (%d)", m, paste(head(gs, 3), collapse = ", "), length(MODS[module == m]$gene))
+    }, "")
+    rownames(Zm) <- tg
+    raw <- matrix(sprintf("mean log-expression %.3f", as.numeric(M)), nrow(M))
+    w <- pub_heatmap(Zm, raw, colourbar = "z (per module)", diverging = TRUE, zmid = 0, text_fmt = identity)
+    w <- plotly::style(w, zmin = -2.5, zmax = 2.5)
+    plotly::layout(w, xaxis = list(title = list(text = "Monocle3 pseudotime bin (50 equal-width bins; empty bins absent)"), tickangle = 0, tickfont = list(size = 9)),
+                   margin = list(l = 300, b = 70)) |>
+      pub_fig("Gene programmes (Monocle3 modules) along pseudotime",
+              sprintf("%d modules from <code>find_gene_modules</code> on the genes selected by the graph test; each row is labelled with its three highest-Moran's-I genes and its size. Bins split the pseudotime range into 50 equal widths (as the pipeline computed them), so late bins can hold very few cells.", nrow(M)))
+  }
+})
+```
+
+```{r genes-table}
+if (!is.null(GENE_TAB))
+  pub_table(GENE_TAB, "Genes varying along the Monocle3 graph",
+            sprintf("Top %d of %s genes with q < 0.05, by Moran's I (a p- or q-value of 0 is below machine precision). Peak is the pseudotime bin (upper percentile) of the smoothed maximum, for genes in the heatmap; module is the Monocle3 gene module, where assigned. The full test is in <code>Monocle3Out/tables/monocle3_graph_test_all.csv</code>.",
+                    nrow(GENE_TAB), pub_fmt(n_sig)), page = 15)
+```
+
+# How robust is this trajectory? {#sec-robust}
+
+```{r robust-text, results = 'asis'}
+pub_step(
+  what = "Correlated the three per-cell estimates with each other (Spearman, on ranks) and each Slingshot lineage with Monocle3.",
+  how = "Sign follows the arbitrary root choice, and CytoTRACE is expected to run <i>opposite</i> to pseudotime (high potency = early), so read the magnitude. |ρ| ≥ 0.7 means the methods order cells alike; below 0.4 they order them differently, which no choice of root can fix. Trajectory methods always return a path, so this agreement, not the existence of a path, is the evidence.")
+```
+
+```{r robust-heat}
+.safe({
+  if (!is.null(CM) && nrow(CM) >= 2) {
+    lab <- matrix(sprintf("%.2f", CM), nrow(CM))
+    w <- pub_heatmap(CM, matrix(sprintf("Spearman ρ %.3f", as.numeric(CM)), nrow(CM)), colourbar = "Spearman ρ", diverging = TRUE, zmid = 0,
+                     height = 360, text_fmt = identity)
+    w <- plotly::style(w, zmin = -1, zmax = 1)
+    w <- pub_heat_labels(w, abs(CM), lab, size = 14)
+    plotly::layout(w, margin = list(l = 120, b = 80)) |>
+      pub_fig("Agreement between the three estimates",
+              sprintf("Spearman correlation of per-cell ranks across %s cells (the matrix the pipeline saved). The strongest off-diagonal |ρ| is %.2f.", pub_fmt(nrow(comp_df)), best_abs))
+  }
+})
+```
+
+```{r robust-findings, results = 'asis'}
+if (!is.null(pairs_tab)) {
+  w <- pairs_tab[which.min(abs(rho))]
+  pub_note(sprintf(paste(
+    "Pairwise Spearman ρ: %s. %s",
+    "The pipeline's matrix ranks the %s cells Monocle3 did not reach as tied <i>latest</i>; restricted to the %s cells every method ordered, the values are %s."),
+    paste(sprintf("%s / %s <b>%.3f</b>", pairs_tab$a, pairs_tab$b, pairs_tab$rho), collapse = "; "),
+    if (best_abs < 0.4) "<b>No pair reaches |ρ| = 0.4: the methods order the cells differently, not merely in opposite directions.</b> A trajectory only one method supports is a property of that method; treat any pseudotime-dependent result in this report and downstream as unvalidated."
+    else if (best_abs < 0.7) "Agreement is moderate: the broad ordering is shared, the details are not."
+    else "The methods broadly agree on the ordering.",
+    pub_fmt(n_cells - n_fin), pub_fmt(n_fin_all),
+    paste(sprintf("%s / %s %.3f", pairs_tab$a, pairs_tab$b, pairs_tab$rho_finite), collapse = "; ")),
+    type = if (best_abs < 0.4) "caution" else "note", title = "Method concordance")
+}
+if (n_fin < n_cells)
+  pub_note(sprintf(paste("Monocle3 assigned a finite pseudotime to <b>%s of %s cells (%s)</b>; the other %s sit in partitions with no path to the root.%s"),
+                   pub_fmt(n_fin), pub_fmt(n_cells), .pct(cov_m3), pub_fmt(n_cells - n_fin),
+                   if (cov_m3 < 0.5) " <b>Most of the object is not on this trajectory</b>; statements about 'the trajectory of this compartment' apply to the reached minority only." else
+                   " Unreached cells carry <code>Inf</code> in <code>monocle3_pseudotime</code>; filter them out before using the column."),
+           type = if (cov_m3 < 0.5) "caution" else "note", title = "Trajectory coverage")
+```
+
+```{r robust-maps}
+.safe({
+  d <- D[ds]; .ax0 <- list(showgrid = FALSE, zeroline = FALSE, showticklabels = FALSE, ticks = "")
+  r01 <- function(v) { v[!is.finite(v)] <- NA; r <- rank(v, na.last = "keep"); r / max(r, na.rm = TRUE) }
+  one <- function(v, ttl, show_cb) {
+    na <- which(is.na(v)); o <- which(!is.na(v)); o <- o[order(v[o])]
+    p <- plotly::plot_ly()
+    if (length(na)) p <- plotly::add_trace(p, x = d$u1[na], y = d$u2[na], type = "scattergl", mode = "markers", showlegend = FALSE,
+                                           marker = list(size = 3, color = "#d6d6d6"), hoverinfo = "skip")
+    p <- plotly::add_trace(p, x = d$u1[o], y = d$u2[o], type = "scattergl", mode = "markers", showlegend = FALSE,
+                           marker = list(size = 3, color = v[o], colorscale = "Viridis", cmin = 0, cmax = 1, opacity = 0.75,
+                                         showscale = show_cb, colorbar = list(title = list(text = "rank", font = list(size = 11)), thickness = 10, len = 0.7)),
+                           text = sprintf("%s<br>rank %.2f", d$celltype[o], v[o]), hoverinfo = "text")
+    pub_layout(p, title = ttl, height = 400, legend = FALSE, xaxis = .ax0, yaxis = c(.ax0, list(scaleanchor = "x")),
+               margin = list(l = 10, r = 10, t = 40, b = 10))
+  }
+  pub_fig(htmltools::div(style = "display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px;",
+                         one(r01(d$ct), "CytoTRACE potency (rank)", FALSE), one(r01(d$sl), "Slingshot (rank)", FALSE),
+                         one(r01(d$m3), "Monocle3 (rank, reached cells)", TRUE)),
+          "The three estimates on the same map",
+          sprintf("Each panel ranks the cells 0–1 by one estimate on the Seurat UMAP. Agreement looks like the same gradient in Slingshot and Monocle3 and its mirror image in CytoTRACE (high potency early). Grey cells have no value (unreached by Monocle3).%s", ds_note))
+})
+```
+
+```{r robust-table}
+if (!is.null(pairs_tab))
+  pub_table(pairs_tab[, .(`method A` = a, `method B` = b, `ρ (pipeline matrix)` = round(rho, 3), `ρ (cells finite in all)` = round(rho_finite, 3),
+                          `expected sign` = expected,
+                          reading = ifelse(abs(rho) >= 0.7, "consistent", ifelse(abs(rho) >= 0.4, "moderate", "disagree")))],
+            "Pairwise agreement between estimates")
+```
+
+# Caveats {#sec-caveats}
+
+```{r caveats, results = 'asis'}
+cv <- c(
+  "<b>A path is always returned.</b> Slingshot and Monocle3 connect whatever clusters they are given; neither tests whether a continuous process exists. The agreement figures above, not the curves themselves, are the evidence.",
+  if (mixed) sprintf("<b>This compartment is a mixture of lineages</b> (%s). In adult tissue T, B, myeloid and stromal cells do not differentiate into one another, so a lineage that runs between them reflects transcriptional distance. Re-running on one lineage at a time (for example T cells only) is the meaningful trajectory question.",
+                     htmltools::htmlEscape(paste(.ct_major$celltype, collapse = ", "))),
+  sprintf("<b>The root comes from one score.</b> Cluster %s was chosen because its median potency is the highest%s. Pseudotime direction, every early/late statement and the gene peaks all follow from that choice.",
+          root_cl, if (is.finite(margin_rel)) sprintf(", by a %.1f%% relative margin over cluster %s", 100 * margin_rel, runner$cluster) else ""),
+  if (n_part_reached > 1) sprintf("<b>Monocle3 pseudotime is per partition.</b> %d partitions each start from their own root nodes, so comparing Monocle3 pseudotime between cells of different partitions (including in the composition and gene figures, which pool them) mixes separate graphs.", n_part_reached),
+  "<b>Two different maps.</b> Slingshot ran on the object's 2-D <code>umap</code>; Monocle3 recomputed its own PCA and UMAP from counts without the batch correction applied upstream. Distances on a 2-D UMAP are distorted, and the two methods literally see different geometry.",
+  "<b>Moran's I is graph structure, not monotone change.</b> Genes that mark one branch or partition score highly without changing gradually; check their trends (Figure above) before calling them trajectory genes. q-values are small with tens of thousands of cells.",
+  if (length(.traj$sling_small)) sprintf("<b>Clusters %s</b> had fewer than %s cells and were left out of Slingshot; their cells have no Slingshot pseudotime.", paste(.traj$sling_small, collapse = ", "), .traj$min_clus %||% 10))
+cat(paste0("\n\n", paste0("- ", cv, collapse = "\n"), "\n\n"))
+```
+
+```{r static-exports, include = FALSE}
+# The previous report published these two static figures under figures/; keep
+# writing them so the stage's published figure set does not shrink.
+try({
+  dir.create("figures", showWarnings = FALSE, recursive = TRUE)
+  if (!is.null(CM)) {
+    dd <- as.data.table(as.table(CM)); setnames(dd, c("method_a", "method_b", "r"))
+    g <- ggplot(dd, aes(method_a, method_b, fill = r)) + geom_tile(colour = "white", linewidth = 1) +
+      geom_text(aes(label = sprintf("%.2f", r)), colour = "grey15", size = 4) +
+      scale_fill_gradient2(low = "#2a6bb8", mid = "#f4f4f4", high = "#c4412c", midpoint = 0, limits = c(-1, 1), name = "Spearman r") +
+      labs(title = "Agreement between pseudotime methods", x = NULL, y = NULL) + theme_minimal(base_size = 12)
+    ggsave("figures/fig-traj-concordance.png", g, width = 6.5, height = 5, dpi = 200)
+    ggsave("figures/fig-traj-concordance.pdf", g, width = 6.5, height = 5)
+  }
+  if (n_fin) {
+    g <- ggplot(D[m3_fin == TRUE], aes(m3, fill = ctype)) + geom_histogram(bins = 50, colour = NA) +
+      scale_fill_manual(values = CT_COL, name = "cell type") +
+      labs(title = "Monocle3 pseudotime among reached cells", x = "pseudotime", y = "cells") + theme_minimal(base_size = 12)
+    ggsave("figures/fig-traj-coverage.png", g, width = 9, height = 4.5, dpi = 200)
+    ggsave("figures/fig-traj-coverage.pdf", g, width = 9, height = 4.5)
+  }
+}, silent = TRUE)
+```
+
+# Outputs {#sec-outputs}
+
+```{r outputs, results = 'asis'}
+pub_outputs(
+  list("trajectory/data/Concordance/final_obj_nonmal_with_pseudotime.rds", "The non-malignant object with <code>CytoTRACE</code>, <code>slingshot_pseudotime</code> (mean per-lineage rank, 0–1) and <code>monocle3_pseudotime</code> (<code>Inf</code> = not reached) per cell; carried forward to integration."),
+  list("trajectory/data/CytoTraceOut/cytotrace_results.rds", "Per-cell potency scores and the top-2% potency cells."),
+  list("trajectory/data/SlingshotOut/sce_slingshot.rds", "SingleCellExperiment with the Slingshot lineages, curves and per-lineage pseudotime."),
+  list("trajectory/data/Monocle3Out/cds_monocle3.rds", "Monocle3 cell_data_set with its UMAP, principal graph, partitions and pseudotime."),
+  list("trajectory/data/Monocle3Out/tables/monocle3_celllevel_pseudotime.tsv", "Per-cell Monocle3 pseudotime, cluster and patient."),
+  list("trajectory/data/Monocle3Out/tables/monocle3_graph_test_all.csv", "Moran's I graph test for every gene."),
+  list("trajectory/data/Monocle3Out/tables/monocle3_graph_test_top2000.tsv", "The 2,000 genes passed to module finding."),
+  list("trajectory/data/Monocle3Out/tables/monocle3_gene_modules.tsv", "Gene modules (also as <code>monocle3_gene_modules.rds</code>)."),
+  list("trajectory/data/Concordance/tables/pseudotime_spearman_correlations.csv", "The method-agreement matrix (Figure in the robustness section)."),
+  list("trajectory/data/Concordance/concordance_inputs.rds", "Per-cell ranks used for the agreement matrix."),
+  list("trajectory/data/*/figures/", "Static PNG/PDF versions of the method-level figures."))
+```
+
+<details><summary>Session info</summary>
+
+```{r session-info}
+sessionInfo()
+```
+
+</details>
