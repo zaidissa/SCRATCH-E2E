@@ -62,6 +62,7 @@ MAX_CPUS="${MAX_CPUS:-20}"          # most cores one task may get (your bsub use
 MAX_MEM="${MAX_MEM:-350.GB}"       # most memory one task may get (Numbat asks 720 GB; capped to this)
 MAX_TIME="${MAX_TIME:-240.h}"       # longest wall time the queue allows (long = 240 h)
 RUN_NUMBAT="${RUN_NUMBAT:-true}"   # false = inferCNV only (no BAMs needed, much faster)
+EXCLUDE="${EXCLUDE:-}"             # sample names to leave out, space-separated (e.g. an empty multi sample)
 # -------------------------------------------------------------------------------
 
 module load singularity
@@ -80,6 +81,7 @@ link_sample() {  # <sample> <h5> <metrics> <bam or "">
     echo "Keep one copy (remove one directory from DATA_DIRS)." >&2; exit 1
   fi
   SEEN[$s]=$2
+  case " $EXCLUDE " in *" $s "*) echo "exclude $s (EXCLUDE)" >&2; return ;; esac
   [ -f "$3" ] || { echo "skip $s: no metrics_summary.csv" >&2; return; }
   mkdir -p "$o"
   ln -s "$2" "$o/filtered_feature_bc_matrix.h5"

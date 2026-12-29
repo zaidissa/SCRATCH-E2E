@@ -38,6 +38,7 @@ export MAX_CPUS=20            # = #BSUB -n
 export MAX_MEM=350.GB         # = #BSUB -M
 export MAX_TIME=240.h         # = #BSUB -W
 export RUN_NUMBAT=true        # false = inferCNV only: no BAMs read, much faster
+export EXCLUDE=""             # samples to leave out, space-separated, e.g. "GBM1_DFCI5_S3_CSF"
 # -------------------------------------------------------------------------------
 
 # Links every sample under DATA_DIRS into $OUTDIR/inputs, writes $OUTDIR/exp_table.csv
