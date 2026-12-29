@@ -3,14 +3,23 @@
 #  SCRATCH-E2E on the HPC: the Nextflow DRIVER job. It submits every task to
 #  SLURM itself, so this job only needs 2 CPUs and a long wall time.
 #
-#  1. Edit the five lines under "EDIT THESE".
+#  1. Edit the lines under "EDIT THESE".
 #  2. sbatch docs/example/hpc/run_hpc.sbatch
 #  3. Watch: tail -f <OUTDIR>/nextflow_driver.log  (or squeue -u $USER)
 #  Rerunning the same sbatch resumes from where it stopped (-resume).
 #
-#  The sample table is written from the folder names under DATA, one row per
-#  <library>/outs/ that holds filtered_feature_bc_matrix.h5 + metrics_summary.csv:
-#    sample      = folder name, e.g. GBM1_DFCI5_S3_CSF (QC matches on this)
+#  DATA_DIRS may hold Cell Ranger output in either layout, mixed freely:
+#    count : <dir>/<library>/outs/{filtered_feature_bc_matrix.h5, metrics_summary.csv,
+#            possorted_genome_bam.bam}
+#    multi : <dir>/<run>/outs/per_sample_outs/<sample>/{metrics_summary.csv,
+#            count/sample_filtered_feature_bc_matrix.h5, count/sample_alignments.bam}
+#  Each library or multi sample is linked (symlinks, no copying) into
+#  <OUTDIR>/inputs/<sample>/outs/ under the count names the pipeline reads; QC
+#  already understands the multi-style long metrics_summary.csv. A sample name
+#  found twice stops the run before anything is submitted.
+#
+#  The sample table is written from the sample names:
+#    sample      = e.g. GBM1_MSK1_S6_CSF (QC matches on this)
 #    patient_id  = DFCI<n> / JHU<n> / MSK<n> found in the name (Numbat and
 #                  inferCNV group by this)
 #    timepoint   = S<n> found in the name
@@ -33,7 +42,8 @@ set -euo pipefail
 # ---- EDIT THESE ---------------------------------------------------------------
 BUNDLE=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E    # output of prepare_offline_bundle.sh
 REPO=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E      # pipeline clone
-DATA=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E/GBM_DATA   # holds <library>/outs/
+# One or more directories, space-separated; count and multi layouts both work.
+DATA_DIRS="/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E/GBM_DATA_Multi"
 OUTDIR=/rsrch8/home/genomic_med/sazaidi/scratch_runs/gbm_csf                 # results + work dir
 QUEUE=""          # SLURM partition for the tasks (empty = cluster default)
 ACCOUNT=""        # SLURM account, if required
@@ -49,36 +59,71 @@ export NXF_OFFLINE=true
 export NXF_HOME="$OUTDIR/.nextflow_home"         # launcher cache, off $HOME
 mkdir -p "$OUTDIR"; cd "$OUTDIR"
 
-# ---- sample table from the folder names --------------------------------------
+# ---- link every library into one count-style tree, then write the table -------
+STAGE="$OUTDIR/inputs"; rm -rf "$STAGE"; mkdir -p "$STAGE"
+declare -A SEEN
+link_sample() {  # <sample> <h5> <metrics> <bam or "">
+  local s=$1 o="$STAGE/$1/outs"
+  if [ -n "${SEEN[$s]:-}" ]; then
+    echo "ERROR: sample '$s' found twice:" >&2; echo "  ${SEEN[$s]}" >&2; echo "  $2" >&2
+    echo "Keep one copy (remove one directory from DATA_DIRS)." >&2; exit 1
+  fi
+  SEEN[$s]=$2
+  [ -f "$3" ] || { echo "skip $s: no metrics_summary.csv" >&2; return; }
+  mkdir -p "$o"
+  ln -s "$2" "$o/filtered_feature_bc_matrix.h5"
+  ln -s "$3" "$o/metrics_summary.csv"
+  if [ -n "$4" ] && [ -f "$4" ]; then
+    ln -s "$4" "$o/possorted_genome_bam.bam"
+    if [ -f "$4.bai" ]; then ln -s "$4.bai" "$o/possorted_genome_bam.bam.bai"; fi
+  fi
+}
+shopt -s nullglob
+for D in $DATA_DIRS; do
+  D=$(readlink -f "$D")
+  for h5 in "$D"/*/outs/filtered_feature_bc_matrix.h5; do                      # count
+    d=$(dirname "$h5"); link_sample "$(basename "$(dirname "$d")")" "$h5" "$d/metrics_summary.csv" "$d/possorted_genome_bam.bam"
+  done
+  for h5 in "$D"/*/outs/per_sample_outs/*/count/sample_filtered_feature_bc_matrix.h5; do   # multi
+    c=$(dirname "$h5"); sd=$(dirname "$c")
+    link_sample "$(basename "$sd")" "$h5" "$sd/metrics_summary.csv" "$c/sample_alignments.bam"
+  done
+done
+shopt -u nullglob
+N=$(ls "$STAGE" | wc -l)
+[ "$N" -gt 0 ] || { echo "ERROR: no Cell Ranger libraries found under: $DATA_DIRS" >&2; exit 1; }
+echo "Linked $N libraries into $STAGE ($(ls "$STAGE"/*/outs/possorted_genome_bam.bam 2>/dev/null | wc -l) with a BAM)"
+
 if [ -z "${EXP_TABLE:-}" ]; then
   EXP_TABLE="$OUTDIR/exp_table.csv"
   {
     echo "sample,patient_id,timepoint,sample_type"
-    for h5 in "$DATA"/*/outs/filtered_feature_bc_matrix.h5; do
-      d=$(dirname "$h5"); s=$(basename "$(dirname "$d")")
-      [ -f "$d/metrics_summary.csv" ] || { echo "skip $s: no metrics_summary.csv" >&2; continue; }
+    for o in "$STAGE"/*/outs; do
+      s=$(basename "$(dirname "$o")")
       pid=$(grep -oE '(DFCI|JHU|MSK)[0-9]+' <<<"$s" | head -1 || true)
       tp=$(grep -oE '_S[0-9]+' <<<"$s" | head -1 | tr -d _ || true)
-      st=${s##*_}
-      echo "$s,${pid:-unknown},${tp:-NA},$st"
+      echo "$s,${pid:-unknown},${tp:-NA},${s##*_}"
     done
   } > "$EXP_TABLE"
 fi
-echo "Sample table ($EXP_TABLE):"; column -s, -t < "$EXP_TABLE"
+echo "Sample table ($EXP_TABLE):"; { command -v column >/dev/null && column -s, -t < "$EXP_TABLE"; } || cat "$EXP_TABLE"
 if grep -q ',unknown,' "$EXP_TABLE"; then
   echo "ERROR: some libraries have no patient id in their name; fix $EXP_TABLE and pass EXP_TABLE=..." >&2; exit 1
 fi
 
+# The links point into DATA_DIRS; bind those so they resolve inside the images.
+BINDS=$(for D in $DATA_DIRS; do readlink -f "$D"; done | paste -sd, -)
+
 # ---- run -----------------------------------------------------------------------
 "$BUNDLE/bin/nextflow" run "$REPO" -profile hpc -resume \
     -work-dir "$OUTDIR/work" \
-    --hpc_bundle "$BUNDLE" \
+    --hpc_bundle "$BUNDLE" --hpc_bind "$BINDS" \
     ${QUEUE:+--hpc_queue "$QUEUE"} ${ACCOUNT:+--hpc_account "$ACCOUNT"} \
     --max_cpus "$MAX_CPUS" --max_memory "$MAX_MEM" --max_time "$MAX_TIME" \
     --outdir "$OUTDIR/results" \
     --project_name gbm_csf \
     --from qc --to stratify \
-    --input_gex_matrices_path "$DATA/*/outs/*" \
+    --input_gex_matrices_path "$STAGE/*/outs/*" \
     --input_exp_table "$EXP_TABLE" \
     --genome GRCh38 --organism human --modality GEX \
     --tumor_type glioblastoma --annot_primary sctype \
@@ -90,7 +135,7 @@ fi
     --skip_infercnv false --cnv_infercnv_scope patient --cnv_infercnv_max_cells_per_group 0 \
     --stratify_infercnv_sd 2 \
     --run_numbat "$RUN_NUMBAT" --cnv_caller_priority numbat \
-    --input_bam_path "$DATA/*/outs/possorted_genome_bam.bam" \
+    --input_bam_path "$STAGE/*/outs/possorted_genome_bam.bam" \
     --numbat_gene_min_frac 0.01 --numbat_min_snp_reads 0 --numbat_retry_min_snp_reads 10 \
     --numbat_min_cpm 2 --numbat_retry_min_cpm 3 \
     --metaprog_nmf_engine python --bc_integration_method all \

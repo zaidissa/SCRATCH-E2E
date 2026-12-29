@@ -63,6 +63,10 @@ The profile also sets, each overridable on the command line:
 - `--nichenet_fetch_refs` is false and `--annot_celltypist_update` is false, so nothing tries the internet.
 - Image pulls time out after 1 minute, so a missing image fails fast instead of hanging.
 
+### Or use the ready driver script
+
+`docs/example/hpc/run_hpc.sbatch` runs the steps above as one SLURM job. Edit its "EDIT THESE" block and `sbatch` it. It accepts Cell Ranger output in either layout, `count` (`<lib>/outs/`) or `multi` (`<run>/outs/per_sample_outs/<sample>/`), links every sample into one standard tree without copying, writes the sample table from the sample names, binds the data directories, and runs QC to stratify with the GBM settings. Rerunning it resumes.
+
 ## 3. What has to come with you (not in the bundle)
 
 The bundle carries software and public references only. Your data must also be on the cluster:
