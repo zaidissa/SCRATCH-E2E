@@ -24,7 +24,7 @@ LISTING="$DEST/.cirro_listing.txt"
 echo "Listing the dataset's files (up to a minute; a login link appears here if needed)..." >&2
 PYTHONUNBUFFERED=1 cirro list-files --project "$PROJECT" --dataset "$DATASET" 2>&1 | tee "$LISTING" \
   | grep --line-buffered -iE 'authorize|user_code|sign in|log in|error|denied|not found' >&2 || true
-mapfile -t FILES < <(awk 'NF==2 && $1 ~ /\// && $2 ~ /^[0-9]+$/ && $1 ~ ENVIRON["RE"] {print $1"\t"$2}' "$LISTING" || true)
+FILES=(); while IFS= read -r row; do FILES+=("$row"); done < <(awk 'NF==2 && $1 ~ /\// && $2 ~ /^[0-9]+$/ && $1 ~ ENVIRON["RE"] {print $1"\t"$2}' "$LISTING" || true)   # no mapfile: macOS bash 3
 if [ ${#FILES[@]} -eq 0 ]; then
   echo "No files matched. First lines of what 'cirro list-files' returned ($LISTING):" >&2
   head -15 "$LISTING" >&2
