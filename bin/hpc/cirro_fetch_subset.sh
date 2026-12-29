@@ -20,7 +20,10 @@ mkdir -p "$DEST"
 export RE
 LISTING="$DEST/.cirro_listing.txt"
 # Keep the CLI's own output: if it asks you to log in, or errors, you see it.
-cirro list-files --project "$PROJECT" --dataset "$DATASET" 2>&1 | tee "$LISTING" | grep -iE 'authorize|sign in|error|denied|not found|out of date' >&2 || true
+# PYTHONUNBUFFERED: piped Python output is otherwise held back, hiding the login link.
+echo "Listing the dataset's files (up to a minute; a login link appears here if needed)..." >&2
+PYTHONUNBUFFERED=1 cirro list-files --project "$PROJECT" --dataset "$DATASET" 2>&1 | tee "$LISTING" \
+  | grep --line-buffered -iE 'authorize|user_code|sign in|log in|error|denied|not found' >&2 || true
 mapfile -t FILES < <(awk 'NF==2 && $1 ~ /\// && $2 ~ /^[0-9]+$/ && $1 ~ ENVIRON["RE"] {print $1"\t"$2}' "$LISTING" || true)
 if [ ${#FILES[@]} -eq 0 ]; then
   echo "No files matched. First lines of what 'cirro list-files' returned ($LISTING):" >&2
