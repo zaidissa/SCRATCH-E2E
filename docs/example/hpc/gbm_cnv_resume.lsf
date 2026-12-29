@@ -3,10 +3,10 @@
 #BSUB -J scratch_e2e_gbm_cnv
 #BSUB -q long                # queue name
 #BSUB -W 240:00              # walltime (up to 240 h for 'long')
-#BSUB -n 20                  # 20 cores
-#BSUB -R "rusage[mem=350]"   # 350 GB reserved
-#BSUB -R "span[hosts=1]"     # all 20 cores on one node
-#BSUB -M 350                 # 350 GB limit
+#BSUB -n 64                  # 64 cores: one 80-core / 1 TB edragon node
+#BSUB -R "rusage[mem=900]"   # 900 GB reserved
+#BSUB -R "span[hosts=1]"     # all on one node
+#BSUB -M 900                 # 900 GB limit
 #BSUB -o scratch_e2e_gbm_cnv.%J.out
 #BSUB -e scratch_e2e_gbm_cnv.%J.err
 #BSUB -u sazaidi@mdanderson.org
@@ -19,6 +19,10 @@
 #
 # Numbat is OFF: it needs the tissue BAMs (2.25 TB), which are only on Cirro.
 # inferCNV is the CNV caller, and stratify uses it (cnv_caller_priority infercnv).
+#
+# Sized for one 1 TB node (edragon / gdragon029-044): each patient's inferCNV
+# takes 8 cores + 128 GB, so 7 patients run at once (2 at 20 cores / 350 GB).
+# Keep -n/-M and --max_cpus/--max_memory equal if you change them.
 # After stratify, CNV_COHORT_SUMMARY draws the cohort picture into
 # results/scratch/cnv/figures/cnv_cohort/ (tables in cnv/data/cnv_cohort/).
 
@@ -43,7 +47,7 @@ export NXF_OFFLINE=true NXF_HOME="$OUTDIR/.nextflow_home"
 
 "$BUNDLE/bin/nextflow" run "$REPO" -profile hpc -resume -work-dir "$OUTDIR/work" \
     --hpc_bundle "$BUNDLE" --hpc_executor local \
-    --max_cpus 20 --max_memory 350.GB --max_time 240.h \
+    --max_cpus 64 --max_memory 900.GB --max_time 240.h \
     --outdir "$OUTDIR/results" --project_name scratch \
     --from cnv --to stratify \
     --input_seurat_object "$ANNOTATED" \
