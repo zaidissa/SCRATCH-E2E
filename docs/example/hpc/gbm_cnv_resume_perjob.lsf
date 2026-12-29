@@ -41,7 +41,7 @@ BPCELLS=$CIRRO/qc/data/bpcells_counts                  # the counts the object p
 # Queue per task, by its time limit: the first queue whose limit covers it.
 # Seadragon's `long` refuses jobs of 24 h or less, so shorter steps need another
 # queue. Fill in from `bqueues` (name:max run time), e.g. "medium:24.h,long:240.h".
-QUEUE_RULES=""
+QUEUE_RULES="medium:24.h,long:240.h"
 # -------------------------------------------------------------------------------
 
 cd "$REPO"
