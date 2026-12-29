@@ -1,0 +1,62 @@
+#!/bin/bash
+
+#BSUB -J scratch_e2e_gbm_cnv_driver
+#BSUB -q long                # queue name
+#BSUB -W 240:00              # walltime (up to 240 h for 'long')
+#BSUB -n 2                   # the driver only: Nextflow itself
+#BSUB -R "rusage[mem=16]"    # 16 GB
+#BSUB -R "span[hosts=1]"
+#BSUB -M 16
+#BSUB -o scratch_e2e_gbm_cnv_driver.%J.out
+#BSUB -e scratch_e2e_gbm_cnv_driver.%J.err
+#BSUB -u sazaidi@mdanderson.org
+#BSUB -cwd /rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E
+
+# SCRATCH-E2E, GBM cohort: continue Cirro run 73f388c3 (killed by the budget cap)
+# from its annotated object: inferCNV per patient -> stratify, on the HPC.
+# Submit with:   bsub < docs/example/hpc/gbm_cnv_resume_perjob.lsf
+#
+# PER-TASK version: this job is only the small Nextflow driver. Every step
+# (each patient's inferCNV, the merge, stratify, ...) is submitted as its own
+# bsub with the memory and time that step asks for, so small jobs can start
+# as soon as a node has room and all patients run at once. Shares OUTDIR and
+# the work folder with gbm_cnv_resume.lsf, so either can resume the other.
+# Resubmitting the same file resumes where it stopped.
+#
+# Numbat is OFF: it needs the tissue BAMs (2.25 TB), which are only on Cirro.
+# inferCNV is the CNV caller, and stratify uses it (cnv_caller_priority infercnv).
+# After stratify, CNV_COHORT_SUMMARY draws the cohort picture into
+# results/scratch/cnv/figures/cnv_cohort/ (tables in cnv/data/cnv_cohort/).
+
+module load singularity
+module load openjdk/17.0.3+7     # Nextflow needs Java 17+ (default java is 1.8)
+
+# ---- this run ------------------------------------------------------------------
+REPO=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E
+BUNDLE=$REPO                                           # .sif + references
+CIRRO=$REPO/DataCirro/data/scratch                     # what was downloaded from Cirro
+OUTDIR=/rsrch8/home/genomic_med/sazaidi/scratch_runs/gbm_cnv
+ANNOTATED=$CIRRO/annotation/data/scratch_sctype_agg_annotation_object.RDS
+BPCELLS=$CIRRO/qc/data/bpcells_counts                  # the counts the object points to
+# -------------------------------------------------------------------------------
+
+cd "$REPO"
+for f in "$ANNOTATED" "$BPCELLS"; do
+  [ -e "$f" ] || { echo "Missing: $f  (fix CIRRO= above to where the download landed)" >&2; exit 1; }
+done
+mkdir -p "$OUTDIR"
+export NXF_OFFLINE=true NXF_HOME="$OUTDIR/.nextflow_home"
+
+"$BUNDLE/bin/nextflow" run "$REPO" -profile hpc -resume -work-dir "$OUTDIR/work" \
+    --hpc_bundle "$BUNDLE" --hpc_executor lsf --hpc_queue long --hpc_queue_size 30 \
+    --max_cpus 16 --max_memory 350.GB --max_time 240.h \
+    --outdir "$OUTDIR/results" --project_name scratch \
+    --from cnv --to stratify \
+    --input_seurat_object "$ANNOTATED" \
+    --input_bpcells_store "$BPCELLS" \
+    --genome GRCh38 --organism human --modality GEX \
+    --tumor_type glioblastoma --annot_primary sctype \
+    --skip_infercnv false --cnv_infercnv_scope patient --cnv_infercnv_max_cells_per_group 0 \
+    --run_numbat false --cnv_caller_priority infercnv \
+    --stratify_infercnv_sd 2 \
+    2>&1 | tee -a "$OUTDIR/nextflow_driver.log"
