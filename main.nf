@@ -61,6 +61,7 @@ include { TME                } from './subworkflows/local/tme.nf'
 include { TCR                } from './subworkflows/local/tcr.nf'
 include { STAGE_REPORTS      } from './subworkflows/local/stage_reports.nf'
 include { INTEGRATION        } from './subworkflows/local/integration.nf'
+include { CNV_COHORT_SUMMARY } from './modules/local/infercnv/main.nf'
 
 
 /*
@@ -530,6 +531,16 @@ workflow {
         rep_strat = STRATIFY.out.assignment
             .mix(STRATIFY.out.data.flatten())
             .mix(STRATIFY.out.figures.flatten())
+    }
+
+    // ---- Cohort CNV summary ------------------------------------------------
+    // One picture across the per-patient inferCNV runs. Uses stratify's verdict
+    // for "tumour cells" when the split ran; otherwise every non-reference cell.
+    if (run['cnv'] && asBool(params.cnv_cohort_summary)) {
+        def ch_cohort_assign = run['stratify'] ? ch_assignment : Channel.value(file("${projectDir}/assets/NO_FILE"))
+        CNV_COHORT_SUMMARY(CNV.out.infercnv_meta, ch_cohort_assign)
+        rep_cnv = rep_cnv.mix(CNV_COHORT_SUMMARY.out.figures.flatten())
+                         .mix(CNV_COHORT_SUMMARY.out.data.flatten())
     }
 
     // Compartment objects can also be supplied directly, to enter either arm

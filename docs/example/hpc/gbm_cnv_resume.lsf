@@ -19,6 +19,8 @@
 #
 # Numbat is OFF: it needs the tissue BAMs (2.25 TB), which are only on Cirro.
 # inferCNV is the CNV caller, and stratify uses it (cnv_caller_priority infercnv).
+# After stratify, CNV_COHORT_SUMMARY draws the cohort picture into
+# results/scratch/cnv/figures/cnv_cohort/ (tables in cnv/data/cnv_cohort/).
 
 module load singularity
 module load openjdk/17.0.3+7     # Nextflow needs Java 17+ (default java is 1.8)

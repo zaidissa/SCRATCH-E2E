@@ -138,3 +138,35 @@ process INFERCNV_MERGE {
         touch data/infercnv_merged/map_metadata_from_infercnv.txt
         """
 }
+
+process CNV_COHORT_SUMMARY {
+
+    // inferCNV runs per patient against that patient's own baseline, so the
+    // per-patient heatmaps cannot be stacked. This summarises the per-cell,
+    // per-chromosome calls into one cohort picture: patient x chromosome, how
+    // often each change recurs, CNV burden, and patient x timepoint.
+    tag "inferCNV: cohort summary"
+    label 'process_medium'
+
+    input:
+        path(meta_object, stageAs: 'meta/*')
+        path(assignment,  stageAs: 'assign/*')    // stratify's assignment, or NO_FILE
+
+    output:
+        path("figures/cnv_cohort/*.png"), emit: figures, optional: true
+        path("data/cnv_cohort/*.tsv"),    emit: data,    optional: true
+
+    when:
+        task.ext.when == null || task.ext.when
+
+    script:
+        def asg = assignment.name.startsWith('NO_FILE') ? 'NONE' : assignment
+        """
+        cnv_cohort_summary.R ${meta_object} ${asg} . '${params.stratify_reference_labels ?: ''}' ${params.cnv_cohort_recurrence_pct}
+        """
+    stub:
+        """
+        mkdir -p figures/cnv_cohort data/cnv_cohort
+        touch figures/cnv_cohort/cnv_cohort_heatmap.png data/cnv_cohort/cnv_cohort_patient_by_chromosome.tsv
+        """
+}
