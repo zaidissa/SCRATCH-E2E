@@ -103,6 +103,27 @@ for D in $DATA_DIRS; do
   done
 done
 shopt -u nullglob
+# Drop libraries whose matrix has no cells. Cell Ranger multi writes a 0-barcode
+# h5 for a sample that demultiplexing assigned nothing to, and Read10X_h5 cannot
+# read it ("Dataspace has to be simple"), which would stop QC. Read with the QC
+# image's own hdf5r, the same library QC uses.
+QC_SIF="$BUNDLE/sif/$(grep -E "^[[:space:]]*container_qc[[:space:]]*=" "$REPO/conf/containers.config" | awk -F"'" '{print $2}' | sed 's#[:/]#-#g').sif"
+if [ "${SKIP_EMPTY_CHECK:-0}" != 1 ] && [ -s "$QC_SIF" ] && command -v singularity >/dev/null; then
+  EMPTY=$(singularity exec -B "$STAGE" -B "$(echo "$DATA_DIRS" | tr ' ' '\n' | xargs -n1 readlink -f | paste -sd, -)" "$QC_SIF" Rscript -e '
+    for (f in Sys.glob(file.path(commandArgs(TRUE)[1], "*", "outs", "filtered_feature_bc_matrix.h5"))) {
+      n <- tryCatch({ h <- hdf5r::H5File$new(f, "r"); x <- h[["matrix/shape"]][][2]; h$close_all(); x }, error = function(e) -1)
+      if (n <= 0) cat(basename(dirname(dirname(f))), n, "\n")
+    }' "$STAGE" 2>/dev/null || true)
+  if [ -n "$EMPTY" ]; then
+    while read -r s n; do
+      [ -n "$s" ] || continue
+      if [ "$n" = "-1" ]; then echo "drop $s: count matrix unreadable" >&2; else echo "drop $s: 0 cells in its count matrix" >&2; fi
+      rm -rf "${STAGE:?}/$s"
+    done <<< "$EMPTY"
+  fi
+else
+  echo "note: empty-matrix check skipped (no QC image or singularity on this node)" >&2
+fi
 N=$(ls "$STAGE" | wc -l)
 [ "$N" -gt 0 ] || { echo "ERROR: no Cell Ranger libraries found under: $DATA_DIRS" >&2; exit 1; }
 echo "Linked $N libraries into $STAGE ($(ls "$STAGE"/*/outs/possorted_genome_bam.bam 2>/dev/null | wc -l) with a BAM)"
