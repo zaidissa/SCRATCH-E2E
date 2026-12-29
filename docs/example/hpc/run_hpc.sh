@@ -48,20 +48,20 @@
 
 set -euo pipefail
 
-# ---- EDIT THESE ---------------------------------------------------------------
-BUNDLE=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E    # output of prepare_offline_bundle.sh
-REPO=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E      # pipeline clone
+# ---- EDIT THESE (or set them in the environment / a wrapper .lsf file) --------
+BUNDLE="${BUNDLE:-/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E}"    # output of prepare_offline_bundle.sh
+REPO="${REPO:-/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E}"      # pipeline clone
 # One or more directories, space-separated; count and multi layouts both work.
-DATA_DIRS="/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E/GBM_DATA_Multi"
-OUTDIR=/rsrch8/home/genomic_med/sazaidi/scratch_runs/gbm_csf                 # results + work dir
-EXECUTOR=""          # lsf | slurm | local; empty = detect (bsub on PATH -> lsf)
-QUEUE="long"         # queue for ordinary tasks
-HIGHMEM_QUEUE=""     # queue for tasks asking > 350 GB (Numbat); empty = QUEUE. See: bqueues
-ACCOUNT=""           # LSF project (-P) / SLURM account, if required
-MAX_CPUS=20          # most cores one task may get (your bsub used 20)
-MAX_MEM=350.GB       # most memory one task may get (Numbat asks 720 GB; capped to this)
-MAX_TIME=240.h       # longest wall time the queue allows (long = 240 h)
-RUN_NUMBAT=true   # false = inferCNV only (no BAMs needed, much faster)
+DATA_DIRS="${DATA_DIRS:-/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E/GBM_DATA_Multi}"
+OUTDIR="${OUTDIR:-/rsrch8/home/genomic_med/sazaidi/scratch_runs/gbm_csf}"                 # results + work dir
+EXECUTOR="${EXECUTOR:-}"          # lsf | slurm | local; empty = detect (bsub on PATH -> lsf)
+QUEUE="${QUEUE:-long}"         # queue for ordinary tasks
+HIGHMEM_QUEUE="${HIGHMEM_QUEUE:-}"     # queue for tasks asking > 350 GB (Numbat); empty = QUEUE. See: bqueues
+ACCOUNT="${ACCOUNT:-}"           # LSF project (-P) / SLURM account, if required
+MAX_CPUS="${MAX_CPUS:-20}"          # most cores one task may get (your bsub used 20)
+MAX_MEM="${MAX_MEM:-350.GB}"       # most memory one task may get (Numbat asks 720 GB; capped to this)
+MAX_TIME="${MAX_TIME:-240.h}"       # longest wall time the queue allows (long = 240 h)
+RUN_NUMBAT="${RUN_NUMBAT:-true}"   # false = inferCNV only (no BAMs needed, much faster)
 # -------------------------------------------------------------------------------
 
 module load singularity

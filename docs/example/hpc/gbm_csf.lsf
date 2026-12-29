@@ -1,0 +1,46 @@
+#!/bin/bash
+
+#BSUB -J scratch_e2e_gbm_csf
+#BSUB -q long                # queue name
+#BSUB -W 240:00              # walltime (up to 240 h for 'long')
+#BSUB -n 20                  # 20 cores
+#BSUB -R "rusage[mem=350]"   # 350 GB reserved
+#BSUB -R "span[hosts=1]"     # all 20 cores on one node
+#BSUB -M 350                 # 350 GB limit
+#BSUB -o scratch_e2e_gbm_csf.%J.out     # Standard output file
+#BSUB -e scratch_e2e_gbm_csf.%J.err     # Standard error file
+#BSUB -u sazaidi@mdanderson.org
+#BSUB -cwd /rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E
+
+# SCRATCH-E2E, GBM CSF cohort, starting from the existing Cell Ranger multi output.
+# Submit with:   bsub < docs/example/hpc/gbm_csf.lsf
+# Resubmitting the same file resumes where it stopped.
+#
+# The whole pipeline runs inside this one job (EXECUTOR=local), like the
+# SCRATCH-QC jobs: up to 20 cores / 350 GB shared by all tasks. To let
+# Nextflow submit each task as its own bsub instead (more parallel, and
+# Numbat can use a high-memory queue), set EXECUTOR=lsf, shrink the
+# #BSUB lines above to -n 2 / mem=16, and set HIGHMEM_QUEUE.
+
+module load singularity
+module load openjdk/17.0.3+7     # Nextflow needs Java 17+ (default java is 1.8)
+
+cd /rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E
+echo $PWD
+
+# ---- this run ------------------------------------------------------------------
+export BUNDLE=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E     # .sif + references
+export REPO=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E       # pipeline
+export DATA_DIRS=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E/GBM_DATA_Multi   # Cell Ranger multi runs
+export OUTDIR=/rsrch8/home/genomic_med/sazaidi/scratch_runs/gbm_csf                  # results, work dir, logs
+export EXECUTOR=local         # everything inside this job
+export MAX_CPUS=20            # = #BSUB -n
+export MAX_MEM=350.GB         # = #BSUB -M
+export MAX_TIME=240.h         # = #BSUB -W
+export RUN_NUMBAT=true        # false = inferCNV only: no BAMs read, much faster
+# -------------------------------------------------------------------------------
+
+# Links every sample under DATA_DIRS into $OUTDIR/inputs, writes $OUTDIR/exp_table.csv
+# from the sample names, then runs QC -> clustering -> annotation -> inferCNV +
+# Numbat -> stratify offline (NXF_OFFLINE=true) with -profile hpc.
+bash docs/example/hpc/run_hpc.sh
