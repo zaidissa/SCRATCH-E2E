@@ -1,4 +1,4 @@
-# Running SCRATCH-E2E on an air-gapped HPC (SLURM + Singularity)
+# Running SCRATCH-E2E on an air-gapped HPC (LSF or SLURM, with Singularity)
 
 The compute nodes need no internet. Everything the pipeline would otherwise pull at run time is gathered once into a single **bundle directory**: container images as `.sif` files, reference data, and a Nextflow launcher. The `hpc` profile then points the pipeline at that bundle.
 
@@ -47,14 +47,16 @@ $B/bin/nextflow run /path/to/SCRATCH-E2E -profile hpc \
     -params-file my_run.yml -resume
 ```
 
-Run the Nextflow driver itself as a long, small job (2 CPUs, 8 GB, for the full wall time), e.g. inside `sbatch --wrap`, or in `tmux` on a node where long processes are allowed. It submits every task to SLURM.
+Run the Nextflow driver itself as a long, small job (2 CPUs, 8 GB, for the full wall time), e.g. `bsub`/`sbatch` of `docs/example/hpc/run_hpc.sh`, or in `tmux` on a node where long processes are allowed. It submits every task to the scheduler.
 
 | `hpc` profile parameter | Default | Meaning |
 |---|---|---|
 | `--hpc_bundle` | required | the bundle directory |
-| `--hpc_queue` | cluster default | SLURM partition (`-p`) |
-| `--hpc_account` | none | SLURM account (`-A`) |
-| `--hpc_cluster_options` | `''` | extra `sbatch` flags, e.g. `'--qos=long'` |
+| `--hpc_executor` | detected | `lsf`, `slurm` or `local`. It is detected from `bsub`/`sbatch` on PATH. `local` runs every task inside the current job, like one big bsub. |
+| `--hpc_queue` | cluster default | LSF queue (`-q`) / SLURM partition (`-p`) |
+| `--hpc_highmem_queue` | none | queue for tasks asking more than `--hpc_highmem_above` (350.GB); in practice, Numbat |
+| `--hpc_account` | none | LSF project (`-P`) / SLURM account (`-A`) |
+| `--hpc_cluster_options` | `''` | extra `bsub`/`sbatch` flags |
 | `--hpc_queue_size` | 50 | max jobs queued at once |
 | `--max_cpus` / `--max_memory` / `--max_time` | 32 / 500.GB / 72.h | **set to your largest node and longest partition**. Every request is clamped to these, including Numbat's 720 GB. |
 
@@ -65,7 +67,18 @@ The profile also sets, each overridable on the command line:
 
 ### Or use the ready driver script
 
-`docs/example/hpc/run_hpc.sbatch` runs the steps above as one SLURM job. Edit its "EDIT THESE" block and `sbatch` it. It accepts Cell Ranger output in either layout, `count` (`<lib>/outs/`) or `multi` (`<run>/outs/per_sample_outs/<sample>/`), links every sample into one standard tree without copying, writes the sample table from the sample names, binds the data directories, and runs QC to stratify with the GBM settings. Rerunning it resumes.
+`docs/example/hpc/run_hpc.sh` runs the steps above as one job, with headers for both schedulers. Edit its "EDIT THESE" block, then submit it with `bsub < docs/example/hpc/run_hpc.sh` (LSF) or `sbatch docs/example/hpc/run_hpc.sh` (SLURM).
+
+What it does:
+- accepts Cell Ranger output in either layout, `count` (`<lib>/outs/`) or `multi` (`<run>/outs/per_sample_outs/<sample>/`)
+- links every sample into one standard tree without copying
+- writes the sample table from the sample names
+- binds the data directories
+- runs QC to stratify with the GBM settings
+
+Submitting it again resumes.
+
+**LSF memory.** Nextflow writes `-M <n>MB` and `rusage[mem=<n>MB]` with explicit units, so a cluster whose default unit is GB needs no change. It reads `$LSF_ENVDIR/lsf.conf` (`LSB_JOB_MEMLIMIT`, `RESOURCE_RESERVE_PER_TASK`) to decide whether limits are per job or per core; LSF sets `LSF_ENVDIR` on its hosts.
 
 ## 3. What has to come with you (not in the bundle)
 

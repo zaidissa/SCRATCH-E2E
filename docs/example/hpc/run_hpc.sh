@@ -1,12 +1,13 @@
 #!/bin/bash
 # =============================================================================
 #  SCRATCH-E2E on the HPC: the Nextflow DRIVER job. It submits every task to
-#  SLURM itself, so this job only needs 2 CPUs and a long wall time.
+#  LSF (or SLURM) itself, so this job only needs 2 CPUs and a long wall time.
 #
 #  1. Edit the lines under "EDIT THESE".
-#  2. sbatch docs/example/hpc/run_hpc.sbatch
-#  3. Watch: tail -f <OUTDIR>/nextflow_driver.log  (or squeue -u $USER)
-#  Rerunning the same sbatch resumes from where it stopped (-resume).
+#  2. LSF:   bsub < docs/example/hpc/run_hpc.sh
+#     SLURM: sbatch docs/example/hpc/run_hpc.sh
+#  3. Watch: tail -f <OUTDIR>/nextflow_driver.log   (bjobs / squeue -u $USER)
+#  Submitting it again resumes from where it stopped (-resume).
 #
 #  DATA_DIRS may hold Cell Ranger output in either layout, mixed freely:
 #    count : <dir>/<library>/outs/{filtered_feature_bc_matrix.h5, metrics_summary.csv,
@@ -29,6 +30,14 @@
 #  Analysis settings are those of Cirro run 73f388c3 (QC -> stratify,
 #  glioblastoma, scType, CellBender off, inferCNV per patient + Numbat).
 # =============================================================================
+#BSUB -J scratch-e2e
+#BSUB -q long
+#BSUB -W 240:00
+#BSUB -n 2
+#BSUB -R "rusage[mem=16]"
+#BSUB -M 16
+#BSUB -o scratch-e2e-driver.%J.out
+#BSUB -e scratch-e2e-driver.%J.err
 #SBATCH --job-name=scratch-e2e
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=16G
@@ -45,11 +54,13 @@ REPO=/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E      # p
 # One or more directories, space-separated; count and multi layouts both work.
 DATA_DIRS="/rsrch8/home/genomic_med/sazaidi/Softwares/SCRATCH-E2e/SCRATCH-E2E/GBM_DATA_Multi"
 OUTDIR=/rsrch8/home/genomic_med/sazaidi/scratch_runs/gbm_csf                 # results + work dir
-QUEUE=""          # SLURM partition for the tasks (empty = cluster default)
-ACCOUNT=""        # SLURM account, if required
-MAX_CPUS=28       # largest node: cores
-MAX_MEM=180.GB    # largest node: memory  (Numbat asks 720 GB; it is capped to this)
-MAX_TIME=72.h     # longest wall time a partition allows
+EXECUTOR=""          # lsf | slurm | local; empty = detect (bsub on PATH -> lsf)
+QUEUE="long"         # queue for ordinary tasks
+HIGHMEM_QUEUE=""     # queue for tasks asking > 350 GB (Numbat); empty = QUEUE. See: bqueues
+ACCOUNT=""           # LSF project (-P) / SLURM account, if required
+MAX_CPUS=20          # most cores one task may get (your bsub used 20)
+MAX_MEM=350.GB       # most memory one task may get (Numbat asks 720 GB; capped to this)
+MAX_TIME=240.h       # longest wall time the queue allows (long = 240 h)
 RUN_NUMBAT=true   # false = inferCNV only (no BAMs needed, much faster)
 # -------------------------------------------------------------------------------
 
@@ -118,7 +129,8 @@ BINDS=$(for D in $DATA_DIRS; do readlink -f "$D"; done | paste -sd, -)
 "$BUNDLE/bin/nextflow" run "$REPO" -profile hpc -resume \
     -work-dir "$OUTDIR/work" \
     --hpc_bundle "$BUNDLE" --hpc_bind "$BINDS" \
-    ${QUEUE:+--hpc_queue "$QUEUE"} ${ACCOUNT:+--hpc_account "$ACCOUNT"} \
+    ${EXECUTOR:+--hpc_executor "$EXECUTOR"} ${QUEUE:+--hpc_queue "$QUEUE"} \
+    ${HIGHMEM_QUEUE:+--hpc_highmem_queue "$HIGHMEM_QUEUE"} ${ACCOUNT:+--hpc_account "$ACCOUNT"} \
     --max_cpus "$MAX_CPUS" --max_memory "$MAX_MEM" --max_time "$MAX_TIME" \
     --outdir "$OUTDIR/results" \
     --project_name gbm_csf \
