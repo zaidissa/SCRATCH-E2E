@@ -38,6 +38,10 @@ CIRRO=$REPO/DataCirro/data/scratch                     # what was downloaded fro
 OUTDIR=/rsrch8/home/genomic_med/sazaidi/scratch_runs/gbm_cnv
 ANNOTATED=$CIRRO/annotation/data/scratch_sctype_agg_annotation_object.RDS
 BPCELLS=$CIRRO/qc/data/bpcells_counts                  # the counts the object points to
+# Queue per task, by its time limit: the first queue whose limit covers it.
+# Seadragon's `long` refuses jobs of 24 h or less, so shorter steps need another
+# queue. Fill in from `bqueues` (name:max run time), e.g. "medium:24.h,long:240.h".
+QUEUE_RULES=""
 # -------------------------------------------------------------------------------
 
 cd "$REPO"
@@ -48,7 +52,7 @@ mkdir -p "$OUTDIR"
 export NXF_OFFLINE=true NXF_HOME="$OUTDIR/.nextflow_home"
 
 "$BUNDLE/bin/nextflow" run "$REPO" -profile hpc -resume -work-dir "$OUTDIR/work" \
-    --hpc_bundle "$BUNDLE" --hpc_executor lsf --hpc_queue long --hpc_queue_size 30 \
+    --hpc_bundle "$BUNDLE" --hpc_executor lsf --hpc_queue long --hpc_queue_size 30 ${QUEUE_RULES:+--hpc_queue_rules "$QUEUE_RULES"} \
     --max_cpus 16 --max_memory 350.GB --max_time 240.h \
     --outdir "$OUTDIR/results" --project_name scratch \
     --from cnv --to stratify \
