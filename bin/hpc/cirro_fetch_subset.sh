@@ -31,8 +31,25 @@ if [ ${#FILES[@]} -eq 0 ]; then
   exit 1
 fi
 
-total=0; args=()
-for row in "${FILES[@]}"; do p=${row%%$'\t'*}; s=${row##*$'\t'}; total=$((total + s)); args+=(--file "$p"); done
-printf "Downloading %d files, %s GB, to %s\n" "${#FILES[@]}" "$(awk -v t="$total" "BEGIN{printf \"%.1f\", t/1e9}")" "$DEST"
-cirro download --project "$PROJECT" --dataset "$DATASET" --data-directory "$DEST" "${args[@]}"
-echo "Done. Files are under $DEST/ with their Cirro paths."
+# Resumable: each pass downloads only files that are missing or the wrong size,
+# a few at a time (THREADS, default 2; a site proxy may drop many parallel
+# connections), and the whole thing repeats up to PASSES times.
+THREADS="${THREADS:-2}"; PASSES="${PASSES:-20}"
+localsize() { for f in "$DEST/$1" "$DEST/data/$1"; do [ -f "$f" ] && { stat -c %s "$f" 2>/dev/null || stat -f %z "$f"; return; }; done; echo -1; }
+grand=0; for row in "${FILES[@]}"; do grand=$((grand + ${row##*$'\t'})); done
+printf "Selected %d files, %s GB, for %s\n" "${#FILES[@]}" "$(awk -v t="$grand" 'BEGIN{printf "%.1f", t/1e9}')" "$DEST"
+for pass in $(seq 1 "$PASSES"); do
+  total=0; args=()
+  for row in "${FILES[@]}"; do
+    p=${row%%$'\t'*}; s=${row##*$'\t'}
+    [ "$(localsize "$p")" = "$s" ] && continue
+    total=$((total + s)); args+=(--file "$p")
+  done
+  n=$(( ${#args[@]} / 2 ))
+  [ "$n" -eq 0 ] && { echo "Done: all ${#FILES[@]} files are under $DEST/ with their Cirro paths."; exit 0; }
+  printf "Pass %d: downloading %d files, %s GB, %s at a time\n" "$pass" "$n" "$(awk -v t="$total" 'BEGIN{printf "%.1f", t/1e9}')" "$THREADS"
+  cirro download --project "$PROJECT" --dataset "$DATASET" --data-directory "$DEST" --threads "$THREADS" "${args[@]}" 2>&1 \
+    | grep -vE '^\s+File |^\s+\^|^Traceback|^\s+(sys\.exit|return|rv =|run\(|self\.|cirro\.|_run_|raise )' || true
+  sleep 10
+done
+echo "Still incomplete after $PASSES passes. Rerun the same command to continue." >&2; exit 1
