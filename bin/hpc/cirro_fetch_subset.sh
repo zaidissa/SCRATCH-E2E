@@ -18,9 +18,15 @@ RE="${4:-/annotation/data/[^/]*sctype_agg_annotation_object\.RDS$|/qc/data/bpcel
 mkdir -p "$DEST"
 # Match the regex against the PATH column only, so `$` anchors work.
 export RE
-mapfile -t FILES < <(cirro list-files --project "$PROJECT" --dataset "$DATASET" 2>/dev/null \
-                     | awk 'NF==2 && $1 ~ /\// && $1 ~ ENVIRON["RE"] {print $1"\t"$2}' || true)
-[ ${#FILES[@]} -gt 0 ] || { echo "No files matched '$RE' (is the CLI logged in to the right site?)" >&2; exit 1; }
+LISTING="$DEST/.cirro_listing.txt"
+# Keep the CLI's own output: if it asks you to log in, or errors, you see it.
+cirro list-files --project "$PROJECT" --dataset "$DATASET" 2>&1 | tee "$LISTING" | grep -iE 'authorize|sign in|error|denied|not found|out of date' >&2 || true
+mapfile -t FILES < <(awk 'NF==2 && $1 ~ /\// && $2 ~ /^[0-9]+$/ && $1 ~ ENVIRON["RE"] {print $1"\t"$2}' "$LISTING" || true)
+if [ ${#FILES[@]} -eq 0 ]; then
+  echo "No files matched. First lines of what 'cirro list-files' returned ($LISTING):" >&2
+  head -15 "$LISTING" >&2
+  exit 1
+fi
 
 total=0; args=()
 for row in "${FILES[@]}"; do p=${row%%$'\t'*}; s=${row##*$'\t'}; total=$((total + s)); args+=(--file "$p"); done
